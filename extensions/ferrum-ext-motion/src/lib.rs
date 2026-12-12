@@ -6,6 +6,8 @@
 //! and communicates with the game through the typed [`EntityMoved`] event.
 //! This is a generic integrator, not vehicle/game-specific physics.
 
+pub mod animation;
+
 use ferrum_core::Transform as CoreTransform;
 use ferrum_core::ecs::Component;
 use ferrum_extension_api::{
