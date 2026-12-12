@@ -75,6 +75,10 @@ pub struct ExtensionInfo {
     pub version: &'static str,
     /// Core major version required by this extension.
     pub core_major: u32,
+    /// Extensions that must be registered before this one.
+    pub dependencies: &'static [&'static str],
+    /// Extensions used when present, not required.
+    pub optional_dependencies: &'static [&'static str],
 }
 
 impl ExtensionInfo {
@@ -83,12 +87,29 @@ impl ExtensionInfo {
             name,
             version,
             core_major: REQUIRED_CORE_MAJOR,
+            dependencies: &[],
+            optional_dependencies: &[],
         }
     }
 
     /// Declare a different required Core major (compatibility testing).
     pub const fn with_required_major(mut self, core_major: u32) -> Self {
         self.core_major = core_major;
+        self
+    }
+
+    /// Declare required peer extensions (must register first).
+    pub const fn with_dependencies(mut self, dependencies: &'static [&'static str]) -> Self {
+        self.dependencies = dependencies;
+        self
+    }
+
+    /// Declare optional peer extensions (used when available).
+    pub const fn with_optional_dependencies(
+        mut self,
+        dependencies: &'static [&'static str],
+    ) -> Self {
+        self.optional_dependencies = dependencies;
         self
     }
 }
@@ -101,6 +122,11 @@ pub enum ExtensionError {
         extension: &'static str,
         required: u32,
         found: u32,
+    },
+    /// A required peer extension is not registered yet.
+    MissingDependency {
+        extension: &'static str,
+        dependency: &'static str,
     },
     /// Extension-specific registration failure.
     Registration(String),
@@ -116,6 +142,13 @@ impl std::fmt::Display for ExtensionError {
             } => write!(
                 f,
                 "extension '{extension}' requires Ferrum Core major {required}, linked major is {found}"
+            ),
+            Self::MissingDependency {
+                extension,
+                dependency,
+            } => write!(
+                f,
+                "extension '{extension}' requires '{dependency}' to be registered first"
             ),
             Self::Registration(msg) => write!(f, "extension registration failed: {msg}"),
         }
@@ -379,6 +412,8 @@ impl<'a> RunContext<'a> {
 fn push_system(
     systems: &mut Vec<NamedSystem>,
     profiles: &mut Vec<SystemProfile>,
+    owners: &mut Vec<&'static str>,
+    owner: &'static str,
     system: NamedSystem,
 ) {
     profiles.push(SystemProfile {
@@ -386,6 +421,7 @@ fn push_system(
         stage: system.stage,
         ..Default::default()
     });
+    owners.push(owner);
     systems.push(system);
 }
 
@@ -394,7 +430,9 @@ pub struct ExtensionContext<'a> {
     world: &'a mut World,
     systems: &'a mut Vec<NamedSystem>,
     profiles: &'a mut Vec<SystemProfile>,
+    owners: &'a mut Vec<&'static str>,
     events: &'a mut EventStores,
+    owner_name: &'static str,
 }
 
 impl<'a> ExtensionContext<'a> {
@@ -411,6 +449,8 @@ impl<'a> ExtensionContext<'a> {
         push_system(
             self.systems,
             self.profiles,
+            self.owners,
+            self.owner_name,
             NamedSystem {
                 name,
                 stage: Stage::Update,
@@ -435,6 +475,8 @@ impl<'a> ExtensionContext<'a> {
         push_system(
             self.systems,
             self.profiles,
+            self.owners,
+            self.owner_name,
             NamedSystem {
                 name,
                 stage,
@@ -459,6 +501,8 @@ impl<'a> ExtensionContext<'a> {
         push_system(
             self.systems,
             self.profiles,
+            self.owners,
+            self.owner_name,
             NamedSystem {
                 name,
                 stage,
@@ -502,6 +546,8 @@ impl<'a> ExtensionContext<'a> {
 pub trait Extension: Send + Sync {
     fn info(&self) -> ExtensionInfo;
     fn register(&self, ctx: &mut ExtensionContext) -> Result<(), ExtensionError>;
+    /// Cleanup hook invoked by the host on unregister (owned registrations only).
+    fn shutdown(&self) {}
 }
 
 /// One planned batch within a stage (indices into `systems`).
@@ -522,6 +568,8 @@ pub struct ExtensionHost {
     world: World,
     systems: Vec<NamedSystem>,
     profiles: Vec<SystemProfile>,
+    owners: Vec<&'static str>,
+    owned_extensions: Vec<(&'static str, Box<dyn Extension>)>,
     events: EventStores,
     extensions: Vec<ExtensionInfo>,
     jobs: Option<ferrum_core::jobs::JobSystem>,
@@ -570,6 +618,8 @@ impl ExtensionHost {
         push_system(
             &mut self.systems,
             &mut self.profiles,
+            &mut self.owners,
+            "",
             NamedSystem {
                 name,
                 stage: Stage::Update,
@@ -592,6 +642,8 @@ impl ExtensionHost {
         push_system(
             &mut self.systems,
             &mut self.profiles,
+            &mut self.owners,
+            "",
             NamedSystem {
                 name,
                 stage,
@@ -613,16 +665,14 @@ impl ExtensionHost {
             Some(FixedLoop::new(fixed_dt, max_frame).with_max_steps(max_steps.max(1)));
     }
 
-    /// Register an extension after checking Core-major compatibility.
-    /// Transactional: on `Err` from `register`, systems/profiles/events
-    /// added by the extension and resources it newly inserted are rolled
-    /// back (component registrations and replaced resource values are
-    /// not — see crate docs).
-    pub fn register_extension<E: Extension>(
+    fn register_inner<F>(
         &mut self,
-        extension: &E,
-    ) -> Result<ExtensionInfo, ExtensionError> {
-        let info = extension.info();
+        info: ExtensionInfo,
+        register: F,
+    ) -> Result<ExtensionInfo, ExtensionError>
+    where
+        F: FnOnce(&mut ExtensionContext) -> Result<(), ExtensionError>,
+    {
         let found = linked_core_major();
         if info.core_major != REQUIRED_CORE_MAJOR || found != REQUIRED_CORE_MAJOR {
             return Err(ExtensionError::IncompatibleCore {
@@ -631,17 +681,28 @@ impl ExtensionHost {
                 found,
             });
         }
+        for dep in info.dependencies {
+            if !self.extensions.iter().any(|i| i.name == *dep) {
+                return Err(ExtensionError::MissingDependency {
+                    extension: info.name,
+                    dependency: dep,
+                });
+            }
+        }
         let systems_len = self.systems.len();
         let profiles_len = self.profiles.len();
+        let owners_len = self.owners.len();
         let event_keys: HashSet<TypeId> = self.events.keys().copied().collect();
         let resource_keys: HashSet<TypeId> = self.world.resource_type_ids().collect();
         let mut ctx = ExtensionContext {
             world: &mut self.world,
             systems: &mut self.systems,
             profiles: &mut self.profiles,
+            owners: &mut self.owners,
             events: &mut self.events,
+            owner_name: info.name,
         };
-        match extension.register(&mut ctx) {
+        match register(&mut ctx) {
             Ok(()) => {
                 self.extensions.push(info);
                 Ok(info)
@@ -649,11 +710,91 @@ impl ExtensionHost {
             Err(e) => {
                 self.systems.truncate(systems_len);
                 self.profiles.truncate(profiles_len);
+                self.owners.truncate(owners_len);
                 self.events.retain(|k, _| event_keys.contains(k));
                 self.world.retain_resources(&resource_keys);
                 Err(e)
             }
         }
+    }
+
+    /// Register an extension after checking Core-major compatibility and
+    /// declared dependencies. Transactional: on `Err` from `register`,
+    /// systems/profiles/owners/events added by the extension and resources
+    /// it newly inserted are rolled back (component registrations and
+    /// replaced resource values are not — see crate docs).
+    pub fn register_extension<E: Extension>(
+        &mut self,
+        extension: &E,
+    ) -> Result<ExtensionInfo, ExtensionError> {
+        let info = extension.info();
+        self.register_inner(info, |ctx| extension.register(ctx))
+    }
+
+    /// Register an owned extension: the host stores the boxed trait object
+    /// so `shutdown` can be called on unregister.
+    pub fn register_extension_owned<E: Extension + 'static>(
+        &mut self,
+        extension: E,
+    ) -> Result<ExtensionInfo, ExtensionError> {
+        let info = extension.info();
+        let result = self.register_inner(info, |ctx| extension.register(ctx));
+        if result.is_ok() {
+            self.owned_extensions
+                .push((info.name, Box::new(extension) as Box<dyn Extension>));
+        }
+        result
+    }
+
+    /// Unregister an extension by name: calls its `shutdown` hook (owned
+    /// registrations only), removes its systems/profiles and its info.
+    /// Does not cascade to extensions that declared it as a dependency.
+    pub fn unregister_extension(&mut self, name: &str) -> Result<(), ExtensionError> {
+        if !self.extensions.iter().any(|i| i.name == name) {
+            return Err(ExtensionError::Registration(format!(
+                "unknown extension '{name}'"
+            )));
+        }
+        if let Some(pos) = self.owned_extensions.iter().position(|(n, _)| *n == name) {
+            let (_, boxed) = self.owned_extensions.remove(pos);
+            boxed.shutdown();
+        }
+        let keep: Vec<bool> = self.owners.iter().map(|o| *o != name).collect();
+        let old_systems = std::mem::take(&mut self.systems);
+        let old_profiles = std::mem::take(&mut self.profiles);
+        let old_owners = std::mem::take(&mut self.owners);
+        for (i, keep_sys) in keep.iter().enumerate() {
+            if *keep_sys {
+                self.systems.push(old_systems[i].clone());
+                self.profiles.push(old_profiles[i]);
+                self.owners.push(old_owners[i]);
+            }
+        }
+        self.extensions.retain(|i| i.name != name);
+        Ok(())
+    }
+
+    /// Human-readable diagnostics: extensions, per-owner system counts and
+    /// the three slowest systems by total time.
+    pub fn diagnostics(&self) -> String {
+        let mut lines: Vec<String> = Vec::new();
+        for info in &self.extensions {
+            let n = self.owners.iter().filter(|o| **o == info.name).count();
+            lines.push(format!(
+                "extension {}@{} (core major {}, systems: {}, deps: {:?})",
+                info.name, info.version, info.core_major, n, info.dependencies
+            ));
+        }
+        lines.push(format!("total systems: {}", self.systems.len()));
+        let mut slowest: Vec<&SystemProfile> = self.profiles.iter().collect();
+        slowest.sort_by_key(|p| std::cmp::Reverse(p.total_ns));
+        for p in slowest.iter().take(3) {
+            lines.push(format!(
+                "slowest: {} runs={} total_ns={}",
+                p.name, p.runs, p.total_ns
+            ));
+        }
+        lines.join("\n")
     }
 
     /// Compute the deterministic execution plan (stages in order;
@@ -1056,5 +1197,82 @@ mod tests {
         assert_eq!(major_of("12.0.0"), Some(12));
         assert_eq!(major_of("bogus"), None);
         assert_eq!(linked_core_major(), REQUIRED_CORE_MAJOR);
+    }
+    struct BaseExt;
+    impl Extension for BaseExt {
+        fn info(&self) -> ExtensionInfo {
+            ExtensionInfo::new("base-ext", "0.1.0")
+        }
+        fn register(&self, ctx: &mut ExtensionContext) -> Result<(), ExtensionError> {
+            ctx.register_system("base_sys", inc_system);
+            Ok(())
+        }
+    }
+
+    struct ChildExt;
+    impl Extension for ChildExt {
+        fn info(&self) -> ExtensionInfo {
+            ExtensionInfo::new("child-ext", "0.2.0").with_dependencies(&["base-ext"])
+        }
+        fn register(&self, ctx: &mut ExtensionContext) -> Result<(), ExtensionError> {
+            ctx.register_system("child_sys", inc_system);
+            Ok(())
+        }
+    }
+
+    struct OwnedExt {
+        shut: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl Extension for OwnedExt {
+        fn info(&self) -> ExtensionInfo {
+            ExtensionInfo::new("owned-ext", "1.0.0")
+        }
+        fn register(&self, ctx: &mut ExtensionContext) -> Result<(), ExtensionError> {
+            ctx.register_system("owned_sys", inc_system);
+            Ok(())
+        }
+        fn shutdown(&self) {
+            self.shut.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn dependency_order_and_unregister_lifecycle() {
+        let mut host = ExtensionHost::new();
+        // Ребёнок раньше родителя — MissingDependency, ничего не зарегистрировано.
+        assert!(matches!(
+            host.register_extension(&ChildExt),
+            Err(ExtensionError::MissingDependency { .. })
+        ));
+        assert!(host.systems().is_empty());
+
+        host.register_extension(&BaseExt).unwrap();
+        host.register_extension(&ChildExt).unwrap();
+        assert_eq!(host.systems().len(), 2);
+        let diag = host.diagnostics();
+        assert!(diag.contains("base-ext"), "{diag}");
+        assert!(diag.contains("child-ext"), "{diag}");
+
+        // Unregister родителя убирает только его системы.
+        host.unregister_extension("base-ext").unwrap();
+        assert_eq!(host.systems().len(), 1);
+        assert_eq!(host.systems()[0].name, "child_sys");
+        assert!(host.unregister_extension("base-ext").is_err());
+    }
+
+    #[test]
+    fn owned_extension_shutdown_called_on_unregister() {
+        use std::sync::atomic::AtomicBool;
+        let flag = std::sync::Arc::new(AtomicBool::new(false));
+        let mut host = ExtensionHost::new();
+        host.register_extension_owned(OwnedExt {
+            shut: std::sync::Arc::clone(&flag),
+        })
+        .unwrap();
+        assert_eq!(host.systems().len(), 1);
+        host.unregister_extension("owned-ext").unwrap();
+        assert!(flag.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(host.systems().is_empty());
+        assert!(host.extension_infos().is_empty());
     }
 }

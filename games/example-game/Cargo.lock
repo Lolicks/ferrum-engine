@@ -53,11 +53,11 @@ dependencies = [
 
 [[package]]
 name = "ferrum-alloc"
-version = "1.0.0"
+version = "1.1.0"
 
 [[package]]
 name = "ferrum-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ferrum-alloc",
  "ferrum-ecs",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-ecs"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ferrum-ecs-macros",
  "ferrum-jobs",
@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-ecs-macros"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -102,25 +102,25 @@ dependencies = [
 
 [[package]]
 name = "ferrum-extension-api"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ferrum-core",
 ]
 
 [[package]]
 name = "ferrum-facade"
-version = "1.0.0"
+version = "1.1.0"
 
 [[package]]
 name = "ferrum-jobs"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "crossbeam-deque",
 ]
 
 [[package]]
 name = "ferrum-math"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "glam",
  "wide",
@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-runtime"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ferrum-facade",
  "libloading",

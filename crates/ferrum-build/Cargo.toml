@@ -1,0 +1,13 @@
+[package]
+name = "ferrum-build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Build tooling for Ferrum games: project config, build planning and asset cooking (Level 1 tooling)."
+
+[[bin]]
+name = "ferrum-build"
+path = "src/main.rs"
+
+[dependencies]
+ferrum-assets = { path = "../ferrum-assets" }

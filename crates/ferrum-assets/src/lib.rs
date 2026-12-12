@@ -524,15 +524,18 @@ fn encode_payload(asset: &LoadedAsset) -> Vec<u8> {
             out.extend_from_slice(&img.rgba);
         }
         LoadedAsset::Mesh(mesh) => {
-            let mut w = |v: &[f32]| {
-                out.extend_from_slice(&(v.len() as u32).to_le_bytes());
-                for f in v {
-                    out.extend_from_slice(&f.to_le_bytes());
+            // Каждый массив: счётчик ЭЛЕМЕНТОВ (не плоских float), затем сами float.
+            let mut w = |items: &[&[f32]]| {
+                out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+                for item in items {
+                    for f in *item {
+                        out.extend_from_slice(&f.to_le_bytes());
+                    }
                 }
             };
-            w(&mesh.positions.iter().flatten().copied().collect::<Vec<_>>());
-            w(&mesh.uvs.iter().flatten().copied().collect::<Vec<_>>());
-            w(&mesh.normals.iter().flatten().copied().collect::<Vec<_>>());
+            w(&mesh.positions.iter().map(|p| &p[..]).collect::<Vec<_>>());
+            w(&mesh.uvs.iter().map(|p| &p[..]).collect::<Vec<_>>());
+            w(&mesh.normals.iter().map(|p| &p[..]).collect::<Vec<_>>());
             out.extend_from_slice(&(mesh.corners.len() as u32).to_le_bytes());
             for c in &mesh.corners {
                 for v in c {
@@ -1092,6 +1095,18 @@ mod tests {
             assert_eq!(kind, AssetKind::Texture2d);
             assert_eq!(decoded, asset);
         }
+        // Mesh roundtrip (регрессия: счётчик элементов, не плоских float).
+        let mesh = LoadedAsset::Mesh(MeshData {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            normals: vec![[0.0, 0.0, 1.0]],
+            corners: vec![[0, 0, 0], [1, 1, 0], [2, 2, 0]],
+            bounds_min: [0.0, 0.0, 0.0],
+            bounds_max: [1.0, 1.0, 0.0],
+        });
+        let (_, decoded_mesh) = decode_cooked(&cook(&mesh, true)).unwrap();
+        assert_eq!(decoded_mesh, mesh);
+
         assert!(decode_cooked(b"NOPE..............").is_err());
         assert!(decode_cooked(&cook(&asset, true)[..10]).is_err());
     }

@@ -1,0 +1,15 @@
+[package]
+name = "ferrum-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Renderer core logic: render graph, PBR materials and shader permutations, lighting, LOD, post-processing (Level 1)."
+
+[dependencies]
+ferrum-core = { path = "../ferrum-core" }
+ferrum-assets = { path = "../ferrum-assets" }
+ferrum-facade = { path = "../ferrum-facade" }
+ferrum-runtime = { path = "../ferrum-runtime" }
+
+[dev-dependencies]
+ferrum-backend-null = { path = "../../backends/ferrum-backend-null" }

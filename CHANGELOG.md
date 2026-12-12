@@ -7,6 +7,8 @@ breaking changes в публичном API Core — только в major-вер
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-12
+
 ### Added
 
 - System Scheduler (Phase 2): стадии, приоритеты, access-декларации,

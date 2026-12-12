@@ -42,14 +42,14 @@
 | 1 Core API и контракты | ✅ в основном | extension points, tier-проверка, semver/MSRV/CHANGELOG; контракты отсутствующих модулей — по мере фаз 3–7 |
 | 2 ECS/Scheduler/Jobs/Memory | 🔨 в основном | ECS: change detection + optional-запросы + починка вытеснения строк; Scheduler: стадии/приоритеты/конфликт-батчи/параллельные disjoint-системы/профили/транзакционная регистрация; Jobs: приоритеты/cancellation/зависимости/статистика; Alloc: stack/linear/scratch + stats/leak-check. Остаток: entity hierarchy (уйдёт через scene graph фазы 6) |
 | 3 Asset Pipeline + Resources | 🔨 MVP | registry/GUID, PNG/WAV/OBJ/GLB импортеры, cooked FER1 + zlib, refcount/зависимости, hot reload, загрузка на jobs; ogg/flac/fbx/jpeg/webp/tga/svg — честный UnsupportedFormat; полноценный стриминг/фоновая обработка — след. итерация |
-| 4 Graphics + Rendering | ⬜ | render graph, PBR/материалы, свет/тени, постобработка; верификация на GPU |
-| 5 Input + Audio | 🔨 ядро | Input: маппинги/контексты/deadzone/touch (устройства-источники — оконный слой игры); Audio: микшер (volume/pitch/группы/spatial attenuation), backend trait + Null (девайс-бэкенд — платформенный слой, фаза 10) |
-| 6 Physics/Animation/Scene | 🔨 сцена готова | Hierarchy (attach/detach/ancestors/roots), scene save/load, prefabs; Physics/Animation API — следующая итерация |
-| 7 Serialization + Networking | 🔨 serialization готова | Binary save/load мира и сцен, миграции по версиям схем компонентов, prefabs; Networking — следующая итерация |
-| 8 Extension Ecosystem | 🔨 частично | lifecycle/зависимости/shutdown в extension-api (фаза 2 включает transactional registration) |
-| 9 Editor + Build Tools | ⬜ | отдельный tools-слой поверх публичного API |
+| 4 Graphics + Rendering | 🔨 CPU-ядро | RenderGraph+бары, PBR-материалы/пермутации, освещение (CPU reference), LOD, тонемаппинг, сабмит в backend (null-тест); GPU-исполнение/тени/пост — на железе |
+| 5 Input + Audio | 🔨 ядро | Input: маппинги/контексты/deadzone/touch; Audio: микшер (volume/pitch/группы/spatial attenuation), backend trait + Null (девайс-бэкенд — платформенный слой, фаза 10) |
+| 6 Physics/Animation/Scene | 🔨 в основном | Hierarchy+scene+prefabs; Physics API (Core) + ferrum-ext-physics (сферы/AABB/плоскости, raycast); Animation API (skeleton/clips/blend/state machine/skin matrices). Остаток: joints/CCD/физика боксов, IK — расширениями |
+| 7 Serialization + Networking | 🔨 в основном | Binary save/load + миграции + scenes/prefabs; Networking API (UDP transport, handshake, seq/loss stats) на loopback-тестах. Остаток: RPC/replication/prediction — игровые слои поверх API |
+| 8 Extension Ecosystem | ✅ | lifecycle (shutdown), зависимости/опциональные зависимости, owned-регистрация, unregister, диагностика, transactional rollback |
+| 9 Editor + Build Tools | 🔨 build tools MVP | ferrum-build: конфиг проекта, план сборки, cooking ассетов, CLI; Editor UI — отдельный будущий слой |
 | 10 Platform Support | 🔨 частично | desktop проверен компиляцией; iOS/Android/WASM — реальные сборки в CI |
-| 11 Performance/Security/Stability | 🔨 частично | бенчмарки есть; fuzz/property/stress — добавить (proptest/fuzz-таргеты) |
+| 11 Performance/Security/Stability | 🔨 частично | бенчмарки + детерминированный stress/model тест ECS на 20k операций; fuzz-таргеты (cargo-fuzz) и санитайзеры — CI-окружение |
 | 12 Demos + Docs + Final Validation | 🔨 частично | 1 headless demo + example-game; DTO: 3 демо по §22, полная документация §24 |
 
 ## Критерии приёмки (§25) — текущее доказательство
@@ -92,9 +92,9 @@
    нескольких сущностей до первого insert) — исправлено в `migrate` и
    `despawn`, есть регрессионный тест.
 
-Следующий конкретный шаг: Phase 4 (Graphics: render graph/материалы/свет
-поверх существующих backend'ов + верификация кадров на реальном GPU/CI),
-затем Physics/Animation API (Phase 6) и Networking API (Phase 7).
+Следующий конкретный шаг: GPU-верификация рендера на железе/CI с железом
+и три GUI-демо (Phase 12), затем Editor-слой (Phase 9) и реальные
+мобильные сборки (Phase 10).
 
 ## Известные ошибки и ограничения
 

@@ -25,9 +25,12 @@ pub use ferrum_ecs as ecs;
 pub use ferrum_jobs as jobs;
 pub use ferrum_math as math;
 
+pub mod animation;
 pub mod builtin;
 pub mod events;
 pub mod fixed_loop;
+pub mod network;
+pub mod physics;
 pub mod scene;
 
 pub use builtin::{ChildOf, Children, Health, Name, Transform};
