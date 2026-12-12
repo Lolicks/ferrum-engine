@@ -168,7 +168,7 @@ fn ensure_context(st: &mut BackendState, loader: GlLoader) -> Result<(), i32> {
     }
     let ctx = unsafe {
         glow::Context::from_loader_function(move |name| {
-            let c_name = unsafe { CStr::from_ptr(name.as_ptr()) };
+            let c_name = unsafe { CStr::from_ptr(name.as_ptr().cast::<std::ffi::c_char>()) };
             let ptr = unsafe { loader(c_name.as_ptr()) };
             ptr.cast_const()
         })

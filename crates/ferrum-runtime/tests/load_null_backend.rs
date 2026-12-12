@@ -31,10 +31,19 @@ fn loads_null_backend_and_renders_a_frame() {
         return;
     }
 
-    // Vulkan отсутствует в каталоге — селектор обязан провалиться по нему
-    // в attempts и выбрать null.
-    let selection =
-        select_backend(&[dir], &[KIND_VULKAN, KIND_NULL]).expect("null backend must be selectable");
+    // Hermetic selection dir: ONLY the null cdylib (copied), so the
+    // test is deterministic even when other backend dlls (vulkan/dx11)
+    // have been built into target/debug for GPU demos. Vulkan is then
+    // genuinely absent from the search dir and the selector must record
+    // its probe failure in attempts before falling through to null.
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "ferrum_runtime_null_test_{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    std::fs::copy(&so, tmp_dir.join(library_filename(KIND_NULL))).unwrap();
+    let selection = select_backend(&[tmp_dir.clone()], &[KIND_VULKAN, KIND_NULL])
+        .expect("null backend must be selectable");
     assert!(
         selection.attempts.iter().any(|a| a.contains("vulkan")),
         "attempts should record the vulkan probe failure: {:?}",
@@ -68,4 +77,8 @@ fn loads_null_backend_and_renders_a_frame() {
     assert_eq!(stats.frames, 1);
     assert_eq!(stats.draw_calls, 1);
     assert_eq!(stats.vertices_drawn, 3);
+
+    // Unload before removing the temp dll dir (Windows locks loaded dlls).
+    drop(selection);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

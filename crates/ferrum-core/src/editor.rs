@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 
 use ferrum_ecs::{Entity, World};
-use ferrum_math::{Mat4, Quat, Transform as MathTransform, Vec3};
+use ferrum_math::{Mat4, Quat, Transform as MathTransform, Vec3, Vec4};
 
 use crate::builtin::{Name, Transform as BuiltinTransform};
 use crate::scene::{
@@ -525,6 +525,7 @@ enum Command {
     SetVisible { id: u32, visible: bool },
 }
 
+#[derive(Debug)]
 struct HistoryEntry {
     forward: Command,
     inverse: Command,
@@ -994,9 +995,18 @@ pub fn pick_in_world(world: &mut World, origin: Vec3, direction: Vec3) -> Option
 /// Screen NDC (−1..1) → world ray, given the inverse view-projection.
 /// Returns (origin at near plane, normalized direction).
 pub fn ray_from_ndc(ndc: (f32, f32), inverse_view_proj: Mat4) -> (Vec3, Vec3) {
-    let near = inverse_view_proj.transform_point3(Vec3::new(ndc.0, ndc.1, -1.0));
-    let far = inverse_view_proj.transform_point3(Vec3::new(ndc.0, ndc.1, 1.0));
-    let dir = (far - near).normalize();
+    let near_h = inverse_view_proj * Vec4::new(ndc.0, ndc.1, -1.0, 1.0);
+    let near = near_h.truncate() / near_h.w;
+    // Far-plane homogeneous points land at w == 0 under perspective
+    // (a point at infinity = the ray direction itself), so divide
+    // only when w is safely non-zero and otherwise use xyz directly.
+    let far_h = inverse_view_proj * Vec4::new(ndc.0, ndc.1, 1.0, 1.0);
+    let far_point = if far_h.w.abs() > 1e-6 {
+        far_h.truncate() / far_h.w
+    } else {
+        far_h.truncate()
+    };
+    let dir = (far_point - near).normalize();
     (near, dir)
 }
 

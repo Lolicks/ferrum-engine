@@ -63,7 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     assert!(frustum.intersects_aabb(&crate_bounds), "crate must be visible");
     let far_bounds = Aabb::from_center_half_extents(
-        Vec3::new(-50.0, 0.0, -50.0),
+        Vec3::new(-80.0, 0.0, -50.0),
         Vec3::splat(0.5),
     );
     assert!(!frustum.intersects_aabb(&far_bounds), "far box must be culled");

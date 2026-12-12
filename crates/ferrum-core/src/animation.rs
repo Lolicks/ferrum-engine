@@ -564,7 +564,7 @@ mod tests {
         );
         assert!((end - Vec3::new(1.0, 1.0, 0.0)).length() < 1e-4, "end={end:?}");
         assert!((mid.length() - 1.0).abs() < 1e-4, "l1 broken: {mid:?}");
-        assert!((end - mid).length().sub(1.0).abs() < 1e-4, "l2 broken");
+        assert!(((end - mid).length() - 1.0).abs() < 1e-4, "l2 broken");
         assert!(mid.y > 0.5, "elbow should bend toward pole: {mid:?}");
 
         let (_, clamped_end) = two_bone_ik(

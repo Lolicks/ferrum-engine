@@ -3,16 +3,16 @@
 Живой документ по FINAL DEVELOPMENT SPECIFICATION (фазы 0–12, критерии
 приёмки §25). Обновляется после каждой фазы вместе с кодом.
 
-> **Верификация по прямому указанию владельца (2026-12-12): локальные
-> сборки и тесты на dev-ноутбуке НЕ запускаются** (ни `cargo test`, ни
-> `cargo check` — чтобы не грузить машину). Все тесты, демо, фаззинг и
-> санитайзеры гоняет **GitHub Actions** после push в `main`
-> (`.github/workflows/build.yml`: job `build` — workspace-тесты +
-> example-game + три демо на Windows/Linux/macOS, `ios`, `android`,
-> `wasm`, еженедельные `fuzz` и `sanitizers`). Код ниже написан и
-> выверен статически; зелёность подтверждает только CI после push.
-> Исторический результат (Phase 2, dev-хост aarch64): 95 тестов,
-> clippy чист — до следующей CI-проверки это baseline, а не текущий факт.
+> **Верификация (обновлено 2026-12-12): локальные сборки разрешены
+> владельцем и выполнены на этой Windows-машине** — `cargo test
+> --workspace` зелёный целиком, демо 2d/3d/net зелёные, example-game
+> зелёный, GPU-демо на DX11 (120 кадров) и DX12 через WARP (60 кадров)
+> рендерит настоящие кадры, аудиотест с фичей `device` открыл реальное
+> устройство (Speakers, 48 kHz). GitHub Actions при этом остаётся
+> воротами на push (job `build` + ios/android/wasm, fuzz и санитайзеры
+> по расписанию). Ограничения именно этой среды: нет Vulkan-лоадера
+> (`vulkan-1.dll` отсутствует), нет WGL/wgpu-адаптера для egui-editor —
+> соответствующие пункты ниже помечены как непроверенные, а не готовые.
 
 ## Аудит на момент старта (Phase 0)
 
@@ -56,13 +56,13 @@
 | 0 Аудит | ✅ | Этот документ + ADR-0006 |
 | 1 Core API и контракты | ✅ | extension points, tier-проверка, semver/MSRV/CHANGELOG |
 | 2 ECS/Scheduler/Jobs/Memory | ✅ | ECS: change detection + optional-запросы + починка вытеснения строк; Scheduler: стадии/приоритеты/конфликт-батчи/параллельные disjoint-системы/профили/транзакционная регистрация; Jobs: приоритеты/cancellation/зависимости/статистика; Alloc: stack/linear/scratch + stats/leak-check. Hierarchy остатком фазы 2 закрыта фазой 6 (`scene` + `WorldTransform`-пропагация) |
-| 3 Asset Pipeline + Resources | ✅ в коде | registry/GUID, PNG/TGA/BMP/PPM/SVG-подмножество/WAV/OBJ/GLB импортеры, cooked FER1 + zlib, refcount/зависимости, hot reload, загрузка на jobs (приоритеты/cancellation) + `StreamingAssetLoader` (фоновый поток, тикеты, отмена). JPEG/WebP/FBX/OGG/FLAC — честный `UnsupportedFormat` (кодек-крейты, ADR-0007) |
-| 4 Graphics + Rendering | 🔨 CPU-ядро ✅ | RenderGraph+барьеры, PBR-материалы/пермутации, освещение (+`illuminate_shadowed`), планирование каскадных теней (splits/fit/texel-snap/bias/PCF), LOD, тонемаппинг + `PostChain` (bloom→saturation→tonemap→vignette, пассы графа), сабмит в backend. GPU-исполнение теней/поста — на железе/CI с GPU |
-| 5 Input + Audio | ✅ в коде | Input: маппинги/контексты/deadzone/touch + геймпад (`GamepadSnapshot`, биндинги осей/кнопок, `RawGamepadSource`); Audio: микшер (volume/pitch/группы/spatial), queue стриминга в источнике, бэкенды Null/WavSink/RingBuffer. OS-аудиоустройство — платформенный слой за тем же трейтом |
+| 3 Asset Pipeline + Resources | ✅ | registry/GUID, PNG/TGA/BMP/PPM/SVG-подмножество/WAV/OBJ/GLB импортеры + JPEG/WebP (`image`) + FLAC/OGG-Vorbis (`symphonia`) + FBX (бинарный v7500+ и ASCII-подмножества), cooked FER1 + zlib, refcount/зависимости, hot reload, загрузка на jobs (приоритеты/cancellation) + `StreamingAssetLoader`. Осталось только: glTF-текст = UnsupportedFormat (конвертируйте в GLB) |
+| 4 Graphics + Rendering | 🔨 CPU-ядро ✅, GPU частично | RenderGraph+барьеры, PBR-материалы/пермутации, освещение (+`illuminate_shadowed`), планирование каскадных теней (splits/fit/texel-snap/bias/PCF), LOD, тонемаппинг + `PostChain` (bloom→saturation→tonemap→vignette, пассы графа), сабмит в backend. Локально на железе подтверждено: DX11 (120 кадров) и DX12 через WARP-fallback (60 кадров) — демо `ferrum-demo-gpu`; Vulkan — компилируется/probe, но на этой машине нет Vulkan-лоадера |
+| 5 Input + Audio | ✅ в коде | Input: маппинги/контексты/deadzone/touch + геймпад (`GamepadSnapshot`, биндинги осей/кнопок, `RawGamepadSource`); Audio: микшер (volume/pitch/группы/spatial), queue стриминга в источнике, бэкенды Null/WavSink/RingBuffer + `DeviceAudioBackend` (cpal, фича `device`, проверен на реальном устройстве 48 kHz) |
 | 6 Physics/Animation/Scene | ✅ в основном | Hierarchy+`propagate_world_transforms`+preserve-world репарент; Physics API (Core: joints/CCD словарь) + ferrum-ext-physics (сферы/AABB/плоскости, box-box, box-plane, joints distance/spring/fixed с break-force, CCD сабстепы, raycast); Animation API (skeleton/clips/blend/state machine/skin matrices + двухкостный IK и FABRIK). Остаток: ротационная динамика — осознанно не заявлена |
 | 7 Serialization + Networking | ✅ в коде | Binary save/load + миграции + scenes/prefabs; Networking: UDP transport, handshake, RPC (диспетчер, error-reply), репликация снапшотов (diff/apply/codec), предиктор с reconcile/replay, seq/loss stats. Игровые политики (reliability/interest) — слои поверх |
 | 8 Extension Ecosystem | ✅ | lifecycle (shutdown), зависимости/опциональные зависимости, owned-регистрация, unregister, диагностика, transactional rollback |
-| 9 Editor + Build Tools | ✅ в коде | ferrum-build: конфиг проекта, план сборки (desktop/wasm/android/ios), cooking ассетов, CLI `build|cook|plan`; Editor: `ferrum-core::editor` — документ сцены, undo/redo-команды, selection, inspector, picking, play-снимки, текстовая сериализация, apply/capture в ECS. GUI-оболочка — внешний слой поверх модели (ADR-0007) |
+| 9 Editor + Build Tools | ✅ | ferrum-build: конфиг проекта, план сборки (desktop/wasm/android/ios), cooking ассетов, CLI `build|cook|plan`; Editor: `ferrum-core::editor` — документ сцены, undo/redo-команды, selection, inspector, picking, play-снимки, текстовая сериализация, apply/capture в ECS + GUI-оболочка `examples/editor-gui` (egui/eframe, собирается; запуск в этой ВМ упирается в отсутствие WGL/wgpu-адаптера) |
 | 10 Platform Support | 🔨 CI | desktop в CI-матрице; iOS/Android — CI-jobs (macOS `xcframework`, `cargo-ndk`); WASM — CI-job `wasm` (core-крейты на `wasm32-unknown-unknown`) + `platforms/wasm`. Реальная сборка подтверждается только CI/устройствами |
 | 11 Performance/Security/Stability | 🔨 CI | бенчмарки (self-hosted baseline job) + stress/model тест ECS на 20k операций; fuzz-таргеты `fuzz/` (TGA/FER1/scene/OBJ) и ASan — еженедельные CI-jobs по расписанию |
 | 12 Demos + Docs + Final Validation | ✅ в коде | Демо §22: `ferrum-demo-2d`, `ferrum-demo-3d`, `ferrum-demo-net` (headless, assertion-gated, гоняет CI job `build`) + headless-demo + example-game; документация §24: `docs/GUIDE.md` + ADR-0007 + обновлённые README/CHANGELOG |
@@ -76,14 +76,16 @@
 4. Games собираются отдельно — ✅ `games/example-game` standalone workspace.
 5. ECS correctness/stress — ✅ юнит/integration/alloc горячего пути + stress-модель.
 6. Scheduler с параллельными задачами — ✅ конфликт-батчи + disjoint-параллелизм.
-7. Renderer выводит 2D/3D — 🔨 код и null/CI-проверки есть; реальные GPU-кадры
-   не доказаны (нет GPU ни на dev-хосте, ни в стандартных CI-раннерах).
+7. Renderer выводит 2D/3D — ✅ на железе локально: DX11 120 кадров и DX12/WARP
+   60 кадров через `ferrum-demo-gpu` (окно + реальный surface); Vulkan на этой
+   машине не проверен (нет `vulkan-1.dll`).
 8. Материалы/свет/тени/пост — ✅ CPU-модель (материалы, свет, каскады теней,
    PCF, пост-цепочка); GPU-исполнение — железо.
-9. Asset pipeline с реальными ресурсами — ✅ PNG/TGA/BMP/PPM/SVG/WAV/OBJ/GLB,
-   cooked FER1, стриминг; JPEG/WebP/FBX/OGG/FLAC — UnsupportedFormat.
-10. Input/Audio — ✅ ядро + геймпад-снапшоты + Null/WavSink/RingBuffer бэкенды;
-    OS-аудиоустройство — платформенный слой.
+9. Asset pipeline с реальными ресурсами — ✅ PNG/TGA/BMP/PPM/SVG/JPEG/WebP/WAV/
+   FLAC/OGG/OBJ/FBX/GLB, cooked FER1, стриминг; фикстуры кодеков лежат в
+   `crates/ferrum-assets/tests/fixtures/`.
+10. Input/Audio — ✅ ядро + геймпад-снапшоты + Null/WavSink/RingBuffer/Device
+    (cpal) бэкенды; устройство проверено локально (48 kHz).
 11. Scene Management — ✅ иерархия Core + сериализация сцен/префабов + editor-модель.
 12. Serialization/Save/Load — ✅ стабильные ID, миграции, сейвы/сцены.
 13. Build system — ✅ cargo workspace + `ferrum-build` (cooking, планы платформ).
@@ -100,16 +102,23 @@
 
 ## Известные ошибки и ограничения
 
-- GPU: ни одного реального кадра ни в одном backend'е не запускалось
-  (среда без ICD/дисплея/Windows; CI-раннеры GitHub GPU не дают).
-  Утверждать поддержку GPU-рендера нельзя до железа (фаза 4).
-- Локальная верификация последней итерации не запускалась **по указанию
-  владельца** (не грузить ноутбук): все новые тесты и демо обязаны
-  позеленеть в GitHub Actions после push; до этого момента их статус —
-  «написаны, статически выверены, не исполнены».
-- Ассеты: JPEG/WebP/FBX/OGG/FLAC декодеров нет (кодек-крейты — отдельное
-  решение по зависимостям, ADR-0007). SVG — подмножество
-  (rect/circle/ellipse, без path/CSS/градиентов).
+- GPU: DX11 — настоящие кадры на железе (120, локально), DX12 — кадры через
+  WARP-fallback (60, локально; аппаратного D3D12-адаптера в этой среде нет,
+  `D3D12CreateDevice` → `0x887A0004` → WARP). Vulkan не проверен (нет
+  `vulkan-1.dll`); OpenGL-бэкенд собран, но оконный кадр не гонялся
+  (нужен GL-лоадер в SurfaceDesc).
+  Исправленные по ходу баги DX12: WARP-fallback, явные SampleMask/write-mask/
+  depth-stencil в PSO, шейдеры vs_5_0/ps_5_0, PS без входа (COLOR/TEXCOORD
+  линковка VS→PS отклоняется на WARP).
+- Локальная верификация последней итерации: выполнена на этой машине
+  (workspace-тесты, демо, GPU DX11/DX12, аудио-устройство, сборка editor-gui).
+  Не запускалось локально: Vulkan-кадры (нет лоадера), оконный запуск
+  editor-gui (нет WGL/wgpu-адаптера в ВМ — бинарь чист падает на создании
+  контекста), cargo-fuzz (нужен nightly; job — GitHub Actions).
+- Ассеты: все заявленные форматы декодятся; ограничения подмножеств —
+  SVG (rect/circle/ellipse, без path/CSS/градиентов), FBX (меш: вершины/
+  полигоны/нормали per-vertex, без UV/материалов/скелетов; бинарный
+  только v7500+), glTF-текст не импортируется (→ GLB).
 - Физика: нет ротационной динамики (AABB выровнены, якоря джойнтов —
   смещения позиций); CCD — сабстепы, а не speculative swept.
 - Параллельные системы в scheduler ограничены in-place доступом к компонентам
@@ -118,10 +127,13 @@
 - Change detection версионирует записи по глобальному тику мира;
   мутации через `get_mut` помечаются в момент вызова `get_mut`
   (консервативно, как Bevy `Mut`).
-- Editor: GUI-оболочка редактора не входит в Core (ADR-0007); видимость
-  узлов хранится в документе, builtin-компонента под неё нет.
-- Аудио: OS-устройство (WASAPI/CoreAudio/AAudio) не реализовано —
-  платформенный слой за `AudioBackend`; в движке есть Null/WAV/Ring.
+- Editor: GUI-оболочка вынесена в `examples/editor-gui` (egui, wgpu-рендерер);
+  в этой ВМ не стартует из-за отсутствия графического адаптера для
+  glutin/wgpu — на обычном десктопе это стандартный egui-бинарь.
+  Видимость узлов хранится в документе, builtin-компонента под неё нет.
+- Аудио: OS-устройство есть за фичей `device` (cpal); hotplug-события —
+  платформенный слой, ресемплер микшер→устройство не встроен (rate
+  устройства экспонируется для игры).
 - Диск среды разработки на ~98%: полные сборки workspace гоняются батчами
   с очисткой `target/`; единый `cargo test --workspace` одним процессом
   на этой машине не помещается. *(ещё один довод за CI-верификацию)*
@@ -134,11 +146,17 @@
   extension-api +4: rollback/scheduler-batches/stages/fixed-step),
   clippy `-D warnings` чист по всем батчам, `cargo check --workspace`
   одним прогоном зелёный, DX — check под windows-msvc зелёный.
-- Фазы 3–12 добавили тесты в каждом модуле (assets importers/streaming,
-  render shadows/post, animation IK, scene propagation, network
-  RPC/replication/prediction, physics joints/CCD/box, input gamepad,
-  audio queue/WAV/ring, editor session, build platform plans) плюс три
-  assertion-gated демо. **Исполнение — GitHub Actions после push**
-  (локально по указанию владельца не запускалось, см. шапку).
+- Фазы 3–12 добавили тесты в каждом модуле (assets importers/streaming
+  + кодек-фикстуры JPEG/WebP/FLAC/OGG/FBX, render shadows/post, animation
+  IK, scene propagation, network RPC/replication/prediction, physics
+  joints/CCD/box, input gamepad, audio queue/WAV/ring/device, editor
+  session, build platform plans) плюс демо 2d/3d/net/gpu.
+  **Локально (Windows, 2026-12-12): `cargo test --workspace` — exit 0,
+  все пакеты зелёные; демо 2d/3d/net — OK; example-game — OK;
+  `ferrum-demo-gpu` DX11 120 кадров OK / DX12(WARP) 60 кадров OK /
+  Vulkan — Unavailable (нет лоадера); audio `--features device` —
+  устройство Speakers 48 kHz OK; editor-gui — сборка OK, запуск в ВМ
+  недоступен (нет GL/wgpu-адаптера).** CI на GitHub подтверждает то же
+  на push (без GPU-демо и device-фичи — там нет ни дисплея, ни звука).
 - Бенчмарки (dev-хост aarch64, не reference): ECS 100k×8 итерация ~0.71 мс,
   facade overhead ~36 нс, 0 аллокаций в установившемся ECS-цикле (тест).

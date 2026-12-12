@@ -6,10 +6,11 @@
 //!   OBJ (positions/uvs/normals/faces), GLB (container JSON header),
 //!   TGA (truecolor/colormapped/grayscale, uncompressed + RLE), BMP
 //!   (24/32 bpp uncompressed), PPM/PGM (binary P6/P5) and an SVG subset
-//!   (rect/circle/ellipse fills rasterized — see [`parse_svg_subset`]).
-//!   JPEG/WebP/FBX and OGG/FLAC audio decoding are explicitly **unsupported**
-//!   (they need dedicated codec crates) and return
-//!   [`AssetError::UnsupportedFormat`] instead of pretending to parse.
+//!   (rect/circle/ellipse fills rasterized — see [`parse_svg_subset`]),
+//!   JPEG/WebP (via the `image` crate), FLAC/OGG-Vorbis (via `symphonia`)
+//!   and FBX meshes (binary v7500+ node tree + ASCII subset, see
+//!   [`parse_fbx`]). Only glTF text manifests return
+//!   [`AssetError::UnsupportedFormat`] (convert to .glb).
 //! - Cooked format `FER1`: versioned, kind-tagged, optionally zlib-compressed.
 //! - Loading: sync `load_sync`, or `request_load` on the job system
 //!   (scoped jobs complete before the call returns — poll afterwards).
@@ -528,7 +529,7 @@ pub fn parse_tga(bytes: &[u8]) -> Result<RawImage, AssetError> {
             )));
         }
         let entry_bytes = (cmap_depth as usize + 7) / 8;
-        let pal_bpp = if cmap_depth == 15 { 16 } else { cmap_depth };
+        let pal_bpp: u8 = if cmap_depth == 15 { 16 } else { cmap_depth };
         for i in 0..cmap_len {
             let s = pos + i * entry_bytes;
             let e = s
@@ -683,7 +684,7 @@ pub fn parse_bmp(bytes: &[u8]) -> Result<RawImage, AssetError> {
             if e > bytes.len() {
                 return Err(err("BMP pixel data extends past file"));
             }
-            let px = decode_pc_pixel(&bytes[s..e], bpp)?;
+            let px = decode_pc_pixel(&bytes[s..e], bpp as u8)?;
             let d = (row * width + x) * 4;
             rgba[d..d + 4].copy_from_slice(&px);
         }
@@ -880,7 +881,7 @@ pub fn parse_svg_subset(text: &str) -> Result<RawImage, AssetError> {
         .ok_or_else(|| err("SVG: unterminated <svg> tag"))?;
     let root = &text[svg_start..=root_end];
     let (mut width, mut height) = (svg_num(root, "width", 0.0), svg_num(root, "height", 0.0));
-    if (width <= 0.0 || height <= 0.0) {
+    if width <= 0.0 || height <= 0.0 {
         if let Some(view_box) = svg_attr(root, "viewBox") {
             let parts: Vec<&str> = view_box.split_whitespace().collect();
             if parts.len() == 4 {
@@ -985,8 +986,592 @@ pub fn import_svg(path: &Path) -> Result<RawImage, AssetError> {
     parse_svg_subset(&text)
 }
 
+// ---------------------------------------------------------------------------
+// FBX mesh import (binary v7500+ node tree + ASCII subset)
+// ---------------------------------------------------------------------------
+
+fn fbx_bounds(positions: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
+    let mut bounds_min = [f32::INFINITY; 3];
+    let mut bounds_max = [f32::NEG_INFINITY; 3];
+    for p in positions {
+        for i in 0..3 {
+            bounds_min[i] = bounds_min[i].min(p[i]);
+            bounds_max[i] = bounds_max[i].max(p[i]);
+        }
+    }
+    if positions.is_empty() {
+        bounds_min = [0.0; 3];
+        bounds_max = [0.0; 3];
+    }
+    (bounds_min, bounds_max)
+}
+
+fn fbx_triangulate(
+    indices: &[i64],
+    vertex_offset: u32,
+    normal_count: usize,
+    has_per_vertex_normals: bool,
+    corners: &mut Vec<[u32; 3]>,
+) -> Result<(), AssetError> {
+    let decode = |m: &str| AssetError::Decode(m.to_string());
+    let mut polygon: Vec<u32> = Vec::new();
+    let emit = |poly: &[u32], corners: &mut Vec<[u32; 3]>| {
+        if poly.len() < 3 {
+            return;
+        }
+        let with_normal = |v: u32| -> [u32; 3] {
+            let n = if has_per_vertex_normals && (v as usize) < normal_count {
+                v
+            } else {
+                u32::MAX
+            };
+            [v + vertex_offset, u32::MAX, n]
+        };
+        for i in 1..poly.len() - 1 {
+            corners.push(with_normal(poly[0]));
+            corners.push(with_normal(poly[i]));
+            corners.push(with_normal(poly[i + 1]));
+        }
+    };
+    for &raw in indices {
+        if raw < 0 {
+            // FBX negative index: bitwise NOT = last vertex of polygon.
+            polygon.push((!raw) as u32);
+            emit(&polygon, corners);
+            polygon.clear();
+        } else {
+            polygon.push(raw as u32);
+        }
+    }
+    if !polygon.is_empty() {
+        return Err(decode("FBX polygon indices end mid-polygon"));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+enum FbxProp {
+    #[allow(dead_code)]
+    Int(i64),
+    #[allow(dead_code)]
+    F64(f64),
+    #[allow(dead_code)]
+    Text(String),
+    #[allow(dead_code)]
+    Raw(Vec<u8>),
+    ArrayF64(Vec<f64>),
+    ArrayI32(Vec<i32>),
+}
+
+#[derive(Debug, Clone)]
+struct FbxNode {
+    name: String,
+    props: Vec<FbxProp>,
+    children: Vec<FbxNode>,
+}
+
+struct FbxCursor<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> FbxCursor<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], AssetError> {
+        let end = self
+            .pos
+            .checked_add(n)
+            .ok_or_else(|| AssetError::Decode("FBX size overflow".into()))?;
+        if end > self.buf.len() {
+            return Err(AssetError::Decode("FBX data truncated".into()));
+        }
+        let out = &self.buf[self.pos..end];
+        self.pos = end;
+        Ok(out)
+    }
+    fn u8(&mut self) -> Result<u8, AssetError> {
+        Ok(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> Result<u32, AssetError> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn i16(&mut self) -> Result<i16, AssetError> {
+        Ok(i16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+    }
+    fn i32(&mut self) -> Result<i32, AssetError> {
+        Ok(i32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn i64(&mut self) -> Result<i64, AssetError> {
+        Ok(i64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    fn f32(&mut self) -> Result<f32, AssetError> {
+        Ok(f32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn f64(&mut self) -> Result<f64, AssetError> {
+        Ok(f64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+}
+
+fn fbx_read_array(
+    cur: &mut FbxCursor,
+    elem_size: usize,
+) -> Result<Vec<u8>, AssetError> {
+    let decode = |m: &str| AssetError::Decode(m.to_string());
+    let count = cur.u32()? as usize;
+    let encoding = cur.u32()?;
+    let compressed_len = cur.u32()? as usize;
+    let stored = cur.take(compressed_len)?.to_vec();
+    let raw_len = count
+        .checked_mul(elem_size)
+        .ok_or_else(|| decode("FBX array size overflow"))?;
+    match encoding {
+        0 => {
+            if stored.len() != raw_len {
+                return Err(decode("FBX raw array length mismatch"));
+            }
+            Ok(stored)
+        }
+        1 => {
+            let mut decoder = flate2::read::ZlibDecoder::new(&stored[..]);
+            let mut out = Vec::with_capacity(raw_len);
+            decoder
+                .read_to_end(&mut out)
+                .map_err(|e| decode(&format!("FBX zlib array: {e}")))?;
+            if out.len() != raw_len {
+                return Err(decode("FBX decompressed array length mismatch"));
+            }
+            Ok(out)
+        }
+        other => Err(decode(&format!("FBX array encoding {other} unsupported"))),
+    }
+}
+
+fn fbx_parse_node(cur: &mut FbxCursor) -> Result<Option<FbxNode>, AssetError> {
+    let start = cur.pos;
+    let end_offset = cur.u32()? as usize;
+    let num_props = cur.u32()? as usize;
+    let _prop_bytes = cur.u32()?;
+    let name_len = cur.u8()? as usize;
+    if end_offset == 0 && num_props == 0 && name_len == 0 {
+        return Ok(None); // null terminator record
+    }
+    if end_offset <= start || end_offset > cur.buf.len() {
+        return Err(AssetError::Decode("FBX node end offset out of range".into()));
+    }
+    let name = String::from_utf8_lossy(cur.take(name_len)?).into_owned();
+    let mut props = Vec::with_capacity(num_props.min(1024));
+    for _ in 0..num_props {
+        let code = cur.u8()? as char;
+        let prop = match code {
+            'Y' => FbxProp::Int(cur.i16()? as i64),
+            'I' => FbxProp::Int(cur.i32()? as i64),
+            'L' => FbxProp::Int(cur.i64()?),
+            'F' => FbxProp::F64(cur.f32()? as f64),
+            'D' => FbxProp::F64(cur.f64()?),
+            'S' => {
+                let len = cur.u32()? as usize;
+                FbxProp::Text(String::from_utf8_lossy(cur.take(len)?).into_owned())
+            }
+            'R' => {
+                let len = cur.u32()? as usize;
+                FbxProp::Raw(cur.take(len)?.to_vec())
+            }
+            'c' => FbxProp::Int(i64::from(cur.u8()?)),
+            'f' => {
+                let raw = fbx_read_array(cur, 4)?;
+                FbxProp::ArrayF64(
+                    raw.chunks_exact(4)
+                        .map(|c| f32::from_le_bytes(c.try_into().unwrap()) as f64)
+                        .collect(),
+                )
+            }
+            'd' => {
+                let raw = fbx_read_array(cur, 8)?;
+                FbxProp::ArrayF64(
+                    raw.chunks_exact(8)
+                        .map(|c| f64::from_le_bytes(c.try_into().unwrap()))
+                        .collect(),
+                )
+            }
+            'i' => {
+                let raw = fbx_read_array(cur, 4)?;
+                FbxProp::ArrayI32(
+                    raw.chunks_exact(4)
+                        .map(|c| i32::from_le_bytes(c.try_into().unwrap()))
+                        .collect(),
+                )
+            }
+            'l' => {
+                let raw = fbx_read_array(cur, 8)?;
+                FbxProp::ArrayI32(
+                    raw.chunks_exact(8)
+                        .map(|c| i64::from_le_bytes(c.try_into().unwrap()) as i32)
+                        .collect(),
+                )
+            }
+            'b' => {
+                let raw = fbx_read_array(cur, 1)?;
+                FbxProp::Raw(raw)
+            }
+            other => {
+                return Err(AssetError::UnsupportedFormat(format!(
+                    "FBX property code '{other}' unsupported"
+                )))
+            }
+        };
+        props.push(prop);
+    }
+    let mut children = Vec::new();
+    while cur.pos < end_offset {
+        match fbx_parse_node(cur)? {
+            Some(child) => children.push(child),
+            None => break,
+        }
+    }
+    cur.pos = end_offset;
+    Ok(Some(FbxNode {
+        name,
+        props,
+        children,
+    }))
+}
+
+fn fbx_collect_geometry<'a>(node: &'a FbxNode, out: &mut Vec<&'a FbxNode>) {
+    if node.name == "Geometry" {
+        out.push(node);
+    }
+    for child in &node.children {
+        fbx_collect_geometry(child, out);
+    }
+}
+
+fn fbx_child_array_f64<'a>(node: &'a FbxNode, name: &str) -> Option<&'a [f64]> {
+    let child = node.children.iter().find(|c| c.name == name)?;
+    child.props.iter().find_map(|p| match p {
+        FbxProp::ArrayF64(values) => Some(values.as_slice()),
+        _ => None,
+    })
+}
+
+fn fbx_child_array_i32<'a>(node: &'a FbxNode, name: &str) -> Option<&'a [i32]> {
+    let child = node.children.iter().find(|c| c.name == name)?;
+    child.props.iter().find_map(|p| match p {
+        FbxProp::ArrayI32(values) => Some(values.as_slice()),
+        _ => None,
+    })
+}
+
+fn fbx_geometry_to_mesh(geometry: &FbxNode) -> Result<MeshData, AssetError> {
+    let decode = |m: &str| AssetError::Decode(m.to_string());
+    let vertices = fbx_child_array_f64(geometry, "Vertices")
+        .ok_or_else(|| decode("FBX Geometry without Vertices array"))?;
+    let indices = fbx_child_array_i32(geometry, "PolygonVertexIndex")
+        .ok_or_else(|| decode("FBX Geometry without PolygonVertexIndex"))?;
+    let normals: &[f64] = geometry
+        .children
+        .iter()
+        .find(|c| c.name == "LayerElementNormal")
+        .and_then(|layer| fbx_child_array_f64(layer, "Normals"))
+        .unwrap_or(&[]);
+    let positions: Vec<[f32; 3]> = vertices
+        .chunks_exact(3)
+        .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32])
+        .collect();
+    let normals3: Vec<[f32; 3]> = normals
+        .chunks_exact(3)
+        .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32])
+        .collect();
+    let per_vertex = !normals3.is_empty() && normals3.len() == positions.len();
+    let indices_i64: Vec<i64> = indices.iter().map(|v| *v as i64).collect();
+    let mut corners = Vec::new();
+    fbx_triangulate(
+        &indices_i64,
+        0,
+        positions.len(),
+        per_vertex,
+        &mut corners,
+    )?;
+    let (bounds_min, bounds_max) = fbx_bounds(&positions);
+    Ok(MeshData {
+        positions,
+        uvs: Vec::new(),
+        normals: if per_vertex { normals3 } else { Vec::new() },
+        corners,
+        bounds_min,
+        bounds_max,
+    })
+}
+
+fn parse_fbx_binary(bytes: &[u8]) -> Result<MeshData, AssetError> {
+    if bytes.len() < 27 {
+        return Err(AssetError::Decode("FBX binary too small".into()));
+    }
+    let version = u32::from_le_bytes(bytes[23..27].try_into().unwrap());
+    if version < 7500 {
+        return Err(AssetError::UnsupportedFormat(format!(
+            "binary FBX version {version} unsupported (need >= 7500; export ASCII FBX instead)"
+        )));
+    }
+    let mut cur = FbxCursor { buf: bytes, pos: 27 };
+    let mut roots = Vec::new();
+    while cur.pos < bytes.len() {
+        match fbx_parse_node(&mut cur)? {
+            Some(node) => roots.push(node),
+            None => break,
+        }
+    }
+    let mut geometries: Vec<&FbxNode> = Vec::new();
+    for root in &roots {
+        fbx_collect_geometry(root, &mut geometries);
+    }
+    if geometries.is_empty() {
+        return Err(AssetError::Decode("FBX binary has no Geometry nodes".into()));
+    }
+    // Merge all geometries, offsetting indices (OBJ importer semantics:
+    // one MeshData out).
+    let mut merged_positions = Vec::new();
+    let mut merged_normals = Vec::new();
+    let mut merged_corners = Vec::new();
+    for geometry in geometries {
+        let mesh = fbx_geometry_to_mesh(geometry)?;
+        let v_offset = merged_positions.len() as u32;
+        let n_offset = merged_normals.len() as u32;
+        merged_positions.extend_from_slice(&mesh.positions);
+        merged_normals.extend_from_slice(&mesh.normals);
+        for corner in &mesh.corners {
+            merged_corners.push([
+                corner[0] + v_offset,
+                u32::MAX,
+                if corner[2] == u32::MAX {
+                    u32::MAX
+                } else {
+                    corner[2] + n_offset
+                },
+            ]);
+        }
+    }
+    let (bounds_min, bounds_max) = fbx_bounds(&merged_positions);
+    Ok(MeshData {
+        positions: merged_positions,
+        uvs: Vec::new(),
+        normals: merged_normals,
+        corners: merged_corners,
+        bounds_min,
+        bounds_max,
+    })
+}
+
+fn fbx_ascii_array(text: &str, key: &str) -> Option<Vec<f64>> {
+    let start = text.find(key)?;
+    let rest = &text[start..];
+    let a_pos = rest.find("a:")?;
+    let after = &rest[a_pos + 2..];
+    let end = after.find('}')?;
+    let body = &after[..end];
+    let mut values = Vec::new();
+    for token in body.split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        values.push(token.parse::<f64>().ok()?);
+    }
+    Some(values)
+}
+
+fn parse_fbx_ascii(text: &str) -> Result<MeshData, AssetError> {
+    let decode = |m: &str| AssetError::Decode(m.to_string());
+    let vertices = fbx_ascii_array(text, "Vertices:")
+        .ok_or_else(|| decode("ASCII FBX without Vertices array"))?;
+    let indices_f = fbx_ascii_array(text, "PolygonVertexIndex:")
+        .ok_or_else(|| decode("ASCII FBX without PolygonVertexIndex"))?;
+    let indices: Vec<i64> = indices_f.iter().map(|v| *v as i64).collect();
+    let positions: Vec<[f32; 3]> = vertices
+        .chunks_exact(3)
+        .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32])
+        .collect();
+    if positions.is_empty() {
+        return Err(decode("ASCII FBX Vertices is empty"));
+    }
+    let normals_f = fbx_ascii_array(text, "Normals:").unwrap_or_default();
+    let normals3: Vec<[f32; 3]> = normals_f
+        .chunks_exact(3)
+        .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32])
+        .collect();
+    let per_vertex = !normals3.is_empty() && normals3.len() == positions.len();
+    let mut corners = Vec::new();
+    fbx_triangulate(&indices, 0, positions.len(), per_vertex, &mut corners)?;
+    let (bounds_min, bounds_max) = fbx_bounds(&positions);
+    Ok(MeshData {
+        positions,
+        uvs: Vec::new(),
+        normals: if per_vertex { normals3 } else { Vec::new() },
+        corners,
+        bounds_min,
+        bounds_max,
+    })
+}
+
+/// Parse an FBX mesh: binary (v7500+, node tree: Geometry →
+/// Vertices/PolygonVertexIndex/LayerElementNormal) or ASCII FBX text
+/// with the same arrays. Multiple geometries merge into one
+/// [`MeshData`]; UVs are not imported in this subset.
+pub fn parse_fbx(bytes: &[u8]) -> Result<MeshData, AssetError> {
+    if bytes.starts_with(b"Kaydara FBX Binary") {
+        parse_fbx_binary(bytes)
+    } else {
+        let text = String::from_utf8_lossy(bytes);
+        parse_fbx_ascii(&text)
+    }
+}
+
+pub fn import_fbx(path: &Path) -> Result<MeshData, AssetError> {
+    let bytes = std::fs::read(path).map_err(io_err)?;
+    parse_fbx(&bytes)
+}
+
+// ---------------------------------------------------------------------------
+// JPEG/WebP (image crate) and FLAC/OGG-Vorbis (symphonia) codec importers
+// ---------------------------------------------------------------------------
+
+fn decode_image_bytes(bytes: &[u8], what: &str) -> Result<RawImage, AssetError> {
+    let img = image::load_from_memory(bytes)
+        .map_err(|e| AssetError::Decode(format!("{what} decode: {e}")))?;
+    let rgba = img.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Ok(RawImage {
+        width,
+        height,
+        rgba: rgba.into_raw(),
+    })
+}
+
+/// Decode a JPEG byte stream to RGBA8 (via the `image` crate's
+/// pure-Rust JPEG decoder).
+pub fn parse_jpeg(bytes: &[u8]) -> Result<RawImage, AssetError> {
+    decode_image_bytes(bytes, "jpeg")
+}
+
+pub fn import_jpeg(path: &Path) -> Result<RawImage, AssetError> {
+    let bytes = std::fs::read(path).map_err(io_err)?;
+    parse_jpeg(&bytes)
+}
+
+/// Decode a WebP byte stream to RGBA8 (via the `image` crate).
+pub fn parse_webp(bytes: &[u8]) -> Result<RawImage, AssetError> {
+    decode_image_bytes(bytes, "webp")
+}
+
+pub fn import_webp(path: &Path) -> Result<RawImage, AssetError> {
+    let bytes = std::fs::read(path).map_err(io_err)?;
+    parse_webp(&bytes)
+}
+
+/// Decode a FLAC or OGG-Vorbis byte stream to PCM16 interleaved samples
+/// (via symphonia). `ext` is "flac" or "ogg" and steers format probing.
+pub fn parse_audio_codec(bytes: &[u8], ext: &str) -> Result<AudioClipData, AssetError> {
+    use std::io;
+
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::errors::Error as SymphoniaError;
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+
+    let err = |m: String| AssetError::Decode(format!("{ext} decode: {m}"));
+    let source = MediaSourceStream::new(
+        Box::new(io::Cursor::new(bytes.to_vec())),
+        Default::default(),
+    );
+    let mut hint = Hint::new();
+    hint.with_extension(ext);
+    let mut format = symphonia::default::get_probe()
+        .probe(
+            &hint,
+            source,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .map_err(|e| err(e.to_string()))?;
+    let track_id;
+    let sample_rate;
+    let channels;
+    let mut decoder = {
+        let track = format
+            .default_track(TrackType::Audio)
+            .ok_or_else(|| err("no audio track".into()))?;
+        track_id = track.id;
+        let audio_params = track
+            .codec_params
+            .as_ref()
+            .and_then(|c| c.audio())
+            .ok_or_else(|| err("track has no audio codec params".into()))?
+            .clone();
+        sample_rate = audio_params
+            .sample_rate
+            .ok_or_else(|| err("missing sample rate".into()))?;
+        channels = audio_params
+            .channels
+            .as_ref()
+            .map(|c| c.count())
+            .filter(|&c| c > 0)
+            .ok_or_else(|| err("missing channel count".into()))? as u16;
+        symphonia::default::get_codecs()
+            .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
+            .map_err(|e| err(e.to_string()))?
+    };
+
+    let mut samples: Vec<i16> = Vec::new();
+    loop {
+        let packet = match format.next_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) => break,
+            Err(SymphoniaError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                break
+            }
+            Err(SymphoniaError::DecodeError(_)) => continue,
+            Err(e) => return Err(err(e.to_string())),
+        };
+        if packet.track_id != track_id {
+            continue;
+        }
+        match decoder.decode(&packet) {
+            Ok(audio_buf) => {
+                // Generic interleaved copy converts any source sample
+                // format straight to PCM16 (symphonia 0.6 API).
+                let mut chunk = vec![0i16; audio_buf.samples_interleaved()];
+                audio_buf.copy_to_slice_interleaved(&mut chunk);
+                samples.extend_from_slice(&chunk);
+            }
+            Err(SymphoniaError::DecodeError(_)) => continue,
+            Err(SymphoniaError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                break
+            }
+            Err(e) => return Err(err(e.to_string())),
+        }
+    }
+    if samples.is_empty() {
+        return Err(err("decoded no audio samples".into()));
+    }
+    Ok(AudioClipData {
+        sample_rate,
+        channels,
+        samples,
+    })
+}
+
+pub fn import_audio_codec(path: &Path) -> Result<AudioClipData, AssetError> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let bytes = std::fs::read(path).map_err(io_err)?;
+    parse_audio_codec(&bytes, &ext)
+}
+
 /// Import by file extension. Formats not listed/decodable in this MVP
-/// (fbx, jpeg, webp, ogg, flac) return UnsupportedFormat honestly.
+/// (fbx, gltf) return UnsupportedFormat honestly.
 pub fn import_asset(path: &Path) -> Result<LoadedAsset, AssetError> {
     let ext = path
         .extension()
@@ -999,14 +1584,16 @@ pub fn import_asset(path: &Path) -> Result<LoadedAsset, AssetError> {
         "bmp" => Ok(LoadedAsset::Texture(import_bmp(path)?)),
         "ppm" | "pgm" => Ok(LoadedAsset::Texture(import_ppm(path)?)),
         "svg" => Ok(LoadedAsset::Texture(import_svg(path)?)),
+        "jpg" | "jpeg" => Ok(LoadedAsset::Texture(import_jpeg(path)?)),
+        "webp" => Ok(LoadedAsset::Texture(import_webp(path)?)),
         "wav" => Ok(LoadedAsset::Audio(import_wav(path)?)),
+        "ogg" | "flac" => Ok(LoadedAsset::Audio(import_audio_codec(path)?)),
         "obj" => Ok(LoadedAsset::Mesh(import_obj(path)?)),
+        "fbx" => Ok(LoadedAsset::Mesh(import_fbx(path)?)),
         "glb" => Ok(LoadedAsset::Glb(import_glb(path)?)),
-        "fbx" | "gltf" | "jpg" | "jpeg" | "webp" | "ogg" | "flac" => {
-            Err(AssetError::UnsupportedFormat(format!(
-                "format .{ext} needs a dedicated codec crate and is not imported (convert to png/tga/bmp/wav/obj/glb)"
-            )))
-        }
+        "gltf" => Err(AssetError::UnsupportedFormat(format!(
+            "format .{ext} is a text glTF manifest; embed/convert to .glb (not imported)"
+        ))),
         _ => Ok(LoadedAsset::Data(std::fs::read(path).map_err(io_err)?)),
     }
 }
@@ -1968,12 +2555,169 @@ mod tests {
 
     #[test]
     fn unsupported_formats_are_honest_errors() {
-        let match_err = import_asset(Path::new("x.fbx"));
+        // glTF text manifests stay unsupported (convert to .glb); every
+        // other former-unsupported format now decodes (or honestly
+        // reports Io/Decode) instead of UnsupportedFormat.
+        let match_err = import_asset(Path::new("x.gltf"));
         assert!(matches!(match_err, Err(AssetError::UnsupportedFormat(_))));
-        let match_err = import_asset(Path::new("x.ogg"));
-        assert!(matches!(match_err, Err(AssetError::UnsupportedFormat(_))));
-        let match_err = import_asset(Path::new("x.jpg"));
-        assert!(matches!(match_err, Err(AssetError::UnsupportedFormat(_))));
+        assert!(matches!(
+            import_asset(Path::new("does-not-exist.fbx")),
+            Err(AssetError::Io(_))
+        ));
+        assert!(matches!(
+            import_asset(Path::new("does-not-exist.ogg")),
+            Err(AssetError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn jpeg_and_webp_fixtures_decode() {
+        let jpg = include_bytes!("../tests/fixtures/tiny.jpg");
+        let img = parse_jpeg(jpg).unwrap();
+        assert_eq!((img.width, img.height), (16, 16));
+        assert_eq!(img.rgba.len(), 16 * 16 * 4);
+        assert!(img.rgba[0] > 180 && img.rgba[1] < 100, "lossy red pixel: {:?}", &img.rgba[0..4]);
+
+        let webp = include_bytes!("../tests/fixtures/tiny.webp");
+        let img = parse_webp(webp).unwrap();
+        assert_eq!((img.width, img.height), (2, 2));
+        assert_eq!(&img.rgba[0..4], &[255, 0, 0, 255], "lossless first pixel");
+
+        assert!(parse_jpeg(b"not a jpeg").is_err());
+        assert!(parse_webp(b"not webp").is_err());
+    }
+
+    #[test]
+    fn flac_and_ogg_fixtures_decode() {
+        let flac = include_bytes!("../tests/fixtures/tone.flac");
+        let clip = parse_audio_codec(flac, "flac").unwrap();
+        assert_eq!(clip.sample_rate, 8000);
+        assert_eq!(clip.channels, 1);
+        assert!(clip.samples.len() > 1500, "flac frames: {}", clip.samples.len());
+        assert!(clip.samples.iter().map(|s| s.abs()).max().unwrap_or(0) > 10000);
+        assert!(clip.duration_secs() > 0.15);
+
+        let ogg = include_bytes!("../tests/fixtures/tone.ogg");
+        let clip = parse_audio_codec(ogg, "ogg").unwrap();
+        assert_eq!(clip.sample_rate, 8000);
+        assert_eq!(clip.channels, 1);
+        assert!(clip.samples.len() > 1000, "ogg frames: {}", clip.samples.len());
+        assert!(clip.samples.iter().map(|s| s.abs()).max().unwrap_or(0) > 8000);
+
+        assert!(parse_audio_codec(b"garbage", "flac").is_err());
+    }
+
+    #[test]
+    fn fbx_ascii_mesh_parses() {
+        let text = "; FBX 7.4.0 project file\n\
+                    Objects: {\n\
+                    \x20 Geometry: 1, \"Geometry::Mesh\", \"Mesh\" {\n\
+                    \x20  Vertices: *12 { a: 0,0,0, 1,0,0, 1,1,0, 0,1,0 }\n\
+                    \x20  PolygonVertexIndex: *6 { a: 0,1,-3,0,2,-4 }\n\
+                    \x20 }\n}\n";
+        let mesh = parse_fbx(text.as_bytes()).unwrap();
+        assert_eq!(mesh.positions.len(), 4);
+        assert_eq!(mesh.corners.len(), 6);
+        assert_eq!(mesh.bounds_max, [1.0, 1.0, 0.0]);
+        assert!(parse_fbx(b"garbage").is_err());
+    }
+
+    #[test]
+    fn fbx_binary_mesh_parses() {
+        // Minimal spec-tree builder emitting absolute end offsets.
+        enum Spec {
+            Node {
+                name: &'static str,
+                props: Vec<u8>,
+                nprops: usize,
+                children: Vec<Spec>,
+            },
+        }
+        fn spec_size(spec: &Spec) -> usize {
+            let Spec::Node {
+                name,
+                props,
+                children,
+                ..
+            } = spec;
+            13 + name.len() + props.len() + children.iter().map(spec_size).sum::<usize>() + 13
+        }
+        fn emit(spec: &Spec, out: &mut Vec<u8>) {
+            let Spec::Node {
+                name,
+                props,
+                nprops,
+                children,
+            } = spec;
+            let abs_start = out.len();
+            let end = (abs_start + spec_size(spec)) as u32;
+            out.extend_from_slice(&end.to_le_bytes());
+            out.extend_from_slice(&(*nprops as u32).to_le_bytes());
+            out.extend_from_slice(&(props.len() as u32).to_le_bytes());
+            out.push(name.len() as u8);
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(props);
+            for child in children {
+                emit(child, out);
+            }
+            out.extend_from_slice(&[0u8; 13]); // null terminator
+        }
+        fn prop_f64_array(values: &[f64]) -> Vec<u8> {
+            let mut v = vec![b'd'];
+            v.extend_from_slice(&(values.len() as u32).to_le_bytes());
+            v.extend_from_slice(&0u32.to_le_bytes()); // encoding raw
+            v.extend_from_slice(&((values.len() * 8) as u32).to_le_bytes());
+            for x in values {
+                v.extend_from_slice(&x.to_le_bytes());
+            }
+            v
+        }
+        fn prop_i32_array(values: &[i32]) -> Vec<u8> {
+            let mut v = vec![b'i'];
+            v.extend_from_slice(&(values.len() as u32).to_le_bytes());
+            v.extend_from_slice(&0u32.to_le_bytes());
+            v.extend_from_slice(&((values.len() * 4) as u32).to_le_bytes());
+            for x in values {
+                v.extend_from_slice(&x.to_le_bytes());
+            }
+            v
+        }
+        let spec = Spec::Node {
+            name: "Objects",
+            props: vec![],
+            nprops: 0,
+            children: vec![Spec::Node {
+                name: "Geometry",
+                props: vec![],
+                nprops: 0,
+                children: vec![
+                    Spec::Node {
+                        name: "Vertices",
+                        props: prop_f64_array(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0]),
+                        nprops: 1,
+                        children: vec![],
+                    },
+                    Spec::Node {
+                        name: "PolygonVertexIndex",
+                        props: prop_i32_array(&[0, 1, -3, 0, 2, -4]),
+                        nprops: 1,
+                        children: vec![],
+                    },
+                ],
+            }],
+        };
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"Kaydara FBX Binary  \x00\x1a\x00");
+        bytes.extend_from_slice(&7500u32.to_le_bytes());
+        assert_eq!(bytes.len(), 27);
+        emit(&spec, &mut bytes);
+        let mesh = parse_fbx(&bytes).unwrap();
+        assert_eq!(mesh.positions.len(), 4);
+        assert_eq!(mesh.corners.len(), 6);
+        assert_eq!(mesh.corners[0], [0, u32::MAX, u32::MAX]);
+        assert_eq!(mesh.bounds_max, [1.0, 1.0, 0.0]);
+        // Truncated binary is a Decode error, not a panic.
+        assert!(parse_fbx(&bytes[..bytes.len() - 5]).is_err());
     }
 
     fn tga_header(w: u16, h: u16, bpp: u8, img_type: u8, descriptor: u8) -> Vec<u8> {
@@ -2014,15 +2758,14 @@ mod tests {
     fn bmp_24bpp_bottom_up_decodes() {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"BM");
-        bytes.extend_from_slice(&[0u8; 8]); // file size (unused)
-        bytes.extend_from_slice(&[0u8; 4]); // reserved
+        bytes.extend_from_slice(&[0u8; 8]); // file size + reserved (unused)
         bytes.extend_from_slice(&54u32.to_le_bytes()); // pixel offset
         bytes.extend_from_slice(&40u32.to_le_bytes()); // info header size
         bytes.extend_from_slice(&1i32.to_le_bytes());
         bytes.extend_from_slice(&1i32.to_le_bytes());
         bytes.extend_from_slice(&1u16.to_le_bytes()); // planes
         bytes.extend_from_slice(&24u16.to_le_bytes()); // bpp
-        bytes.extend_from_slice(&[0u8; 20]); // compression .. rest
+        bytes.extend_from_slice(&[0u8; 24]); // compression..rest of 40-byte header
         assert_eq!(bytes.len(), 54);
         bytes.extend_from_slice(&[10, 20, 30, 0]); // BGR + row padding
         let img = parse_bmp(&bytes).unwrap();
@@ -2045,7 +2788,7 @@ mod tests {
 
     #[test]
     fn svg_subset_rasterizes_rect_and_circle() {
-        let svg = r#"<svg width="5" height="2"><rect x="0" y="0" width="2" height="2" fill="#ff0000"/><circle cx="3" cy="1" r="1" fill="blue"/></svg>"#;
+        let svg = r##"<svg width="5" height="2"><rect x="0" y="0" width="2" height="2" fill="#ff0000"/><circle cx="3" cy="1" r="1" fill="blue"/></svg>"##;
         let img = parse_svg_subset(svg).unwrap();
         assert_eq!((img.width, img.height), (5, 2));
         let px = |x: usize, y: usize| &img.rgba[(y * 5 + x) * 4..(y * 5 + x) * 4 + 4];

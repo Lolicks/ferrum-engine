@@ -11,7 +11,7 @@
 use std::time::{Duration, Instant};
 
 use ferrum_core::network::{
-    ConnectionId, Predictor, ReplicaState, RpcEndpoint, RpcEvent, UdpTransport,
+    ConnectionId, Predictor, ReplicaState, RpcEndpoint, RpcEvent, Transport, UdpTransport,
     apply_snapshot, decode_snapshot, diff_snapshots, encode_snapshot,
 };
 

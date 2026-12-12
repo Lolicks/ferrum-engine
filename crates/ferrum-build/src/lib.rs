@@ -431,7 +431,7 @@ mod tests {
             "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
         )
         .unwrap();
-        std::fs::write(assets.join("notes.fbx"), b"fake").unwrap();
+        std::fs::write(assets.join("notes.gltf"), b"fake").unwrap();
         let cfg = ProjectConfig {
             assets_dir: assets.clone(),
             output_dir: root.join("out"),

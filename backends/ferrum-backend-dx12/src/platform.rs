@@ -14,7 +14,7 @@ VSOut VSMain(float2 p : POSITION)
 
 #[allow(dead_code)]
 pub const FRAGMENT_HLSL: &str = r#"
-float4 PSMain(float4 c : COLOR) : SV_Target { return c; }
+float4 PSMain() : SV_Target { return float4(1.0, 0.3, 0.2, 1.0); }
 "#;
 
 #[allow(dead_code)]
@@ -196,12 +196,53 @@ mod imp {
         Ok(())
     }
 
+    /// Drain D3D12 info-queue validation messages to stderr (call after
+    /// a failed creation API). No-op when the debug layer/device do not
+    /// expose an info queue (the common production case).
+    fn dump_info_queue(device: &ID3D12Device) {
+        let Ok(queue) = device.cast::<ID3D12InfoQueue>() else {
+            return;
+        };
+        let num = unsafe { queue.GetNumStoredMessages() };
+        for i in 0..num {
+            let msg: *mut D3D12_MESSAGE = std::ptr::null_mut();
+            let mut len = 0usize;
+            if unsafe { queue.GetMessage(i, Some(msg), &mut len) }.is_ok() {
+                // NOTE: GetMessage with a null out-param first writes the
+                // required length; allocate then fetch for real.
+                let mut buf = vec![0u8; len];
+                let real = buf.as_mut_ptr().cast::<D3D12_MESSAGE>();
+                if unsafe { queue.GetMessage(i, Some(real), &mut len) }.is_ok() {
+                    let severity = unsafe { (*real).Severity };
+                    let text = {
+                        let p = unsafe { (*real).pDescription };
+                        if p.is_null() {
+                            String::new()
+                        } else {
+                            unsafe { std::ffi::CStr::from_ptr(p.cast::<std::ffi::c_char>()) }
+                                .to_string_lossy()
+                                .into_owned()
+                        }
+                    };
+                    eprintln!("ferrum dx12 validation [{severity:?}]: {text}");
+                }
+            }
+        }
+        unsafe { queue.ClearStoredMessages() };
+    }
+
     fn ensure_device(st: &mut BackendState) -> Result<(), i32> {
         if st.dx.is_some() {
             return Ok(());
         }
+        let factory: IDXGIFactory2 =
+            unsafe { CreateDXGIFactory2::<IDXGIFactory2>(DXGI_CREATE_FACTORY_FLAGS(0)) }
+                .map_err(|e| {
+                    eprintln!("ferrum dx12: CreateDXGIFactory2 failed: {e:?}");
+                    ERR_UNAVAILABLE
+                })?;
         let mut device_opt: Option<ID3D12Device> = None;
-        let hr = unsafe {
+        let mut hr = unsafe {
             D3D12CreateDevice(
                 None::<&windows::core::IUnknown>,
                 D3D_FEATURE_LEVEL_11_0,
@@ -209,9 +250,47 @@ mod imp {
             )
         };
         if hr.is_err() {
+            // No hardware D3D12 adapter (VMs, RDP, basic display
+            // drivers): fall back to the WARP software adapter, which
+            // supports D3D12 feature level 11_0 on Windows.
+            eprintln!("ferrum dx12: default adapter failed ({hr:?}); trying WARP");
+            match factory
+                .cast::<IDXGIFactory4>()
+                .and_then(|f4| unsafe { f4.EnumWarpAdapter::<IDXGIAdapter1>() })
+            {
+                Ok(warp) => match warp.cast::<windows::core::IUnknown>() {
+                    Ok(unknown) => {
+                        hr = unsafe {
+                            D3D12CreateDevice(
+                                Some(&unknown),
+                                D3D_FEATURE_LEVEL_11_0,
+                                &mut device_opt,
+                            )
+                        };
+                    }
+                    Err(e) => eprintln!("ferrum dx12: WARP adapter cast failed: {e:?}"),
+                },
+                Err(e) => eprintln!("ferrum dx12: EnumWarpAdapter failed: {e:?}"),
+            }
+        }
+        if hr.is_err() {
+            eprintln!("ferrum dx12: D3D12CreateDevice failed: {hr:?}");
             return Err(ERR_UNAVAILABLE);
         }
         let device = device_opt.ok_or(ERR_INTERNAL)?;
+        if std::env::var_os("FERRUM_DX12_DEBUG_LAYER").is_some() {
+            let mut debug_opt: Option<ID3D12Debug> = None;
+            match unsafe {
+                D3D12GetDebugInterface::<ID3D12Debug>(std::ptr::addr_of_mut!(debug_opt))
+            } {
+                Ok(()) if debug_opt.is_some() => {
+                    unsafe { debug_opt.unwrap().EnableDebugLayer() };
+                    eprintln!("ferrum dx12: debug layer enabled");
+                }
+                Ok(()) => eprintln!("ferrum dx12: debug layer unavailable: null interface"),
+                Err(e) => eprintln!("ferrum dx12: debug layer unavailable: {e:?}"),
+            }
+        }
         let queue_desc = D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
             Priority: 0,
@@ -238,9 +317,6 @@ mod imp {
         let fence_event =
             unsafe { CreateEventW(None, false, false, windows::core::PCWSTR::null()) }
                 .map_err(|_| ERR_INTERNAL)?;
-        let factory: IDXGIFactory2 =
-            unsafe { CreateDXGIFactory2::<IDXGIFactory2>(DXGI_CREATE_FACTORY_FLAGS(0)) }
-                .map_err(|_| ERR_UNAVAILABLE)?;
         st.dx = Some(Dx12Device {
             device,
             queue,
@@ -605,11 +681,11 @@ mod imp {
         } else {
             String::from_utf8_lossy(&fs_bytes).into_owned()
         };
-        let vs_blob = match compile_hlsl(&vs_src, b"VSMain\0", b"vs_4_0\0") {
+        let vs_blob = match compile_hlsl(&vs_src, b"VSMain\0", b"vs_5_0\0") {
             Ok(b) => b,
             Err(c) => return c,
         };
-        let ps_blob = match compile_hlsl(&fs_src, b"PSMain\0", b"ps_4_0\0") {
+        let ps_blob = match compile_hlsl(&fs_src, b"PSMain\0", b"ps_5_0\0") {
             Ok(b) => b,
             Err(c) => return c,
         };
@@ -650,7 +726,10 @@ mod imp {
         let root_signature: ID3D12RootSignature =
             match unsafe { dx.device.CreateRootSignature(0, &root_bytes) } {
                 Ok(r) => r,
-                Err(_) => return ERR_INTERNAL,
+                Err(e) => {
+                    eprintln!("ferrum dx12: CreateRootSignature failed: {e:?}");
+                    return ERR_INTERNAL;
+                }
             };
 
         let pos = c"POSITION";
@@ -732,6 +811,44 @@ mod imp {
                 RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
             };
         }
+        // Zeroed defaults are invalid for PSO creation on strict
+        // drivers: sample mask 0 and a zero write mask both yield
+        // E_INVALIDARG. Opaque single-target defaults are explicit here.
+        pso_desc.SampleMask = u32::MAX;
+        if !instanced {
+            pso_desc.BlendState.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: BOOL(0),
+                SrcBlend: D3D12_BLEND_ONE,
+                DestBlend: D3D12_BLEND_ZERO,
+                BlendOp: D3D12_BLEND_OP_ADD,
+                SrcBlendAlpha: D3D12_BLEND_ONE,
+                DestBlendAlpha: D3D12_BLEND_ZERO,
+                BlendOpAlpha: D3D12_BLEND_OP_ADD,
+                LogicOpEnable: BOOL(0),
+                LogicOp: D3D12_LOGIC_OP_NOOP,
+                RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            };
+        }
+        pso_desc.DepthStencilState = D3D12_DEPTH_STENCIL_DESC {
+            DepthEnable: BOOL(0),
+            DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ZERO,
+            DepthFunc: D3D12_COMPARISON_FUNC_LESS_EQUAL,
+            StencilEnable: BOOL(0),
+            StencilReadMask: 0,
+            StencilWriteMask: 0,
+            FrontFace: D3D12_DEPTH_STENCILOP_DESC {
+                StencilFailOp: D3D12_STENCIL_OP_KEEP,
+                StencilDepthFailOp: D3D12_STENCIL_OP_KEEP,
+                StencilPassOp: D3D12_STENCIL_OP_KEEP,
+                StencilFunc: D3D12_COMPARISON_FUNC_ALWAYS,
+            },
+            BackFace: D3D12_DEPTH_STENCILOP_DESC {
+                StencilFailOp: D3D12_STENCIL_OP_KEEP,
+                StencilDepthFailOp: D3D12_STENCIL_OP_KEEP,
+                StencilPassOp: D3D12_STENCIL_OP_KEEP,
+                StencilFunc: D3D12_COMPARISON_FUNC_ALWAYS,
+            },
+        };
         pso_desc.RasterizerState = D3D12_RASTERIZER_DESC {
             FillMode: D3D12_FILL_MODE_SOLID,
             CullMode: D3D12_CULL_MODE_NONE,
@@ -768,7 +885,11 @@ mod imp {
         let pso: ID3D12PipelineState =
             match unsafe { dx.device.CreateGraphicsPipelineState(&pso_desc) } {
                 Ok(p) => p,
-                Err(_) => return ERR_INTERNAL,
+                Err(e) => {
+                    eprintln!("ferrum dx12: CreateGraphicsPipelineState failed: {e:?}");
+                    dump_info_queue(&dx.device);
+                    return ERR_INTERNAL;
+                }
             };
 
         let handle = st.alloc_handle();

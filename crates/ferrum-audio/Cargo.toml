@@ -5,6 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 description = "Audio clips, software mixer and backend trait for Ferrum (Level 1, Phase 5)."
 
+[features]
+# OS output device backend (WASAPI/CoreAudio/AAudio via cpal).
+# Opt-in: CI containers have no sound hardware, so the default build
+# stays device-free (Null/WavSink/RingBuffer cover tests/headless).
+device = ["dep:cpal"]
+
 [dependencies]
 ferrum-core = { path = "../ferrum-core" }
 ferrum-assets = { path = "../ferrum-assets" }
+cpal = { version = "0.15", optional = true }

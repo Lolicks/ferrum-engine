@@ -46,10 +46,11 @@ ferrum-core = { path = "crates/ferrum-core" }
 - Импортеры: PNG, BMP (24/32, без сжатия), TGA (truecolor/colormap/
   gray, uncompressed+RLE, 8/16/24/32bpp), PPM/PGM (бинарные P6/P5),
   SVG-подмножество (`parse_svg_subset`: `<rect>/<circle>/<ellipse>`
-  с `fill`/`opacity`; остальное — конвертировать снаружи), WAV (PCM16),
-  OBJ, GLB (контейнер+JSON-заголовок).
-- Не импортируются (честный `UnsupportedFormat`, нужны кодек-крейты):
-  JPEG, WebP, FBX, OGG, FLAC.
+  с `fill`/`opacity`; остальное — конвертировать снаружи), JPEG/WebP
+  (крейт `image`), WAV (PCM16), FLAC/OGG-Vorbis (крейт `symphonia`),
+  OBJ, FBX (бинарный v7500+ и ASCII: вершины/полигоны/нормали,
+  без UV/материалов), GLB (контейнер+JSON-заголовок).
+- Не импортируется только glTF-текст (`UnsupportedFormat` → конвертируйте в GLB).
 - Cooked `FER1`: версия, kind-тег, опциональный zlib;
   `cook`/`decode_cooked`.
 
@@ -86,8 +87,9 @@ ferrum-core = { path = "crates/ferrum-core" }
   `AudioSource::queue_next` — gapless-очередь стриминговых клипов.
   Бэкенды: `NullAudioBackend` (CI), `WavSinkBackend` (оффлайн-микс
   в PCM16 WAV), `RingBufferBackend` (очередь для device-потока,
-  drop-oldest со счётчиком). OS-устройство (WASAPI/CoreAudio/AAudio)
-  подключается платформой за тем же трейтом `AudioBackend`.
+  drop-oldest со счётчиком) и `device::DeviceAudioBackend` (фича
+  `device`, cpal → WASAPI/CoreAudio/AAudio; rate устройства
+  экспонируется, ресемплер — слой игры). Проверено на живом устройстве.
 
 ## Физика и анимация
 
@@ -147,12 +149,18 @@ ferrum-core = { path = "crates/ferrum-core" }
   `ferrum-demo-2d` (ECS-платформер), `ferrum-demo-3d`
   (сцена+IK+frustum+гравитация), `ferrum-demo-net`
   (RPC+репликация+предикт по loopback) — бинари пакета
-  `examples/headless-demo`.
+  `examples/headless-demo`. Там же `ferrum-demo-gpu` — настоящее окно +
+  backend через runtime (DX11/DX12/Vulkan): реальные кадры на железе,
+  локально (в CI не гоняется — нет дисплея/GPU).
+- Editor GUI: `examples/editor-gui` (standalone egui-приложение поверх
+  `ferrum-core::editor`: дерево сцены, inspector, viewport-скаттер,
+  save/load `ferrum-scene 1`).
 - Фаззинг/санитайзеры: `fuzz/` (cargo-fuzz: TGA/FER1/scene/OBJ) и
   ASan-job — по расписанию/вручную в GitHub Actions.
 
 ## Ограничения (честно)
 
-См. «Известные ошибки и ограничения» в `DEVELOPMENT_STATUS.md`:
-GPU-кадры и мобильные сборки — только железо/CI; JPEG/WebP/FBX/
-OGG/FLAC и OS-аудиоустройство — кодек/платформенные слои.
+См. «Известные ошибки и ограничения» в `DEVELOPMENT_STATUS.md`.
+Коротко: Vulkan-кадры не проверены (нет лоадера на dev-машине);
+DX11/DX12 подтверждены локально; мобильные сборки — CI/устройства;
+подмножества SVG/FBX и отсутствие ротационной динамики — задокументированы.

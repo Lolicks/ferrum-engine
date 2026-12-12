@@ -123,17 +123,17 @@ DX9/DX10 отдельными crate'ами не делались: DX11-backend �
 Эталон Level 3: `games/example-game` (запуск: собрать null-backend в корне
 репозитория, затем `cargo run --manifest-path games/example-game/Cargo.toml`).
 
-Модули Level 1 реализованы в коде: assets (реестр/GUID, PNG/TGA/BMP/PPM/SVG/WAV/OBJ/GLB,
-cooked FER1, streaming-загрузчик), input (+геймпад), audio (микшер,
-WavSink/RingBuffer-бэкенды), serialization (сейвы/сцены/префабы),
-render (граф/материалы/свет/тени-планирование/пост-цепочка),
+Модули Level 1 реализованы: assets (реестр/GUID, PNG/TGA/BMP/PPM/SVG/JPEG/WebP/WAV/
+FLAC/OGG/OBJ/FBX/GLB, cooked FER1, streaming), input (+геймпад), audio (микшер,
+Null/WavSink/RingBuffer/Device-бэкенды), serialization (сейвы/сцены/префабы),
+render (граф/материалы/свет/тени-планирование/пост-цепочка; DX11 и DX12 кадры
+подтверждены на железе демо `ferrum-demo-gpu`),
 physics+animation API с IK, сеть (RPC/репликация/предсказание),
-editor-модель, build tools (`ferrum-build` + планы wasm/android/ios).
-Полное руководство — [docs/GUIDE.md](docs/GUIDE.md), живой статус фаз и
-честный список непроверенного на железе — в
-[DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md). Не импортируются только
-JPEG/WebP/FBX/OGG/FLAC (нужны кодек-крейты, ADR-0007); GPU-кадры и
-мобильные сборки верифицируются CI/железом, а не dev-хостом.
+editor-модель + GUI-оболочка `examples/editor-gui`, build tools
+(`ferrum-build` + планы wasm/android/ios).
+Полное руководство — [docs/GUIDE.md](docs/GUIDE.md), живой статус фаз — в
+[DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) (Vulkan-кадры не проверены:
+на dev-машине нет Vulkan-лоадера; мобильные сборки — CI/устройства).
 
 ## Perf-бюджет (целевые цифры, проверка — на своих этапах)
 

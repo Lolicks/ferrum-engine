@@ -6,12 +6,12 @@
 //! buffer with volume/pitch/group gains and distance attenuation.
 //!
 //! Backends shipped here: [`NullAudioBackend`] (tests/CI),
-//! [`WavSinkBackend`] (offline mixdown to a PCM16 WAV file) and
-//! [`RingBufferBackend`] (bounded queue a real device thread drains).
-//! OS device output (`cpal`-style WASAPI/CoreAudio/AAudio) and hotplug
-//! belong to the platform layer (Phase 10) and plug into
-//! [`AudioBackend`] without engine or game changes — the WAV/ring
-//! backends are the reference implementations of that contract.
+//! [`WavSinkBackend`] (offline mixdown to a PCM16 WAV file),
+//! [`RingBufferBackend`] (bounded queue a real device thread drains) and,
+//! behind the opt-in `device` feature, `device::DeviceAudioBackend`
+//! streaming to the real OS output device via `cpal` (WASAPI on
+//! Windows). Device hotplug events remain a platform-layer concern
+//! behind the same [`AudioBackend`] trait.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -460,6 +460,9 @@ impl AudioBackend for RingBufferBackend {
         }
     }
 }
+
+#[cfg(feature = "device")]
+pub mod device;
 
 /// Convenience engine: mixer + backend + listener.
 pub struct AudioEngine<B: AudioBackend> {

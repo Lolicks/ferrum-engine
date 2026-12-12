@@ -1347,7 +1347,8 @@ mod tests {
 
         let chain = PostChain::default();
         assert_eq!(chain.apply_pixel(Vec3::ZERO, (0.5, 0.5)), Vec3::ZERO);
-        let names: Vec<&str> = chain.pass_descs().iter().map(|p| p.name.as_str()).collect();
+        let descs = chain.pass_descs();
+        let names: Vec<&str> = descs.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, vec!["bloom_down", "bloom_blur", "composite"]);
         let flat = PostChain {
             bloom: BloomSettings {

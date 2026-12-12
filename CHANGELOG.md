@@ -36,6 +36,18 @@ breaking changes в публичном API Core — только в major-вер
   - CI: jobs `wasm`, `fuzz` (cargo-fuzz, еженедельно), `sanitizers` (ASan);
     `platforms/wasm`, `fuzz/` таргеты, `docs/GUIDE.md`, ADR-0007.
 
+### Added (локальная доводка, проверено на Windows-машине)
+
+- Кодеки ассетов: JPEG/WebP (`image`), FLAC/OGG-Vorbis (`symphonia`),
+  FBX (бинарный v7500+ / ASCII) с настоящими тест-фикстурами.
+- Аудио: OS-устройство через cpal (фича `device` у `ferrum-audio`),
+  проверено на живом устройстве 48 kHz.
+- GPU-демо `ferrum-demo-gpu` (окно + runtime backend): DX11 — 120 кадров,
+  DX12 — 60 кадров через WARP-fallback (добавлен в DX12-бэкенд);
+  исправлены PSO-дефолты и шейдерные цели SM5.
+- Editor GUI: `examples/editor-gui` (egui/eframe, wgpu-рендерер).
+- `cargo test --workspace` локально зелёный целиком.
+
 ## [1.1.0] - 2026-12-12
 
 ### Added
