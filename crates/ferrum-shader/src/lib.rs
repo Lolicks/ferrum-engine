@@ -65,10 +65,7 @@ pub struct ShaderSource {
 /// file, then against `search_dirs`. `#include <path>` searches only
 /// the search dirs. Other lines pass through unchanged, keeping line
 /// correspondence useful for compiler errors.
-pub fn expand_includes(
-    path: &Path,
-    search_dirs: &[PathBuf],
-) -> Result<ShaderSource, ShaderError> {
+pub fn expand_includes(path: &Path, search_dirs: &[PathBuf]) -> Result<ShaderSource, ShaderError> {
     let mut deps = Vec::new();
     let mut included: BTreeSet<PathBuf> = BTreeSet::new();
     let mut stack: Vec<PathBuf> = Vec::new();
@@ -575,7 +572,8 @@ mod tests {
 
     #[test]
     fn conditionals_resolve_simple_defines() {
-        let text = "#if A\nint a;\n#endif\n#ifndef B\nint not_b;\n#endif\n#else_ignore\nint always;\n";
+        let text =
+            "#if A\nint a;\n#endif\n#ifndef B\nint not_b;\n#endif\n#else_ignore\nint always;\n";
         let defines = DefineSet::new().set("A", "1");
         let out = apply_conditionals(text, &defines);
         assert!(out.contains("int a;"));
@@ -655,9 +653,7 @@ SamplerState samp : register(s0);
             .get_or_compile(&src, &defines, "ps_5_0", compile)
             .unwrap();
         let b = cache
-            .get_or_compile(&src, &defines, "ps_5_0", |_| {
-                panic!("must be cached")
-            })
+            .get_or_compile(&src, &defines, "ps_5_0", |_| panic!("must be cached"))
             .unwrap();
         assert_eq!(a, b);
         assert_eq!(compiles, 1);

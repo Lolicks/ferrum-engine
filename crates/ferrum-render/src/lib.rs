@@ -394,11 +394,7 @@ impl Material {
                 glb.base_color[2],
             ))
             .with_pbr(glb.metallic, glb.roughness)
-            .with_emissive(Vec3::new(
-                glb.emissive[0],
-                glb.emissive[1],
-                glb.emissive[2],
-            ));
+            .with_emissive(Vec3::new(glb.emissive[0], glb.emissive[1], glb.emissive[2]));
         mat.alpha = glb.base_color[3].clamp(0.0, 1.0);
         mat.alpha_mode = match glb.alpha_mode {
             ferrum_assets::GlbAlphaMode::Opaque => AlphaMode::Opaque,
@@ -1464,11 +1460,7 @@ impl SpriteRenderer {
         if prepared.runs.is_empty() {
             return Ok(0);
         }
-        self.ensure_capacity(
-            backend,
-            prepared.vertices.len(),
-            prepared.indices.len(),
-        )?;
+        self.ensure_capacity(backend, prepared.vertices.len(), prepared.indices.len())?;
         let vertex_bytes = sprite_vertices_to_bytes(&prepared.vertices);
         backend.buffer_upload(self.vertex_buffer, &vertex_bytes, 0)?;
         let index_bytes = indices_to_bytes(&prepared.indices);
@@ -1538,7 +1530,10 @@ mod tests {
         assert!(blend.alpha_passes(0.1));
         assert_eq!(blend.alpha, 0.1);
         // Clamping.
-        assert_eq!(Material::new("x").with_alpha(2.0, AlphaMode::Blend).alpha, 1.0);
+        assert_eq!(
+            Material::new("x").with_alpha(2.0, AlphaMode::Blend).alpha,
+            1.0
+        );
     }
 
     #[test]

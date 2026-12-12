@@ -51,8 +51,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     // Sparks: burst on landing, affected by gravity.
     let mut sparks = ParticleSystem::new(512, 11);
-    sparks.add_emitter(Emitter::new("spark").with_rate(0.0).with_texture(TEXTURE_SPARK));
-    sparks.forces.push(Force::Gravity(Vec3::new(0.0, 200.0, 0.0)));
+    sparks.add_emitter(
+        Emitter::new("spark")
+            .with_rate(0.0)
+            .with_texture(TEXTURE_SPARK),
+    );
+    sparks
+        .forces
+        .push(Force::Gravity(Vec3::new(0.0, 200.0, 0.0)));
 
     let mut total_sprites = 0usize;
     let mut max_batch_runs = 0usize;
@@ -118,7 +124,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(jumps, 1, "scripted jump must fire exactly once");
     assert!(grounded, "player must land");
     assert!(player.x > 100.0, "player moved right: {}", player.x);
-    assert!(total_sprites > 240, "particles were rendered: {total_sprites}");
+    assert!(
+        total_sprites > 240,
+        "particles were rendered: {total_sprites}"
+    );
     assert!(max_batch_runs >= 2, "sprites grouped by texture");
     // The player quad is in NDC space now.
     let v = &prepared.vertices[0];

@@ -157,11 +157,9 @@ impl Default for Pose {
 
 impl Pose {
     pub fn node(&mut self, node: usize) -> &mut ([f32; 3], [f32; 4], [f32; 3]) {
-        self.nodes.entry(node).or_insert((
-            [0.0; 3],
-            [0.0, 0.0, 0.0, 1.0],
-            [1.0; 3],
-        ))
+        self.nodes
+            .entry(node)
+            .or_insert(([0.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3]))
     }
 }
 
@@ -353,7 +351,12 @@ mod tests {
         fast.sample(0.25, &mut out);
         let mut base = Vec::new();
         c.sample(0.25, &mut base);
-        assert!(out[0] > base[0], "tangent speeds up: {} vs {}", out[0], base[0]);
+        assert!(
+            out[0] > base[0],
+            "tangent speeds up: {} vs {}",
+            out[0],
+            base[0]
+        );
     }
 
     #[test]

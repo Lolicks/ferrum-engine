@@ -945,7 +945,13 @@ fn sphere_contact(
             let normal = if dist > 1e-8 { delta / dist } else { Vec3::Y };
             Some((normal, min_dist - dist, pa + normal * ra))
         }
-        (CollisionShape::Capsule { radius: r, half_height: h }, CollisionShape::Sphere { radius: rs }) => {
+        (
+            CollisionShape::Capsule {
+                radius: r,
+                half_height: h,
+            },
+            CollisionShape::Sphere { radius: rs },
+        ) => {
             let (pa, _) = closest_point_segment(
                 b.position,
                 a.position - Vec3::Y * h,
@@ -959,7 +965,13 @@ fn sphere_contact(
             }
             Some((delta / dist, min_dist - dist, pa + delta / dist * r))
         }
-        (CollisionShape::Sphere { radius: rs }, CollisionShape::Capsule { radius: r, half_height: h }) => {
+        (
+            CollisionShape::Sphere { radius: rs },
+            CollisionShape::Capsule {
+                radius: r,
+                half_height: h,
+            },
+        ) => {
             let (pa, _) = closest_point_segment(
                 a.position,
                 b.position - Vec3::Y * h,
@@ -974,7 +986,13 @@ fn sphere_contact(
             // Normal from sphere(a) to capsule(b).
             Some((-delta / dist, min_dist - dist, pa - delta / dist * r))
         }
-        (CollisionShape::Capsule { radius: r, half_height: h }, CollisionShape::Box { half_extents }) => {
+        (
+            CollisionShape::Capsule {
+                radius: r,
+                half_height: h,
+            },
+            CollisionShape::Box { half_extents },
+        ) => {
             let (axis_point, _) = closest_point_segment(
                 b.position,
                 a.position - Vec3::Y * h,
@@ -988,7 +1006,13 @@ fn sphere_contact(
             }
             Some((-delta / dist, r - dist, closest))
         }
-        (CollisionShape::Box { half_extents }, CollisionShape::Capsule { radius: r, half_height: h }) => {
+        (
+            CollisionShape::Box { half_extents },
+            CollisionShape::Capsule {
+                radius: r,
+                half_height: h,
+            },
+        ) => {
             let (axis_point, _) = closest_point_segment(
                 a.position,
                 b.position - Vec3::Y * h,
@@ -1002,11 +1026,14 @@ fn sphere_contact(
             }
             Some((delta / dist, r - dist, closest))
         }
-        (CollisionShape::Capsule { radius: r, half_height: h }, CollisionShape::Plane { normal, constant }) => {
-            let (bottom, top) = (
-                a.position - Vec3::Y * h,
-                a.position + Vec3::Y * h,
-            );
+        (
+            CollisionShape::Capsule {
+                radius: r,
+                half_height: h,
+            },
+            CollisionShape::Plane { normal, constant },
+        ) => {
+            let (bottom, top) = (a.position - Vec3::Y * h, a.position + Vec3::Y * h);
             // Deepest signed distance among the segment endpoints.
             let sb = normal.dot(bottom) + constant;
             let st = normal.dot(top) + constant;
@@ -1016,11 +1043,14 @@ fn sphere_contact(
             }
             Some((-normal, r - s_min, point - normal * s_min))
         }
-        (CollisionShape::Plane { normal, constant }, CollisionShape::Capsule { radius: r, half_height: h }) => {
-            let (bottom, top) = (
-                b.position - Vec3::Y * h,
-                b.position + Vec3::Y * h,
-            );
+        (
+            CollisionShape::Plane { normal, constant },
+            CollisionShape::Capsule {
+                radius: r,
+                half_height: h,
+            },
+        ) => {
+            let (bottom, top) = (b.position - Vec3::Y * h, b.position + Vec3::Y * h);
             let sb = normal.dot(bottom) + constant;
             let st = normal.dot(top) + constant;
             let (s_min, point) = if sb < st { (sb, bottom) } else { (st, top) };
@@ -1315,7 +1345,10 @@ mod tests {
                 .any(|e| (e.a == ball && e.b == capsule) || (e.a == capsule && e.b == ball)),
             "капсула-сфера контакт: {events:?}"
         );
-        assert!(world.position(capsule).unwrap().x > 0.5, "капсулу вытолкнуло");
+        assert!(
+            world.position(capsule).unwrap().x > 0.5,
+            "капсулу вытолкнуло"
+        );
 
         // Two capsules overlapping end-to-end.
         let mut w2 = SimplePhysicsWorld::with_gravity(Vec3::ZERO);

@@ -72,8 +72,7 @@ impl Rng {
         let helper = if axis.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
         let u = axis.cross(helper).normalize();
         let v = axis.cross(u);
-        (axis * cos_theta + u * (sin_theta * phi.cos()) + v * (sin_theta * phi.sin()))
-            .normalize()
+        (axis * cos_theta + u * (sin_theta * phi.cos()) + v * (sin_theta * phi.sin())).normalize()
     }
 }
 
@@ -615,15 +614,9 @@ impl EmitterDesc {
         emitter.spread = self.spread;
         emitter.speed = self.speed;
         emitter.size = self.size;
-        emitter.size_curve = Curve::from_keys(vec![
-            (0.0, self.size_start),
-            (1.0, self.size_end),
-        ]);
+        emitter.size_curve = Curve::from_keys(vec![(0.0, self.size_start), (1.0, self.size_end)]);
         emitter.color_gradient = Gradient {
-            keys: vec![
-                (0.0, Color(self.color_start)),
-                (1.0, Color(self.color_end)),
-            ],
+            keys: vec![(0.0, Color(self.color_start)), (1.0, Color(self.color_end))],
         };
         emitter
     }
