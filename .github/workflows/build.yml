@@ -1,5 +1,8 @@
 name: build
 
+# Target platforms (spec §1): Windows DX12/DX11, iOS/iPadOS Metal, Null
+# headless. Non-target platforms are not built or tested here.
+
 on:
   push:
     tags: ["v*"]
@@ -10,57 +13,63 @@ on:
     # Weekly fuzz+sanitizer soak (see fuzz/sanitizers jobs below).
     - cron: "0 5 * * 1"
 
+permissions:
+  contents: read
+
 jobs:
-  build:
-    name: build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-          - os: macos-latest
-            target: aarch64-apple-darwin
+  windows:
+    name: windows (DX12/DX11, full workspace)
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust (stable, matrix target)
+      - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - name: Tier dependency check (ADR-0006)
-        if: matrix.os == 'ubuntu-latest'
-        run: python3 scripts/check_tiers.py
       - name: Build backends (release)
-        run: |
-          cargo build --release --target ${{ matrix.target }} -p ferrum-backend-null -p ferrum-backend-vulkan -p ferrum-backend-opengl
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            cargo build --release --target ${{ matrix.target }} -p ferrum-backend-dx11 -p ferrum-backend-dx12
-          fi
-        shell: bash
+        run: cargo build --release -p ferrum-backend-null -p ferrum-backend-dx11 -p ferrum-backend-dx12
       - name: Test workspace
-        run: cargo test --workspace --target ${{ matrix.target }}
+        run: cargo test --workspace
       - name: Test example game (Level 3 standalone workspace)
-        run: cargo test --manifest-path games/example-game/Cargo.toml --target ${{ matrix.target }}
+        run: cargo test --manifest-path games/example-game/Cargo.toml
       - name: "Run headless demos (§22: 2D / 3D / netplay, assertion-gated)"
         run: |
-          cargo run -p ferrum-example-headless --bin ferrum-demo-2d --target ${{ matrix.target }}
-          cargo run -p ferrum-example-headless --bin ferrum-demo-3d --target ${{ matrix.target }}
-          cargo run -p ferrum-example-headless --bin ferrum-demo-net --target ${{ matrix.target }}
-      - name: MSRV check (libs, Rust 1.85)
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          rustup toolchain install 1.85 --profile minimal
-          cargo +1.85 check --workspace
+          cargo run -p ferrum-example-headless --bin ferrum-demo-2d
+          cargo run -p ferrum-example-headless --bin ferrum-demo-3d
+          cargo run -p ferrum-example-headless --bin ferrum-demo-net
       - name: Upload backend artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: backends-${{ matrix.os }}
+          name: backends-windows
           path: |
-            target/${{ matrix.target }}/release/*ferrum_backend*
+            target/release/*ferrum_backend*
           if-no-files-found: warn
+
+  linux:
+    name: linux (null backend, MSRV, tiers)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - name: Tier dependency check (ADR-0006)
+        run: python3 scripts/check_tiers.py
+      - name: Test workspace
+        run: cargo test --workspace
+      - name: MSRV check (libs, Rust 1.85)
+        run: |
+          rustup toolchain install 1.85 --profile minimal
+          cargo +1.85 check --workspace
+
+  macos:
+    name: macos (Metal/iOS build environment)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build backends (release)
+        run: cargo build --release -p ferrum-backend-null
+      - name: Test workspace
+        run: cargo test --workspace
 
   ios:
     name: ios (xcframework)
@@ -79,45 +88,6 @@ jobs:
           name: ios-xcframework
           path: target/ios-xcframework/FerrumVulkan.xcframework
           if-no-files-found: warn
-
-  android:
-    name: android (cargo-ndk)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust (stable + android targets)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
-      - name: Setup Android SDK/NDK
-        uses: android-actions/setup-android@v3
-      - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
-      - name: Build Vulkan backend for Android ABIs
-        run: bash platforms/android/build-android.sh
-      - name: Upload Android libs
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-libs
-          path: platforms/android/app/src/main/jniLibs/**/*
-          if-no-files-found: warn
-
-  wasm:
-    name: wasm32 (core crates check)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust (stable + wasm32 target)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - name: Check pure-logic core crates for wasm32
-        # Window/runtime/facade-loading crates are excluded: they are
-        # platform glue that a web shell replaces (see platforms/wasm).
-        run: >-
-          cargo check --target wasm32-unknown-unknown
-          -p ferrum-math -p ferrum-alloc -p ferrum-jobs -p ferrum-ecs
-          -p ferrum-assets -p ferrum-serialization -p ferrum-core -p ferrum-audio
 
   fuzz:
     name: fuzz parsers (cargo-fuzz, 90s/target)
@@ -189,7 +159,7 @@ jobs:
   release:
     name: github release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, ios, android]
+    needs: [windows, ios]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -203,11 +173,6 @@ jobs:
         with:
           name: ios-xcframework
           path: release-assets/ios
-        continue-on-error: true
-      - uses: actions/download-artifact@v4
-        with:
-          name: android-libs
-          path: release-assets/android
         continue-on-error: true
       - uses: softprops/action-gh-release@v2
         with:
