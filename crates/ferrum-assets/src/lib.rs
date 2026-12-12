@@ -397,7 +397,7 @@ pub fn parse_glb(bytes: &[u8]) -> Result<GlbInfo, AssetError> {
     let magic = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
     let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
     let length = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
-    if magic != 0x4654_4C67 {
+    if magic != 0x4654_6C67 {
         return Err(err("bad GLB magic"));
     }
     if version != 2 {
@@ -456,6 +456,299 @@ pub fn parse_glb(bytes: &[u8]) -> Result<GlbInfo, AssetError> {
 pub fn import_glb(path: &Path) -> Result<GlbInfo, AssetError> {
     let bytes = std::fs::read(path).map_err(io_err)?;
     parse_glb(&bytes)
+}
+
+/// Extract real geometry from a GLB container: every mesh primitive
+/// (all meshes merged into one [`MeshData`] with per-primitive index
+/// offsets) from the embedded BIN chunk. Supported subset: buffer 0
+/// embedded in the BIN chunk; float32 POSITION/NORMAL/TEXCOORD_0
+/// accessors (strided bufferViews allowed); u8/u16/u32 SCALAR indices;
+/// triangle (mode 4) and triangle-strip (mode 5) primitives. Materials,
+/// textures, node transforms, skins and animations are not imported —
+/// geometry only. External buffers return `UnsupportedFormat`.
+pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData, AssetError> {
+    let err = |m: &str| AssetError::Decode(m.to_string());
+    let unsupported = |m: &str| AssetError::UnsupportedFormat(m.to_string());
+    if bytes.len() < 20 {
+        return Err(err("GLB too small"));
+    }
+    let magic = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+    let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    let length = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    if magic != 0x4654_6C67 {
+        return Err(err("bad GLB magic"));
+    }
+    if version != 2 {
+        return Err(unsupported("GLB version != 2"));
+    }
+    if length > bytes.len() {
+        return Err(err("GLB length exceeds file"));
+    }
+    let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let json_type = u32::from_le_bytes(bytes[16..20].try_into().unwrap());
+    if json_type != 0x4E4F_534A {
+        return Err(err("first GLB chunk is not JSON"));
+    }
+    let json_end = 20usize
+        .checked_add(json_len)
+        .ok_or_else(|| err("chunk overflow"))?;
+    if json_end > bytes.len() {
+        return Err(err("JSON chunk extends past file"));
+    }
+    let json_text =
+        std::str::from_utf8(&bytes[20..json_end]).map_err(|_| err("GLB JSON is not UTF-8"))?;
+    let root: serde_json::Value =
+        serde_json::from_str(json_text).map_err(|e| err(&format!("GLB JSON: {e}")))?;
+
+    // Embedded binary chunk (buffer 0), when present.
+    let mut bin: &[u8] = &[];
+    if json_end + 8 <= bytes.len() {
+        let bin_len = u32::from_le_bytes(bytes[json_end..json_end + 4].try_into().unwrap()) as usize;
+        let bin_type = u32::from_le_bytes(bytes[json_end + 4..json_end + 8].try_into().unwrap());
+        if bin_type == 0x004E_4942 {
+            let bin_end = (json_end + 8)
+                .checked_add(bin_len)
+                .ok_or_else(|| err("BIN chunk overflow"))?;
+            if bin_end > bytes.len() {
+                return Err(err("BIN chunk extends past file"));
+            }
+            bin = &bytes[json_end + 8..bin_end];
+        }
+    }
+
+    let array = |key: &str| -> Vec<&serde_json::Value> {
+        root.get(key)
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().collect())
+            .unwrap_or_default()
+    };
+    let buffer_views = array("bufferViews");
+    let accessors = array("accessors");
+    if accessors.is_empty() {
+        return Err(err("GLB contains no accessors (no mesh geometry)"));
+    }
+
+    // (bufferView index, absolute byte offset in BIN, stride, count)
+    let accessor_layout = |idx: usize| -> Result<(usize, usize, usize, usize, u32), AssetError> {
+        let acc = accessors
+            .get(idx)
+            .ok_or_else(|| err("GLB accessor index out of range"))?;
+        let get = |k: &str| acc.get(k).and_then(|v| v.as_u64());
+        let buffer_view = get("bufferView").ok_or_else(|| err("GLB accessor without bufferView"))?
+            as usize;
+        let byte_offset = get("byteOffset").unwrap_or(0) as usize;
+        let count = get("count").ok_or_else(|| err("GLB accessor without count"))? as usize;
+        let comp_type = get("componentType").ok_or_else(|| err("GLB accessor without componentType"))? as u32;
+        let bv = buffer_views
+            .get(buffer_view)
+            .ok_or_else(|| err("GLB bufferView index out of range"))?;
+        if bv.get("buffer").and_then(|v| v.as_u64()).unwrap_or(0) != 0 {
+            return Err(unsupported("GLB external buffers are not supported"));
+        }
+        let bv_offset = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let elem_size = match comp_type {
+            5126 => 4,
+            5123 => 2,
+            5121 => 1,
+            5125 => 4,
+            other => {
+                return Err(unsupported(&format!(
+                    "GLB componentType {other} unsupported"
+                )))
+            }
+        };
+        let ty = acc.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let ncomp: usize = match ty {
+            "SCALAR" => 1,
+            "VEC2" => 2,
+            "VEC3" => 3,
+            "VEC4" => 4,
+            _ => return Err(unsupported(&format!("GLB accessor type '{ty}' unsupported"))),
+        };
+        // Normalized integer attributes are not converted to float —
+        // geometry accessors in real exporters are float32; reject loudly.
+        if comp_type != 5126 && acc.get("normalized").and_then(|v| v.as_bool()) == Some(true) {
+            return Err(unsupported("GLB normalized integer attributes unsupported"));
+        }
+        let tight = elem_size * ncomp;
+        let stride = bv
+            .get("byteStride")
+            .and_then(|v| v.as_u64())
+            .map(|s| s as usize)
+            .unwrap_or(tight);
+        if stride < tight {
+            return Err(err("GLB bufferView byteStride smaller than element"));
+        }
+        let base = bv_offset
+            .checked_add(byte_offset)
+            .ok_or_else(|| err("GLB accessor offset overflow"))?;
+        Ok((base, stride, count, tight, comp_type))
+    };
+
+    let read_f32s = |idx: usize, expect_ty: &str| -> Result<Vec<f32>, AssetError> {
+        let (base, stride, count, tight, comp_type) = accessor_layout(idx)?;
+        if comp_type != 5126 {
+            return Err(unsupported("GLB float attribute is not float32"));
+        }
+        let want = match expect_ty {
+            "VEC2" => 2,
+            "VEC3" => 3,
+            _ => 1,
+        };
+        if tight != want * 4 {
+            return Err(err("GLB accessor element size mismatch"));
+        }
+        let mut out = Vec::with_capacity(count * want);
+        for i in 0..count {
+            let off = base
+                .checked_add(i.checked_mul(stride).ok_or_else(|| err("GLB element overflow"))?)
+                .ok_or_else(|| err("GLB element overflow"))?;
+            let raw = bin
+                .get(off..off + tight)
+                .ok_or_else(|| err("GLB accessor data extends past BIN chunk"))?;
+            for c in raw.chunks_exact(4) {
+                out.push(f32::from_le_bytes(c.try_into().unwrap()));
+            }
+        }
+        Ok(out)
+    };
+
+    let read_indices = |idx: usize| -> Result<Vec<u32>, AssetError> {
+        let (base, stride, count, tight, comp_type) = accessor_layout(idx)?;
+        if stride != tight {
+            return Err(unsupported("GLB strided index accessor unsupported"));
+        }
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let off = base
+                .checked_add(i.checked_mul(tight).ok_or_else(|| err("GLB index overflow"))?)
+                .ok_or_else(|| err("GLB index overflow"))?;
+            let raw = bin
+                .get(off..off + tight)
+                .ok_or_else(|| err("GLB index data extends past BIN chunk"))?;
+            let v = match comp_type {
+                5121 => raw[0] as u32,
+                5123 => u16::from_le_bytes(raw.try_into().unwrap()) as u32,
+                _ => u32::from_le_bytes(raw.try_into().unwrap()),
+            };
+            out.push(v);
+        }
+        Ok(out)
+    };
+
+    let u64_field = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_u64());
+
+    let mut mesh = MeshData {
+        positions: Vec::new(),
+        uvs: Vec::new(),
+        normals: Vec::new(),
+        corners: Vec::new(),
+        bounds_min: [0.0; 3],
+        bounds_max: [0.0; 3],
+    };
+    let mut any_primitive = false;
+    for mesh_val in array("meshes") {
+        let primitives = mesh_val
+            .get("primitives")
+            .and_then(|p| p.as_array())
+            .ok_or_else(|| err("GLB mesh without primitives"))?;
+        for prim in primitives {
+            any_primitive = true;
+            let mode = u64_field(prim, "mode").unwrap_or(4);
+            if mode != 4 && mode != 5 {
+                return Err(unsupported(&format!(
+                    "GLB primitive mode {mode} unsupported (triangles/strip only)"
+                )));
+            }
+            let attrs = prim
+                .get("attributes")
+                .and_then(|a| a.as_object())
+                .ok_or_else(|| err("GLB primitive without attributes"))?;
+            let pos_idx = attrs
+                .get("POSITION")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| err("GLB primitive without POSITION"))? as usize;
+            let flat = read_f32s(pos_idx, "VEC3")?;
+            let base = mesh.positions.len() as u32;
+            for tri in flat.chunks_exact(3) {
+                mesh.positions.push([tri[0], tri[1], tri[2]]);
+            }
+            let vert_count = (flat.len() / 3) as u32;
+            if let Some(nidx) = attrs.get("NORMAL").and_then(|v| v.as_u64()) {
+                let nflat = read_f32s(nidx as usize, "VEC3")?;
+                if nflat.len() != flat.len() {
+                    return Err(err("GLB NORMAL count differs from POSITION"));
+                }
+                for tri in nflat.chunks_exact(3) {
+                    mesh.normals.push([tri[0], tri[1], tri[2]]);
+                }
+            }
+            if let Some(tidx) = attrs.get("TEXCOORD_0").and_then(|v| v.as_u64()) {
+                let tflat = read_f32s(tidx as usize, "VEC2")?;
+                if tflat.len() != vert_count as usize * 2 {
+                    return Err(err("GLB TEXCOORD_0 count differs from POSITION"));
+                }
+                for pair in tflat.chunks_exact(2) {
+                    mesh.uvs.push([pair[0], pair[1]]);
+                }
+            }
+            let seq: Vec<u32> = match prim.get("indices").and_then(|v| v.as_u64()) {
+                Some(iidx) => read_indices(iidx as usize)?,
+                None => (0..vert_count).collect(),
+            };
+            let check = |i: u32| -> Result<[u32; 3], AssetError> {
+                if i >= vert_count {
+                    return Err(err("GLB index out of range for primitive"));
+                }
+                Ok([base + i, u32::MAX, u32::MAX])
+            };
+            if mode == 4 {
+                if seq.len() % 3 != 0 {
+                    return Err(err("GLB triangle index count not multiple of 3"));
+                }
+                for tri in seq.chunks_exact(3) {
+                    mesh.corners.push(check(tri[0])?);
+                    mesh.corners.push(check(tri[1])?);
+                    mesh.corners.push(check(tri[2])?);
+                }
+            } else {
+                // Triangle strip: alternating winding keeps faces outward.
+                for i in 0..seq.len().saturating_sub(2) {
+                    let (a, b, c) = if i % 2 == 0 {
+                        (seq[i], seq[i + 1], seq[i + 2])
+                    } else {
+                        (seq[i + 1], seq[i], seq[i + 2])
+                    };
+                    mesh.corners.push(check(a)?);
+                    mesh.corners.push(check(b)?);
+                    mesh.corners.push(check(c)?);
+                }
+            }
+        }
+    }
+    if !any_primitive {
+        return Err(err("GLB contains no mesh primitives"));
+    }
+    let mut bounds_min = [f32::INFINITY; 3];
+    let mut bounds_max = [f32::NEG_INFINITY; 3];
+    for p in &mesh.positions {
+        for i in 0..3 {
+            bounds_min[i] = bounds_min[i].min(p[i]);
+            bounds_max[i] = bounds_max[i].max(p[i]);
+        }
+    }
+    if mesh.positions.is_empty() {
+        bounds_min = [0.0; 3];
+        bounds_max = [0.0; 3];
+    }
+    mesh.bounds_min = bounds_min;
+    mesh.bounds_max = bounds_max;
+    Ok(mesh)
+}
+
+pub fn import_glb_mesh(path: &Path) -> Result<MeshData, AssetError> {
+    let bytes = std::fs::read(path).map_err(io_err)?;
+    parse_glb_mesh(&bytes)
 }
 
 // ---------------------------------------------------------------------------
@@ -1628,7 +1921,7 @@ pub fn import_asset(path: &Path) -> Result<LoadedAsset, AssetError> {
         "ogg" | "flac" => Ok(LoadedAsset::Audio(import_audio_codec(path)?)),
         "obj" => Ok(LoadedAsset::Mesh(import_obj(path)?)),
         "fbx" => Ok(LoadedAsset::Mesh(import_fbx(path)?)),
-        "glb" => Ok(LoadedAsset::Glb(import_glb(path)?)),
+        "glb" => Ok(LoadedAsset::Mesh(import_glb_mesh(path)?)),
         "gltf" => Err(AssetError::UnsupportedFormat(format!(
             "format .{ext} is a text glTF manifest; embed/convert to .glb (not imported)"
         ))),
@@ -2528,7 +2821,7 @@ mod tests {
         let json = r#"{"asset":{"version":"2.0"},"meshes":[{"name":"Body"},{"name":"Wheel"}],"nodes":[{},{}],"images":[{}],"accessors":[{},{},{}]}"#;
         let mut bytes = Vec::new();
         let total_len = 12 + 8 + json.len();
-        bytes.extend_from_slice(&0x4654_4C67u32.to_le_bytes());
+        bytes.extend_from_slice(&0x4654_6C67u32.to_le_bytes());
         bytes.extend_from_slice(&2u32.to_le_bytes());
         bytes.extend_from_slice(&(total_len as u32).to_le_bytes());
         bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
@@ -2818,6 +3111,80 @@ mod tests {
         }
     }
 
+    #[test]
+    fn glb_mesh_extracts_real_geometry() {
+        // Минимальный GLB: один треугольник, позиции/нормали/UV float32,
+        // индексы u16 — парсер обязан вернуть настоящую геометрию.
+        let mut bin: Vec<u8> = Vec::new();
+        for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        for _ in 0..3 {
+            bin.extend_from_slice(&0.0f32.to_le_bytes());
+            bin.extend_from_slice(&0.0f32.to_le_bytes());
+            bin.extend_from_slice(&1.0f32.to_le_bytes());
+        }
+        for v in [0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        for i in [0u16, 1, 2] {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let json = format!(
+            "{{\"asset\":{{\"version\":\"2.0\"}},\
+             \"buffers\":[{{\"byteLength\":{}}}],\
+             \"bufferViews\":[{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}},\
+             {{\"buffer\":0,\"byteOffset\":36,\"byteLength\":36}},\
+             {{\"buffer\":0,\"byteOffset\":72,\"byteLength\":24}},\
+             {{\"buffer\":0,\"byteOffset\":96,\"byteLength\":6}}],\
+             \"accessors\":[{{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}},\
+             {{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}},\
+             {{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"}},\
+             {{\"bufferView\":3,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}}],\
+             \"meshes\":[{{\"name\":\"Tri\",\"primitives\":[{{\"attributes\":{{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2}},\"indices\":3,\"mode\":4}}]}}]}}",
+            bin.len()
+        );
+        let mut json_bytes = json.into_bytes();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(b"glTF");
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&(total as u32).to_le_bytes());
+        bytes.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0x4E4F_534Au32.to_le_bytes()); // JSON
+        bytes.extend_from_slice(&json_bytes);
+        bytes.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0x004E_4942u32.to_le_bytes()); // BIN\0
+        bytes.extend_from_slice(&bin);
+
+        let mesh = parse_glb_mesh(&bytes).unwrap();
+        assert_eq!(
+            mesh.positions,
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        );
+        assert_eq!(mesh.normals.len(), 3);
+        assert_eq!(mesh.normals[0], [0.0, 0.0, 1.0]);
+        assert_eq!(mesh.uvs, vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
+        assert_eq!(
+            mesh.corners,
+            vec![
+                [0, u32::MAX, u32::MAX],
+                [1, u32::MAX, u32::MAX],
+                [2, u32::MAX, u32::MAX]
+            ]
+        );
+        assert_eq!(mesh.bounds_min, [0.0, 0.0, 0.0]);
+        assert_eq!(mesh.bounds_max, [1.0, 1.0, 0.0]);
+        // Информационный парсер продолжает работать как раньше.
+        assert_eq!(parse_glb(&bytes).unwrap().meshes, vec!["Tri".to_string()]);
+    }
+
     fn tga_header(w: u16, h: u16, bpp: u8, img_type: u8, descriptor: u8) -> Vec<u8> {
         let mut v = vec![0u8; 18];
         v[2] = img_type;
@@ -2922,6 +3289,7 @@ mod tests {
             let _ = parse_webp(&buf);
             let _ = parse_wav(&buf);
             let _ = parse_fbx(&buf);
+            let _ = parse_glb_mesh(&buf);
             let _ = decode_cooked(&buf);
             let _ = parse_obj_text(&String::from_utf8_lossy(&buf));
             let _ = parse_svg_subset(&String::from_utf8_lossy(&buf));
