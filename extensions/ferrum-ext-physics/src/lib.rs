@@ -130,6 +130,7 @@ impl SimplePhysicsWorld {
                 CollisionShape::Box { half_extents } => {
                     half_extents.x.min(half_extents.y).min(half_extents.z) * 0.5
                 }
+                CollisionShape::Capsule { radius, .. } => radius * 0.5,
                 CollisionShape::Plane { .. } => continue,
             };
             if limit <= 1e-6 {
@@ -207,6 +208,75 @@ impl SimplePhysicsWorld {
             distance: t,
             toi: t,
         })
+    }
+
+    /// Ray vs Y-aligned capsule: the cylinder side plus the two end
+    /// hemispheres; the nearest valid hit wins.
+    #[allow(clippy::too_many_arguments)]
+    fn ray_capsule(
+        &self,
+        id: u32,
+        center: Vec3,
+        radius: f32,
+        half_height: f32,
+        origin: Vec3,
+        dir: Vec3,
+        max: f32,
+    ) -> Option<RayHit> {
+        if !radius.is_finite()
+            || radius < 0.0
+            || !half_height.is_finite()
+            || half_height < 0.0
+            || !center.is_finite()
+        {
+            return None;
+        }
+        let hh = half_height;
+        let bottom = center - Vec3::new(0.0, hh, 0.0);
+        let top = center + Vec3::new(0.0, hh, 0.0);
+        let mut best: Option<RayHit> = None;
+        // End hemispheres (a capsule of half_height 0 is a sphere).
+        for cap in [bottom, top] {
+            if let Some(hit) = self.ray_sphere(id, cap, radius, origin, dir, max) {
+                if best.as_ref().is_none_or(|b| hit.distance < b.distance) {
+                    best = Some(hit);
+                }
+            }
+        }
+        // Cylindrical side: solve in the XZ plane, then keep only hits
+        // whose Y lies within the segment span.
+        let oc = Vec3::new(origin.x - center.x, 0.0, origin.z - center.z);
+        let d2 = Vec3::new(dir.x, 0.0, dir.z);
+        let a = d2.dot(d2);
+        if a > 1e-8 {
+            let b = oc.dot(d2);
+            let c = oc.dot(oc) - radius * radius;
+            let disc = b * b - a * c;
+            if disc >= 0.0 {
+                let t = (-b - disc.sqrt()) / a;
+                if t >= 0.0 && t <= max {
+                    let point = origin + dir * t;
+                    if point.y >= bottom.y && point.y <= top.y {
+                        let radial = Vec3::new(point.x - center.x, 0.0, point.z - center.z);
+                        let normal = if radial.length_squared() > 0.0 {
+                            radial.normalize()
+                        } else {
+                            -dir
+                        };
+                        if best.as_ref().is_none_or(|b| t < b.distance) {
+                            best = Some(RayHit {
+                                body: id,
+                                point,
+                                normal,
+                                distance: t,
+                                toi: t,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        best
     }
 
     fn ray_aabb(
@@ -604,6 +674,18 @@ impl PhysicsWorld for SimplePhysicsWorld {
                     dir,
                     max_distance,
                 ),
+                CollisionShape::Capsule {
+                    radius,
+                    half_height,
+                } => self.ray_capsule(
+                    id as u32,
+                    body.position,
+                    radius,
+                    half_height,
+                    origin,
+                    dir,
+                    max_distance,
+                ),
                 CollisionShape::Plane { normal, constant } => {
                     let denom = normal.dot(dir);
                     if !normal.is_finite() || normal.length_squared() <= 0.0 || denom.abs() < 1e-8 {
@@ -675,6 +757,18 @@ impl PhysicsWorld for SimplePhysicsWorld {
                     id as u32,
                     body.position,
                     half_extents + Vec3::splat(radius),
+                    center,
+                    dir,
+                    max_distance,
+                ),
+                CollisionShape::Capsule {
+                    radius: r,
+                    half_height,
+                } => self.ray_capsule(
+                    id as u32,
+                    body.position,
+                    r + radius,
+                    half_height,
                     center,
                     dir,
                     max_distance,
@@ -826,8 +920,170 @@ fn sphere_contact(
             }
             Some((normal, -s_min, corner - normal * s_min))
         }
+        (
+            CollisionShape::Capsule {
+                radius: ra,
+                half_height: ha,
+            },
+            CollisionShape::Capsule {
+                radius: rb,
+                half_height: hb,
+            },
+        ) => {
+            let (pa, pb) = closest_points_segments(
+                a.position - Vec3::Y * ha,
+                a.position + Vec3::Y * ha,
+                b.position - Vec3::Y * hb,
+                b.position + Vec3::Y * hb,
+            );
+            let delta = pb - pa;
+            let dist = delta.length();
+            let min_dist = ra + rb;
+            if dist >= min_dist {
+                return None;
+            }
+            let normal = if dist > 1e-8 { delta / dist } else { Vec3::Y };
+            Some((normal, min_dist - dist, pa + normal * ra))
+        }
+        (CollisionShape::Capsule { radius: r, half_height: h }, CollisionShape::Sphere { radius: rs }) => {
+            let (pa, _) = closest_point_segment(
+                b.position,
+                a.position - Vec3::Y * h,
+                a.position + Vec3::Y * h,
+            );
+            let delta = b.position - pa;
+            let dist = delta.length();
+            let min_dist = r + rs;
+            if dist >= min_dist || dist == 0.0 {
+                return None;
+            }
+            Some((delta / dist, min_dist - dist, pa + delta / dist * r))
+        }
+        (CollisionShape::Sphere { radius: rs }, CollisionShape::Capsule { radius: r, half_height: h }) => {
+            let (pa, _) = closest_point_segment(
+                a.position,
+                b.position - Vec3::Y * h,
+                b.position + Vec3::Y * h,
+            );
+            let delta = a.position - pa;
+            let dist = delta.length();
+            let min_dist = r + rs;
+            if dist >= min_dist || dist == 0.0 {
+                return None;
+            }
+            // Normal from sphere(a) to capsule(b).
+            Some((-delta / dist, min_dist - dist, pa - delta / dist * r))
+        }
+        (CollisionShape::Capsule { radius: r, half_height: h }, CollisionShape::Box { half_extents }) => {
+            let (axis_point, _) = closest_point_segment(
+                b.position,
+                a.position - Vec3::Y * h,
+                a.position + Vec3::Y * h,
+            );
+            let closest = SimplePhysicsWorld::closest_on_aabb(b.position, half_extents, axis_point);
+            let delta = axis_point - closest;
+            let dist = delta.length();
+            if dist >= r || dist == 0.0 {
+                return None;
+            }
+            Some((-delta / dist, r - dist, closest))
+        }
+        (CollisionShape::Box { half_extents }, CollisionShape::Capsule { radius: r, half_height: h }) => {
+            let (axis_point, _) = closest_point_segment(
+                a.position,
+                b.position - Vec3::Y * h,
+                b.position + Vec3::Y * h,
+            );
+            let closest = SimplePhysicsWorld::closest_on_aabb(a.position, half_extents, axis_point);
+            let delta = axis_point - closest;
+            let dist = delta.length();
+            if dist >= r || dist == 0.0 {
+                return None;
+            }
+            Some((delta / dist, r - dist, closest))
+        }
+        (CollisionShape::Capsule { radius: r, half_height: h }, CollisionShape::Plane { normal, constant }) => {
+            let (bottom, top) = (
+                a.position - Vec3::Y * h,
+                a.position + Vec3::Y * h,
+            );
+            // Deepest signed distance among the segment endpoints.
+            let sb = normal.dot(bottom) + constant;
+            let st = normal.dot(top) + constant;
+            let (s_min, point) = if sb < st { (sb, bottom) } else { (st, top) };
+            if s_min >= r {
+                return None;
+            }
+            Some((-normal, r - s_min, point - normal * s_min))
+        }
+        (CollisionShape::Plane { normal, constant }, CollisionShape::Capsule { radius: r, half_height: h }) => {
+            let (bottom, top) = (
+                b.position - Vec3::Y * h,
+                b.position + Vec3::Y * h,
+            );
+            let sb = normal.dot(bottom) + constant;
+            let st = normal.dot(top) + constant;
+            let (s_min, point) = if sb < st { (sb, bottom) } else { (st, top) };
+            if s_min >= r {
+                return None;
+            }
+            Some((normal, r - s_min, point - normal * s_min))
+        }
         _ => None, // plane-plane не моделируется
     }
+}
+
+/// Closest point on segment `[a, b]` to `p`, and the segment parameter.
+fn closest_point_segment(p: Vec3, a: Vec3, b: Vec3) -> (Vec3, f32) {
+    let ab = b - a;
+    let len2 = ab.length_squared();
+    if len2 <= 1e-12 {
+        return (a, 0.0);
+    }
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    (a + ab * t, t)
+}
+
+/// Closest points between two segments `[p1,q1]` and `[p2,q2]`
+/// (Ericson, Real-Time Collision Detection, 5.1.9).
+fn closest_points_segments(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3) {
+    let d1 = q1 - p1;
+    let d2 = q2 - p2;
+    let r = p1 - p2;
+    let a = d1.dot(d1);
+    let e = d2.dot(d2);
+    let f = d2.dot(r);
+    let (mut s, mut t);
+    if a <= 1e-12 && e <= 1e-12 {
+        return (p1, p2);
+    }
+    if a <= 1e-12 {
+        s = 0.0;
+        t = (f / e).clamp(0.0, 1.0);
+    } else {
+        let c = d1.dot(r);
+        if e <= 1e-12 {
+            t = 0.0;
+            s = (-c / a).clamp(0.0, 1.0);
+        } else {
+            let b = d1.dot(d2);
+            let denom = a * e - b * b;
+            s = if denom > 1e-12 {
+                ((b * f - c * e) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            t = (b * s + f) / e;
+            if t < 0.0 {
+                t = 0.0;
+                s = (-c / a).clamp(0.0, 1.0);
+            } else if t > 1.0 {
+                t = 1.0;
+                s = ((b - c) / a).clamp(0.0, 1.0);
+            }
+        }
+    }
+    (p1 + d1 * s, p2 + d2 * t)
 }
 
 /// Sphere centre inside an AABB: nearest face gives the escape
@@ -998,6 +1254,123 @@ mod tests {
         assert!((pos.y - 0.5).abs() < 0.15, "шар_rest y={}", pos.y);
         let vel = world.velocity(ball).unwrap();
         assert!(vel.y.abs() < 1.0, "установившаяся скорость мала: {vel:?}");
+    }
+
+    #[test]
+    fn capsule_falls_and_rests_on_ground_plane() {
+        let mut world = SimplePhysicsWorld::with_gravity(Vec3::new(0.0, -10.0, 0.0));
+        let ground = world.add_body(
+            BodyDesc::new(CollisionShape::Plane {
+                normal: Vec3::Y,
+                constant: 0.0,
+            })
+            .with_kind(BodyKind::Static),
+            Vec3::ZERO,
+        );
+        // Capsule: radius 0.4, half_height 0.6 -> lowest point is
+        // position.y - (0.6 + 0.4) = y - 1.0.
+        let capsule = world.add_body(
+            BodyDesc::new(CollisionShape::Capsule {
+                radius: 0.4,
+                half_height: 0.6,
+            }),
+            Vec3::new(0.0, 3.0, 0.0),
+        );
+        let mut saw_contact = false;
+        for _ in 0..80 {
+            world.step(0.05);
+            if world
+                .drain_events()
+                .iter()
+                .any(|e| e.a == ground || e.b == ground)
+            {
+                saw_contact = true;
+            }
+        }
+        assert!(saw_contact, "капсула должна коснуться земли");
+        let y = world.position(capsule).unwrap().y;
+        assert!((y - 1.0).abs() < 0.15, "капсула стоит на земле: y={y}");
+    }
+
+    #[test]
+    fn capsule_collides_with_sphere_and_capsule() {
+        let mut world = SimplePhysicsWorld::with_gravity(Vec3::ZERO);
+        let ball = world.add_body(
+            BodyDesc::new(CollisionShape::Sphere { radius: 0.5 }).with_kind(BodyKind::Static),
+            Vec3::new(0.0, 0.0, 0.0),
+        );
+        // Capsule overlapping the sphere sideways (segment centre offset).
+        let capsule = world.add_body(
+            BodyDesc::new(CollisionShape::Capsule {
+                radius: 0.3,
+                half_height: 1.0,
+            }),
+            Vec3::new(0.5, 0.0, 0.0),
+        );
+        world.step(0.016);
+        let events = world.drain_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| (e.a == ball && e.b == capsule) || (e.a == capsule && e.b == ball)),
+            "капсула-сфера контакт: {events:?}"
+        );
+        assert!(world.position(capsule).unwrap().x > 0.5, "капсулу вытолкнуло");
+
+        // Two capsules overlapping end-to-end.
+        let mut w2 = SimplePhysicsWorld::with_gravity(Vec3::ZERO);
+        let c1 = w2.add_body(
+            BodyDesc::new(CollisionShape::Capsule {
+                radius: 0.25,
+                half_height: 0.5,
+            })
+            .with_kind(BodyKind::Static),
+            Vec3::ZERO,
+        );
+        let c2 = w2.add_body(
+            BodyDesc::new(CollisionShape::Capsule {
+                radius: 0.25,
+                half_height: 0.5,
+            }),
+            Vec3::new(0.0, 1.4, 0.0),
+        );
+        w2.step(0.016);
+        let events = w2.drain_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| (e.a == c1 && e.b == c2) || (e.a == c2 && e.b == c1)),
+            "капсула-капсула контакт: {events:?}"
+        );
+    }
+
+    #[test]
+    fn raycast_hits_capsule_side_and_caps() {
+        let mut world = SimplePhysicsWorld::default();
+        let capsule = world.add_body(
+            BodyDesc::new(CollisionShape::Capsule {
+                radius: 0.5,
+                half_height: 1.0,
+            }),
+            Vec3::ZERO,
+        );
+        // Side hit from +X at mid height: distance 0.5.
+        let hit = world
+            .raycast(Vec3::new(5.0, 0.0, 0.0), -Vec3::X, 100.0, u32::MAX)
+            .expect("side hit");
+        assert_eq!(hit.body, capsule);
+        assert!((hit.distance - 4.5).abs() < 1e-4, "side: {}", hit.distance);
+        // Top cap hit from +Y: distance 1.5 (half_height + radius).
+        let hit = world
+            .raycast(Vec3::new(0.0, 5.0, 0.0), -Vec3::Y, 100.0, u32::MAX)
+            .expect("cap hit");
+        assert!((hit.distance - 3.5).abs() < 1e-4, "cap: {}", hit.distance);
+        // Miss beside the capsule.
+        assert!(
+            world
+                .raycast(Vec3::new(5.0, 3.0, 0.0), -Vec3::X, 100.0, u32::MAX)
+                .is_none()
+        );
     }
 
     #[test]

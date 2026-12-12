@@ -34,6 +34,13 @@ pub enum CollisionShape {
         normal: Vec3,
         constant: f32,
     },
+    /// Capsule aligned with the Y axis: a segment from
+    /// `position - half_height*Y` to `position + half_height*Y` swept by
+    /// a sphere of `radius`. Total height is `2*(half_height + radius)`.
+    Capsule {
+        radius: f32,
+        half_height: f32,
+    },
 }
 
 /// Continuous collision detection mode for a body.
@@ -257,6 +264,26 @@ pub trait PhysicsWorld: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capsule_shape_describes_a_y_aligned_swept_segment() {
+        let desc = BodyDesc::new(CollisionShape::Capsule {
+            radius: 0.3,
+            half_height: 0.6,
+        });
+        assert_eq!(desc.kind, BodyKind::Dynamic);
+        // Total height = 2*(half_height + radius); width = 2*radius.
+        if let CollisionShape::Capsule {
+            radius,
+            half_height,
+        } = desc.shape
+        {
+            assert!((2.0 * (half_height + radius) - 1.8).abs() < 1e-6);
+            assert!((2.0 * radius - 0.6).abs() < 1e-6);
+        } else {
+            panic!("expected capsule shape");
+        }
+    }
 
     #[test]
     fn layer_filtering_requires_both_directions() {
