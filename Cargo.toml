@@ -16,6 +16,7 @@ members = [
     "crates/ferrum-ui",
     "crates/ferrum-audio",
     "crates/ferrum-render",
+    "crates/ferrum-shader",
     "crates/ferrum-build",
     "crates/ferrum-core",
     "crates/ferrum-runtime",

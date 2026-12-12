@@ -992,6 +992,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrum-shader"
+version = "2.0.0"
+
+[[package]]
 name = "ferrum-test-utils"
 version = "2.0.0"
 dependencies = [
