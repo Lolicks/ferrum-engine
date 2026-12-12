@@ -243,6 +243,39 @@ impl SceneDocument {
         out
     }
 
+    /// Case-insensitive name search; ids in document order.
+    pub fn search(&self, query: &str) -> Vec<u32> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        self.nodes
+            .iter()
+            .filter(|n| n.name.to_lowercase().contains(&needle))
+            .map(|n| n.id)
+            .collect()
+    }
+
+    /// Aggregate document statistics (for the editor status bar).
+    pub fn stats(&self) -> DocumentStats {
+        let mut stats = DocumentStats {
+            nodes: self.nodes.len(),
+            roots: self.roots().len(),
+            max_depth: 0,
+        };
+        for node in &self.nodes {
+            let depth = self.ancestors(node.id).len();
+            stats.max_depth = stats.max_depth.max(depth);
+            if node.parent.is_some_and(|p| self.node(p).is_none()) {
+                stats.orphans += 1;
+            }
+            if !node.visible {
+                stats.hidden += 1;
+            }
+        }
+        stats
+    }
+
     /// Inspector data for one node: breadcrumb path, depth, child count.
     pub fn inspect(&self, id: u32) -> Option<NodeInfo> {
         let node = self.node(id)?;
@@ -485,6 +518,17 @@ impl SceneDocument {
     }
 }
 
+/// Aggregate document statistics (see [`SceneDocument::stats`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DocumentStats {
+    pub nodes: usize,
+    pub roots: usize,
+    pub max_depth: usize,
+    /// Nodes whose parent id does not resolve.
+    pub orphans: usize,
+    pub hidden: usize,
+}
+
 /// Inspector view of one node (see [`SceneDocument::inspect`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeInfo {
@@ -528,6 +572,11 @@ enum Command {
     SetVisible {
         id: u32,
         visible: bool,
+    },
+    /// Reorder a node within the document (sibling order / draw order).
+    MoveNode {
+        id: u32,
+        to: usize,
     },
 }
 
@@ -691,6 +740,18 @@ impl EditorSession {
                 }
                 None => false,
             },
+            Command::MoveNode { id, to } => {
+                let Some(from) = self.document.nodes.iter().position(|n| n.id == *id) else {
+                    return false;
+                };
+                let to = (*to).min(self.document.nodes.len().saturating_sub(1));
+                if from == to {
+                    return false;
+                }
+                let node = self.document.nodes.remove(from);
+                self.document.nodes.insert(to, node);
+                true
+            }
         }
     }
 
@@ -737,6 +798,12 @@ impl EditorSession {
                     id: *id,
                     visible: old,
                 }
+            }
+            Command::MoveNode { id, .. } => {
+                let Some(old) = self.document.nodes.iter().position(|n| n.id == *id) else {
+                    return false;
+                };
+                Command::MoveNode { id: *id, to: old }
             }
         };
         if !self.apply(&command) {
@@ -885,6 +952,12 @@ impl EditorSession {
 
     pub fn set_visible(&mut self, id: u32, visible: bool) -> bool {
         self.execute(Command::SetVisible { id, visible })
+    }
+
+    /// Reorder a node in document order (undoable). Clamped to the last
+    /// position; a no-op move returns false.
+    pub fn move_node(&mut self, id: u32, to: usize) -> bool {
+        self.execute(Command::MoveNode { id, to })
     }
 
     /// Enter play mode: snapshot the document so play-time edits can be
@@ -1063,6 +1136,54 @@ mod tests {
         assert_eq!(session.document().node(c).unwrap().parent, Some(a));
         assert!(session.undo());
         assert_eq!(session.document().node(c).unwrap().parent, Some(b));
+    }
+
+    #[test]
+    fn move_node_reorders_and_is_undoable() {
+        let mut session = EditorSession::new();
+        let a = session.add_node(None, "A").unwrap();
+        let b = session.add_node(None, "B").unwrap();
+        let c = session.add_node(None, "C").unwrap();
+        let order = |s: &EditorSession| s.document().nodes.iter().map(|n| n.id).collect::<Vec<_>>();
+        assert_eq!(order(&session), vec![a, b, c]);
+        assert!(session.move_node(c, 0));
+        assert_eq!(order(&session), vec![c, a, b]);
+        // Clamped to the last position.
+        assert!(session.move_node(c, 99));
+        assert_eq!(order(&session), vec![a, b, c]);
+        // A no-op move is rejected and adds no history entry.
+        assert!(!session.move_node(b, 1));
+        assert!(session.undo());
+        assert!(session.undo());
+        assert_eq!(order(&session), vec![a, b, c]);
+        assert!(!session.move_node(999, 0));
+    }
+
+    #[test]
+    fn search_matches_names_case_insensitively() {
+        let mut session = EditorSession::new();
+        let root = session.add_node(None, "World").unwrap();
+        let hero = session.add_node(Some(root), "Hero").unwrap();
+        let _crate = session.add_node(Some(root), "Crate").unwrap();
+        assert_eq!(session.document().search("hero"), vec![hero]);
+        assert_eq!(session.document().search("R"), vec![root, hero, _crate]);
+        assert!(session.document().search("").is_empty());
+        assert!(session.document().search("missing").is_empty());
+    }
+
+    #[test]
+    fn document_stats_summarize_the_tree() {
+        let mut session = EditorSession::new();
+        let root = session.add_node(None, "Root").unwrap();
+        let child = session.add_node(Some(root), "Child").unwrap();
+        let _grand = session.add_node(Some(child), "Grand").unwrap();
+        session.set_visible(child, false);
+        let stats = session.document().stats();
+        assert_eq!(stats.nodes, 3);
+        assert_eq!(stats.roots, 1);
+        assert_eq!(stats.max_depth, 2);
+        assert_eq!(stats.hidden, 1);
+        assert_eq!(stats.orphans, 0);
     }
 
     #[test]
