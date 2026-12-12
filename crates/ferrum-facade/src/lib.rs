@@ -19,8 +19,10 @@
 use std::ffi::c_void;
 
 /// ABI version of this facade. Loaders reject backends whose
-/// `BackendInfo::abi_version` differs.
-pub const ABI_VERSION: u32 = 2;
+/// `BackendInfo::abi_version` differs. History: 1 = initial vtable;
+/// 2 = + draw_instanced/caps; 3 = + textures/samplers/indexed draw/
+/// resize/viewport (appended vtable fields; old dlls rejected cleanly).
+pub const ABI_VERSION: u32 = 3;
 
 /// Symbol every backend cdylib must export:
 /// `unsafe extern "C" fn() -> *const BackendVTable`.
@@ -110,6 +112,16 @@ pub const CAP_COMPUTE: u32 = 1 << 1;
 pub const CAP_INSTANCING: u32 = 1 << 2;
 pub const CAP_SWAPCHAIN: u32 = 1 << 3;
 pub const CAP_HEADLESS: u32 = 1 << 4;
+/// Backend implements 2D textures (create/upload/bind, textured
+/// vertex layout convention — see `PipelineDesc::vertex_stride`).
+pub const CAP_TEXTURE_2D: u32 = 1 << 5;
+/// Backend implements shared samplers (`create_sampler`).
+pub const CAP_SAMPLER: u32 = 1 << 6;
+/// Backend implements indexed drawing (`bind_index_buffer` +
+/// `draw_indexed` / `draw_indexed_instanced`).
+pub const CAP_INDEXED_DRAW: u32 = 1 << 7;
+/// Backend implements `resize_surface` (swapchain recreation).
+pub const CAP_RESIZE: u32 = 1 << 8;
 
 /// Static backend description filled by `get_info`.
 #[repr(C)]
@@ -233,7 +245,11 @@ pub struct PipelineDesc {
     pub vertex_shader_len: u64,
     pub fragment_shader: *const u8,
     pub fragment_shader_len: u64,
-    /// Bytes per vertex in the layout this pipeline expects.
+    /// Bytes per vertex in the layout this pipeline expects. `0` selects
+    /// the backend default layout (`POSITION float2`, stride 8). Backends
+    /// reporting [`CAP_TEXTURE_2D`] treat `32` as the textured layout:
+    /// `POSITION float2 @0, TEXCOORD float2 @8, COLOR float4 @16` (all
+    /// f32), sampling the texture bound via `bind_texture` at slot 0.
     pub vertex_stride: u32,
     /// Non-zero if the pipeline draws per-instance data from the vertex buffer.
     pub instanced: u32,
@@ -262,6 +278,37 @@ impl Default for PipelineDesc {
     }
 }
 
+/// Texture pixel formats (values for `TextureDesc::format`).
+pub const TEXFMT_RGBA8_UNORM: u32 = 0;
+pub const TEXFMT_RGBA8_SRGB: u32 = 1;
+
+/// 2D texture creation descriptor. Pixel data is tightly packed
+/// RGBA8, row-major, `width * height * 4` bytes; mipmaps are not
+/// generated in ABI 3 (desc mip_levels is currently required to be 1).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextureDesc {
+    pub width: u32,
+    pub height: u32,
+    pub format: u32,
+    pub mip_levels: u32,
+}
+
+/// Sampler filter modes (values for `SamplerDesc::filter`).
+pub const FILTER_NEAREST: u32 = 0;
+pub const FILTER_LINEAR: u32 = 1;
+/// Sampler address modes (values for `SamplerDesc::address`).
+pub const ADDR_WRAP: u32 = 0;
+pub const ADDR_CLAMP: u32 = 1;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SamplerDesc {
+    pub filter: u32,
+    pub address: u32,
+    pub reserved: [u32; 2],
+}
+
 // -- vtable ----------------------------------------------------------------------
 
 /// The whole backend interface. All fields must be non-null in a published
@@ -288,6 +335,22 @@ pub struct BackendVTable {
     /// Release all backend-owned global resources. Called by the loader
     /// before unloading; safe to call more than once.
     pub shutdown: unsafe extern "C" fn() -> i32,
+    // -- ABI 3 additions (appended; loaders reject older ABI) ---------------
+    /// Create a 2D texture from tightly packed RGBA8 data.
+    pub create_texture_2d: unsafe extern "C" fn(*const TextureDesc, *const u8, *mut u64) -> i32,
+    pub destroy_texture: unsafe extern "C" fn(u64) -> i32,
+    pub create_sampler: unsafe extern "C" fn(*const SamplerDesc, *mut u64) -> i32,
+    pub destroy_sampler: unsafe extern "C" fn(u64) -> i32,
+    /// Bind texture+sampler at slot 0 for textured pipelines; (0, 0) unbinds.
+    pub bind_texture: unsafe extern "C" fn(u64, u64) -> i32,
+    /// Bind an index buffer (created with `BUFFER_INDEX` usage).
+    pub bind_index_buffer: unsafe extern "C" fn(u64) -> i32,
+    pub draw_indexed: unsafe extern "C" fn(u64, u32, u32) -> i32,
+    pub draw_indexed_instanced: unsafe extern "C" fn(u64, u32, u32, u32) -> i32,
+    /// Recreate the surface's swapchain at a new size.
+    pub resize_surface: unsafe extern "C" fn(u64, u32, u32) -> i32,
+    /// Set the viewport (pixels) applied to subsequent draws on the surface.
+    pub set_viewport: unsafe extern "C" fn(u64, f32, f32, f32, f32) -> i32,
 }
 
 // -- stub implementations for unsupported operations -----------------------------
@@ -314,6 +377,16 @@ stub_fns! {
     fn stub_bind_vertex_buffer(buffer: u64);
     fn stub_draw_instanced(surface: u64, first: u32, count: u32, instances: u32);
     fn stub_shutdown();
+    fn stub_create_texture_2d(desc: *const TextureDesc, data: *const u8, out: *mut u64);
+    fn stub_destroy_texture(texture: u64);
+    fn stub_create_sampler(desc: *const SamplerDesc, out: *mut u64);
+    fn stub_destroy_sampler(sampler: u64);
+    fn stub_bind_texture(texture: u64, sampler: u64);
+    fn stub_bind_index_buffer(buffer: u64);
+    fn stub_draw_indexed(surface: u64, index_count: u32, first_index: u32);
+    fn stub_draw_indexed_instanced(surface: u64, index_count: u32, first_index: u32, instances: u32);
+    fn stub_resize_surface(surface: u64, width: u32, height: u32);
+    fn stub_set_viewport(surface: u64, x: f32, y: f32, width: f32, height: f32);
 }
 
 /// Convenience: null-pointer guard used by backends at the C boundary.
@@ -347,10 +420,12 @@ mod tests {
 
     #[test]
     fn vtable_layout_is_pointer_sized() {
-        // 17 полей * размер указателя; ловит случайную смену порядка/типов.
+        // 27 полей * размер указателя (17 исходных + 10 ABI-3);
+        // ловит случайную смену порядка/типов.
         assert_eq!(
             std::mem::size_of::<BackendVTable>(),
-            17 * std::mem::size_of::<usize>()
+            27 * std::mem::size_of::<usize>()
         );
+        assert_eq!(ABI_VERSION, 3);
     }
 }

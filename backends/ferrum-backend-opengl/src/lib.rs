@@ -737,6 +737,18 @@ static VTABLE: BackendVTable = BackendVTable {
     draw_arrays: v_draw_arrays,
     draw_instanced: v_draw_instanced,
     shutdown: v_shutdown,
+    // ABI 3: textures/indexed/resize not implemented on this legacy
+    // backend (non-target platform per project spec) — honest stubs.
+    create_texture_2d: stub_create_texture_2d,
+    destroy_texture: stub_destroy_texture,
+    create_sampler: stub_create_sampler,
+    destroy_sampler: stub_destroy_sampler,
+    bind_texture: stub_bind_texture,
+    bind_index_buffer: stub_bind_index_buffer,
+    draw_indexed: stub_draw_indexed,
+    draw_indexed_instanced: stub_draw_indexed_instanced,
+    resize_surface: stub_resize_surface,
+    set_viewport: stub_set_viewport,
 };
 
 /// Экспортируемая точка таблицы (символ [`BACKEND_ENTRY_SYMBOL`]).

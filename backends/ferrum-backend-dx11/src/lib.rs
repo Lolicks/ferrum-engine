@@ -74,6 +74,44 @@ wrap!(
     (surface: u64, first: u32, count: u32, instances: u32)
 );
 wrap!(v_shutdown, shutdown_impl, ());
+wrap!(
+    v_create_texture_2d,
+    create_texture_2d_impl,
+    (desc: *const TextureDesc, data: *const u8, out: *mut u64)
+);
+wrap!(v_destroy_texture, destroy_texture_impl, (texture: u64));
+wrap!(
+    v_create_sampler,
+    create_sampler_impl,
+    (desc: *const SamplerDesc, out: *mut u64)
+);
+wrap!(v_destroy_sampler, destroy_sampler_impl, (sampler: u64));
+wrap!(
+    v_bind_texture,
+    bind_texture_impl,
+    (texture: u64, sampler: u64)
+);
+wrap!(v_bind_index_buffer, bind_index_buffer_impl, (buffer: u64));
+wrap!(
+    v_draw_indexed,
+    draw_indexed_impl,
+    (surface: u64, index_count: u32, first_index: u32)
+);
+wrap!(
+    v_draw_indexed_instanced,
+    draw_indexed_instanced_impl,
+    (surface: u64, index_count: u32, first_index: u32, instances: u32)
+);
+wrap!(
+    v_resize_surface,
+    resize_surface_impl,
+    (surface: u64, width: u32, height: u32)
+);
+wrap!(
+    v_set_viewport,
+    set_viewport_impl,
+    (surface: u64, x: f32, y: f32, width: f32, height: f32)
+);
 
 static VTABLE: BackendVTable = BackendVTable {
     get_info: v_get_info,
@@ -93,6 +131,16 @@ static VTABLE: BackendVTable = BackendVTable {
     draw_arrays: v_draw_arrays,
     draw_instanced: v_draw_instanced,
     shutdown: v_shutdown,
+    create_texture_2d: v_create_texture_2d,
+    destroy_texture: v_destroy_texture,
+    create_sampler: v_create_sampler,
+    destroy_sampler: v_destroy_sampler,
+    bind_texture: v_bind_texture,
+    bind_index_buffer: v_bind_index_buffer,
+    draw_indexed: v_draw_indexed,
+    draw_indexed_instanced: v_draw_indexed_instanced,
+    resize_surface: v_resize_surface,
+    set_viewport: v_set_viewport,
 };
 
 /// Экспортируемая точка таблицы (символ [`BACKEND_ENTRY_SYMBOL`]).
@@ -135,5 +183,142 @@ mod tests {
     #[test]
     fn draw_outside_frame_is_internal_error() {
         assert_eq!(platform::draw_arrays_impl(9, 0, 3), ERR_INTERNAL);
+    }
+
+    #[test]
+    fn caps_include_abi3_features() {
+        let mut info = BackendInfo::default();
+        assert_eq!(unsafe { platform::get_info_impl(&mut info) }, ERR_OK);
+        for cap in [CAP_TEXTURE_2D, CAP_SAMPLER, CAP_INDEXED_DRAW, CAP_RESIZE] {
+            assert_ne!(info.caps & cap, 0, "missing cap {cap}");
+        }
+    }
+
+    #[test]
+    fn texture_creation_validates_desc() {
+        let pixels = [255u8; 16];
+        let mut out = 0u64;
+        // null desc/data
+        assert_eq!(
+            unsafe {
+                platform::create_texture_2d_impl(std::ptr::null(), pixels.as_ptr(), &mut out)
+            },
+            ERR_INTERNAL
+        );
+        let desc = |width: u32, height: u32, format: u32, mip_levels: u32| TextureDesc {
+            width,
+            height,
+            format,
+            mip_levels,
+        };
+        assert_eq!(
+            unsafe {
+                platform::create_texture_2d_impl(
+                    &desc(0, 2, TEXFMT_RGBA8_UNORM, 1),
+                    pixels.as_ptr(),
+                    &mut out,
+                )
+            },
+            ERR_INTERNAL
+        );
+        assert_eq!(
+            unsafe {
+                platform::create_texture_2d_impl(&desc(2, 2, 99, 1), pixels.as_ptr(), &mut out)
+            },
+            ERR_UNSUPPORTED
+        );
+        assert_eq!(
+            unsafe {
+                platform::create_texture_2d_impl(
+                    &desc(2, 2, TEXFMT_RGBA8_UNORM, 4),
+                    pixels.as_ptr(),
+                    &mut out,
+                )
+            },
+            ERR_UNSUPPORTED
+        );
+    }
+
+    #[test]
+    fn sampler_creation_validates_desc() {
+        let mut out = 0u64;
+        let desc = SamplerDesc {
+            filter: 99,
+            address: ADDR_WRAP,
+            reserved: [0; 2],
+        };
+        assert_eq!(
+            unsafe { platform::create_sampler_impl(&desc, &mut out) },
+            ERR_UNSUPPORTED
+        );
+    }
+
+    #[test]
+    fn binding_unknown_handles_is_invalid() {
+        assert_eq!(
+            platform::bind_texture_impl(999_999, 888_888),
+            ERR_INVALID_HANDLE
+        );
+        assert_eq!(platform::bind_texture_impl(0, 0), ERR_OK);
+        assert_eq!(
+            platform::bind_index_buffer_impl(999_999),
+            ERR_INVALID_HANDLE
+        );
+        assert_eq!(platform::bind_index_buffer_impl(0), ERR_OK);
+        assert_eq!(platform::destroy_texture_impl(999_999), ERR_INVALID_HANDLE);
+        assert_eq!(platform::destroy_sampler_impl(999_999), ERR_INVALID_HANDLE);
+    }
+
+    #[test]
+    fn indexed_draw_outside_frame_is_internal_error() {
+        assert_eq!(platform::draw_indexed_impl(9, 3, 0), ERR_INTERNAL);
+        assert_eq!(
+            platform::draw_indexed_instanced_impl(9, 3, 0, 2),
+            ERR_INTERNAL
+        );
+    }
+
+    #[test]
+    fn viewport_validation() {
+        assert_eq!(
+            platform::set_viewport_impl(999_999, 0.0, 0.0, 100.0, 100.0),
+            ERR_INVALID_HANDLE
+        );
+        assert_eq!(
+            platform::set_viewport_impl(999_999, 0.0, 0.0, f32::NAN, 100.0),
+            ERR_INTERNAL
+        );
+        assert_eq!(platform::resize_surface_impl(999_999, 0, 100), ERR_INTERNAL);
+    }
+
+    #[test]
+    fn texture_and_sampler_smoke() {
+        let pixels = [200u8; 16];
+        let desc = TextureDesc {
+            width: 2,
+            height: 2,
+            format: TEXFMT_RGBA8_SRGB,
+            mip_levels: 1,
+        };
+        let mut tex = 0u64;
+        let code = unsafe { platform::create_texture_2d_impl(&desc, pixels.as_ptr(), &mut tex) };
+        if code == ERR_UNAVAILABLE {
+            return; // no DX11 device on this machine; validation covered above
+        }
+        assert_eq!(code, ERR_OK);
+        let sdesc = SamplerDesc {
+            filter: FILTER_LINEAR,
+            address: ADDR_CLAMP,
+            reserved: [0; 2],
+        };
+        let mut samp = 0u64;
+        assert_eq!(
+            unsafe { platform::create_sampler_impl(&sdesc, &mut samp) },
+            ERR_OK
+        );
+        assert_eq!(platform::bind_texture_impl(tex, samp), ERR_OK);
+        assert_eq!(platform::bind_texture_impl(0, 0), ERR_OK);
+        assert_eq!(platform::destroy_texture_impl(tex), ERR_OK);
+        assert_eq!(platform::destroy_sampler_impl(samp), ERR_OK);
     }
 }

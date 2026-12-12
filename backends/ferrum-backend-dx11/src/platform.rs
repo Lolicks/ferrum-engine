@@ -18,6 +18,29 @@ float4 PSMain(float4 c : COLOR) : SV_Target { return c; }
 "#;
 
 #[allow(dead_code)]
+pub const TEXTURED_HLSL_VS: &str = r#"
+struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD; float4 color : COLOR; };
+VSOut VSMain(float2 p : POSITION, float2 uv : TEXCOORD, float4 c : COLOR)
+{
+    VSOut o;
+    o.pos = float4(p, 0.0, 1.0);
+    o.uv = uv;
+    o.color = c;
+    return o;
+}
+"#;
+
+#[allow(dead_code)]
+pub const TEXTURED_HLSL_PS: &str = r#"
+Texture2D tex : register(t0);
+SamplerState samp : register(s0);
+float4 PSMain(float2 uv : TEXCOORD, float4 c : COLOR) : SV_Target
+{
+    return tex.Sample(samp, uv) * c;
+}
+"#;
+
+#[allow(dead_code)]
 pub const SPRITE_HLSL_VS: &str = r#"
 struct VSOut { float4 pos : SV_Position; float4 color : COLOR; };
 VSOut VSMain(float2 corner : POSITION, float2 offset : OFFSET, float2 scale : SCALE, float4 tint : TINT)
@@ -58,11 +81,21 @@ mod imp {
         rtv: ID3D11RenderTargetView,
         width: u32,
         height: u32,
+        viewport: Option<(f32, f32, f32, f32)>,
     }
 
     struct BufferState {
         buffer: ID3D11Buffer,
         size: u64,
+        usage: u32,
+    }
+
+    struct TextureState {
+        srv: ID3D11ShaderResourceView,
+    }
+
+    struct SamplerState {
+        sampler: ID3D11SamplerState,
     }
 
     struct PipelineState {
@@ -72,6 +105,7 @@ mod imp {
         blend: ID3D11BlendState,
         rasterizer: ID3D11RasterizerState,
         instanced: bool,
+        textured: bool,
         vertex_stride: u32,
         instance_data_offset: u64,
         instance_stride: u32,
@@ -82,12 +116,16 @@ mod imp {
         surfaces: HashMap<u64, SurfaceState>,
         buffers: HashMap<u64, BufferState>,
         pipelines: HashMap<u64, PipelineState>,
+        textures: HashMap<u64, TextureState>,
+        samplers: HashMap<u64, SamplerState>,
         next_handle: u64,
         stats: BackendStats,
         current_surface: Option<u64>,
         in_frame: bool,
         current_pipeline: Option<u64>,
         current_vertex_buffer: Option<u64>,
+        current_texture: Option<(u64, u64)>,
+        current_index_buffer: Option<u64>,
         clear_color: [f32; 4],
     }
 
@@ -98,6 +136,8 @@ mod imp {
                 surfaces: HashMap::new(),
                 buffers: HashMap::new(),
                 pipelines: HashMap::new(),
+                textures: HashMap::new(),
+                samplers: HashMap::new(),
                 next_handle: 1,
                 stats: BackendStats {
                     frames: 0,
@@ -110,6 +150,8 @@ mod imp {
                 in_frame: false,
                 current_pipeline: None,
                 current_vertex_buffer: None,
+                current_texture: None,
+                current_index_buffer: None,
                 clear_color: [0.0, 0.0, 0.0, 1.0],
             }
         }
@@ -147,7 +189,12 @@ mod imp {
                 api_version_major: 11,
                 api_version_minor: 0,
                 name: c"ferrum-backend-dx11".as_ptr(),
-                caps: CAP_SWAPCHAIN | CAP_INSTANCING,
+                caps: CAP_SWAPCHAIN
+                    | CAP_INSTANCING
+                    | CAP_TEXTURE_2D
+                    | CAP_SAMPLER
+                    | CAP_INDEXED_DRAW
+                    | CAP_RESIZE,
                 perf_score: 700,
                 reserved: [0; 4],
             };
@@ -282,6 +329,7 @@ mod imp {
                 rtv: rtv.expect("rtv created"),
                 width: width.max(1),
                 height: height.max(1),
+                viewport: None,
             },
         );
         // SAFETY: out проверен на null.
@@ -342,6 +390,7 @@ mod imp {
             BufferState {
                 buffer: buffer.expect("buffer created"),
                 size,
+                usage,
             },
         );
         st.stats.buffers_created += 1;
@@ -357,6 +406,9 @@ mod imp {
         }
         if st.current_vertex_buffer == Some(buffer) {
             st.current_vertex_buffer = None;
+        }
+        if st.current_index_buffer == Some(buffer) {
+            st.current_index_buffer = None;
         }
         ERR_OK
     }
@@ -479,8 +531,12 @@ mod imp {
             return code;
         }
         let dx = st.dx.as_ref().unwrap();
+        let effective_stride = if stride == 0 { 8 } else { stride };
+        let textured = effective_stride == 32 && !instanced;
         let vs_src = if vs_bytes.is_empty() {
-            (if instanced {
+            (if textured {
+                super::TEXTURED_HLSL_VS
+            } else if instanced {
                 super::SPRITE_HLSL_VS
             } else {
                 super::TRIANGLE_HLSL_VS
@@ -490,7 +546,11 @@ mod imp {
             String::from_utf8_lossy(&vs_bytes).into_owned()
         };
         let fs_src = if fs_bytes.is_empty() {
-            super::FRAGMENT_HLSL.to_string()
+            if textured {
+                super::TEXTURED_HLSL_PS.to_string()
+            } else {
+                super::FRAGMENT_HLSL.to_string()
+            }
         } else {
             String::from_utf8_lossy(&fs_bytes).into_owned()
         };
@@ -513,6 +573,8 @@ mod imp {
         }
 
         let pos = c"POSITION";
+        let tex_name = c"TEXCOORD";
+        let color_name = c"COLOR";
         let off_name = c"OFFSET";
         let scale_name = c"SCALE";
         let tint_name = c"TINT";
@@ -553,6 +615,36 @@ mod imp {
                     AlignedByteOffset: 16,
                     InputSlotClass: D3D11_INPUT_PER_INSTANCE_DATA,
                     InstanceDataStepRate: 1,
+                },
+            ]
+        } else if textured {
+            vec![
+                D3D11_INPUT_ELEMENT_DESC {
+                    SemanticName: PCSTR(pos.as_ptr() as *const u8),
+                    SemanticIndex: 0,
+                    Format: DXGI_FORMAT_R32G32_FLOAT,
+                    InputSlot: 0,
+                    AlignedByteOffset: 0,
+                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                    InstanceDataStepRate: 0,
+                },
+                D3D11_INPUT_ELEMENT_DESC {
+                    SemanticName: PCSTR(tex_name.as_ptr() as *const u8),
+                    SemanticIndex: 0,
+                    Format: DXGI_FORMAT_R32G32_FLOAT,
+                    InputSlot: 0,
+                    AlignedByteOffset: 8,
+                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                    InstanceDataStepRate: 0,
+                },
+                D3D11_INPUT_ELEMENT_DESC {
+                    SemanticName: PCSTR(color_name.as_ptr() as *const u8),
+                    SemanticIndex: 0,
+                    Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+                    InputSlot: 0,
+                    AlignedByteOffset: 16,
+                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                    InstanceDataStepRate: 0,
                 },
             ]
         } else {
@@ -635,7 +727,8 @@ mod imp {
                 blend: blend.expect("blend created"),
                 rasterizer: rasterizer.expect("rasterizer created"),
                 instanced,
-                vertex_stride: if stride == 0 { 8 } else { stride },
+                textured,
+                vertex_stride: effective_stride,
                 instance_data_offset: inst_off,
                 instance_stride: if inst_stride_u32 == 0 && instanced {
                     32
@@ -674,14 +767,15 @@ mod imp {
         };
         let rtv = surf.rtv.clone();
         let (w, h) = (surf.width, surf.height);
+        let vp = surf.viewport.unwrap_or((0.0, 0.0, w as f32, h as f32));
         let views = [Some(rtv)];
         unsafe {
             dx.context.OMSetRenderTargets(Some(&views), None);
             dx.context.RSSetViewports(Some(&[D3D11_VIEWPORT {
-                TopLeftX: 0.0,
-                TopLeftY: 0.0,
-                Width: w as f32,
-                Height: h as f32,
+                TopLeftX: vp.0,
+                TopLeftY: vp.1,
+                Width: vp.2,
+                Height: vp.3,
                 MinDepth: 0.0,
                 MaxDepth: 1.0,
             }]));
@@ -759,12 +853,13 @@ mod imp {
         first: u32,
         count: u32,
         instances: u32,
+        indexed_first: Option<u32>,
     ) -> Result<(), i32> {
         if st.current_surface != Some(surface) || !st.in_frame {
             return Err(ERR_INTERNAL);
         }
         let pipeline_handle = st.current_pipeline.ok_or(ERR_INTERNAL)?;
-        let (vs, ps, layout, blend, rasterizer, instanced, stride, inst_off, inst_stride) = {
+        let (vs, ps, layout, blend, rasterizer, instanced, textured, stride, inst_off, inst_stride) = {
             let p = st
                 .pipelines
                 .get(&pipeline_handle)
@@ -776,6 +871,7 @@ mod imp {
                 p.blend.clone(),
                 p.rasterizer.clone(),
                 p.instanced,
+                p.textured,
                 p.vertex_stride,
                 p.instance_data_offset,
                 p.instance_stride,
@@ -786,7 +882,39 @@ mod imp {
             let b = st.buffers.get(&buffer_handle).ok_or(ERR_INVALID_HANDLE)?;
             (b.buffer.clone(), b.size)
         };
-        let needed: u64 = if instanced {
+        let index_buffer = match indexed_first {
+            Some(first_index) => {
+                let ib_handle = st.current_index_buffer.ok_or(ERR_INTERNAL)?;
+                let ib = st.buffers.get(&ib_handle).ok_or(ERR_INVALID_HANDLE)?;
+                if ib.usage & BUFFER_INDEX == 0 {
+                    return Err(ERR_INTERNAL);
+                }
+                let need_bytes = (first_index as u64)
+                    .saturating_add(count as u64)
+                    .saturating_mul(4);
+                if need_bytes > ib.size {
+                    return Err(ERR_INTERNAL);
+                }
+                Some(ib.buffer.clone())
+            }
+            None => None,
+        };
+        let (bound_srv, bound_sampler) = if textured {
+            let (th, sh) = st.current_texture.ok_or(ERR_INTERNAL)?;
+            let srv = st.textures.get(&th).ok_or(ERR_INVALID_HANDLE)?.srv.clone();
+            let sampler = st
+                .samplers
+                .get(&sh)
+                .ok_or(ERR_INVALID_HANDLE)?
+                .sampler
+                .clone();
+            (Some(srv), Some(sampler))
+        } else {
+            (None, None)
+        };
+        let needed: u64 = if indexed_first.is_some() {
+            0
+        } else if instanced {
             (first as u64 * 8)
                 .saturating_add(count as u64 * 8)
                 .max(inst_off.saturating_add(instances as u64 * inst_stride as u64))
@@ -807,6 +935,22 @@ mod imp {
             dx.context
                 .OMSetBlendState(Some(&blend), Some(&[0.0f32; 4]), u32::MAX);
             dx.context.RSSetState(Some(&rasterizer));
+            if textured {
+                if let (Some(srv), Some(sampler)) = (&bound_srv, &bound_sampler) {
+                    dx.context
+                        .PSSetShaderResources(0, Some(&[Some(srv.clone())]));
+                    dx.context.PSSetSamplers(0, Some(&[Some(sampler.clone())]));
+                }
+            } else {
+                dx.context
+                    .PSSetShaderResources(0, Some(&[None::<ID3D11ShaderResourceView>]));
+                dx.context
+                    .PSSetSamplers(0, Some(&[None::<ID3D11SamplerState>]));
+            }
+            if let Some(ib) = &index_buffer {
+                dx.context
+                    .IASetIndexBuffer(Some(ib), DXGI_FORMAT_R32_UINT, 0);
+            }
             if instanced {
                 dx.context.IASetVertexBuffers(
                     0,
@@ -822,7 +966,12 @@ mod imp {
                     Some([inst_stride].as_ptr()),
                     Some([inst_off as u32].as_ptr()),
                 );
-                dx.context.DrawInstanced(count, instances, first, 0);
+                if let Some(first_index) = indexed_first {
+                    dx.context
+                        .DrawIndexedInstanced(count, first_index, 0, 0, instances);
+                } else {
+                    dx.context.DrawInstanced(count, instances, first, 0);
+                }
             } else {
                 dx.context.IASetVertexBuffers(
                     0,
@@ -831,7 +980,11 @@ mod imp {
                     Some([stride].as_ptr()),
                     Some([0u32].as_ptr()),
                 );
-                dx.context.Draw(count, first);
+                if let Some(first_index) = indexed_first {
+                    dx.context.DrawIndexed(count, first_index, 0);
+                } else {
+                    dx.context.Draw(count, first);
+                }
             }
         }
         st.stats.draw_calls += 1;
@@ -841,12 +994,329 @@ mod imp {
 
     pub fn draw_arrays_impl(surface: u64, first: u32, count: u32) -> i32 {
         let mut st = lock();
-        draw_common(&mut st, surface, first, count, 1).map_or_else(|c| c, |_| ERR_OK)
+        draw_common(&mut st, surface, first, count, 1, None).map_or_else(|c| c, |_| ERR_OK)
     }
 
     pub fn draw_instanced_impl(surface: u64, first: u32, count: u32, instances: u32) -> i32 {
         let mut st = lock();
-        draw_common(&mut st, surface, first, count, instances).map_or_else(|c| c, |_| ERR_OK)
+        draw_common(&mut st, surface, first, count, instances, None).map_or_else(|c| c, |_| ERR_OK)
+    }
+
+    pub fn draw_indexed_impl(surface: u64, index_count: u32, first_index: u32) -> i32 {
+        let mut st = lock();
+        draw_common(&mut st, surface, 0, index_count, 1, Some(first_index))
+            .map_or_else(|c| c, |_| ERR_OK)
+    }
+
+    pub fn draw_indexed_instanced_impl(
+        surface: u64,
+        index_count: u32,
+        first_index: u32,
+        instances: u32,
+    ) -> i32 {
+        let mut st = lock();
+        draw_common(
+            &mut st,
+            surface,
+            0,
+            index_count,
+            instances,
+            Some(first_index),
+        )
+        .map_or_else(|c| c, |_| ERR_OK)
+    }
+
+    /// # Safety
+    /// Pointer arguments must uphold the facade contracts (see `ferrum-facade`):
+    /// `data` must point to `width * height * 4` readable bytes.
+    pub unsafe fn create_texture_2d_impl(
+        desc: *const TextureDesc,
+        data: *const u8,
+        out: *mut u64,
+    ) -> i32 {
+        if desc.is_null() || out.is_null() || data.is_null() {
+            return ERR_INTERNAL;
+        }
+        let (width, height, format, mip_levels) = unsafe {
+            (
+                (*desc).width,
+                (*desc).height,
+                (*desc).format,
+                (*desc).mip_levels,
+            )
+        };
+        if width == 0 || height == 0 {
+            return ERR_INTERNAL;
+        }
+        if mip_levels > 1 {
+            return ERR_UNSUPPORTED;
+        }
+        let dxgi_format = match format {
+            TEXFMT_RGBA8_UNORM => DXGI_FORMAT_R8G8B8A8_UNORM,
+            TEXFMT_RGBA8_SRGB => DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+            _ => return ERR_UNSUPPORTED,
+        };
+        let Some(expected) = (width as u64)
+            .checked_mul(height as u64)
+            .and_then(|n| n.checked_mul(4))
+        else {
+            return ERR_INTERNAL;
+        };
+        // SAFETY: контракт фасада гарантирует `expected` байт по адресу `data`.
+        let pixels = unsafe { std::slice::from_raw_parts(data, expected as usize) };
+        let mut st = lock();
+        if let Err(code) = ensure_device(&mut st) {
+            return code;
+        }
+        let dx = st.dx.as_ref().unwrap();
+        let tex_desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: dxgi_format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixels.as_ptr().cast::<std::ffi::c_void>(),
+            SysMemPitch: width.saturating_mul(4),
+            SysMemSlicePitch: 0,
+        };
+        let mut texture: Option<ID3D11Texture2D> = None;
+        let hr = unsafe {
+            dx.device
+                .CreateTexture2D(&tex_desc, Some(&init), Some(&mut texture))
+        };
+        if hr.is_err() {
+            return ERR_INTERNAL;
+        }
+        let texture = texture.expect("texture created");
+        let mut srv: Option<ID3D11ShaderResourceView> = None;
+        // None = view matching the whole texture (single mip).
+        let hr = unsafe {
+            dx.device
+                .CreateShaderResourceView(&texture, None, Some(&mut srv))
+        };
+        if hr.is_err() {
+            return ERR_INTERNAL;
+        }
+        let handle = st.alloc_handle();
+        st.textures.insert(
+            handle,
+            TextureState {
+                srv: srv.expect("srv created"),
+            },
+        );
+        // SAFETY: out проверен на null.
+        unsafe { *out = handle };
+        ERR_OK
+    }
+
+    pub fn destroy_texture_impl(texture: u64) -> i32 {
+        let mut st = lock();
+        if st.textures.remove(&texture).is_none() {
+            return ERR_INVALID_HANDLE;
+        }
+        if matches!(st.current_texture, Some((t, _)) if t == texture) {
+            st.current_texture = None;
+        }
+        ERR_OK
+    }
+
+    /// # Safety
+    /// Pointer arguments must uphold the facade contracts (see `ferrum-facade`).
+    pub unsafe fn create_sampler_impl(desc: *const SamplerDesc, out: *mut u64) -> i32 {
+        if desc.is_null() || out.is_null() {
+            return ERR_INTERNAL;
+        }
+        let (filter, address) = unsafe { ((*desc).filter, (*desc).address) };
+        let dx_filter = match filter {
+            FILTER_NEAREST => D3D11_FILTER_MIN_MAG_MIP_POINT,
+            FILTER_LINEAR => D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+            _ => return ERR_UNSUPPORTED,
+        };
+        let dx_address = match address {
+            ADDR_WRAP => D3D11_TEXTURE_ADDRESS_WRAP,
+            ADDR_CLAMP => D3D11_TEXTURE_ADDRESS_CLAMP,
+            _ => return ERR_UNSUPPORTED,
+        };
+        let mut st = lock();
+        if let Err(code) = ensure_device(&mut st) {
+            return code;
+        }
+        let dx = st.dx.as_ref().unwrap();
+        let samp_desc = D3D11_SAMPLER_DESC {
+            Filter: dx_filter,
+            AddressU: dx_address,
+            AddressV: dx_address,
+            AddressW: dx_address,
+            MipLODBias: 0.0,
+            MaxAnisotropy: 1,
+            ComparisonFunc: D3D11_COMPARISON_NEVER,
+            BorderColor: [0.0; 4],
+            MinLOD: 0.0,
+            MaxLOD: f32::MAX,
+        };
+        let mut sampler: Option<ID3D11SamplerState> = None;
+        let hr = unsafe { dx.device.CreateSamplerState(&samp_desc, Some(&mut sampler)) };
+        if hr.is_err() {
+            return ERR_INTERNAL;
+        }
+        let handle = st.alloc_handle();
+        st.samplers.insert(
+            handle,
+            SamplerState {
+                sampler: sampler.expect("sampler created"),
+            },
+        );
+        // SAFETY: out проверен на null.
+        unsafe { *out = handle };
+        ERR_OK
+    }
+
+    pub fn destroy_sampler_impl(sampler: u64) -> i32 {
+        let mut st = lock();
+        if st.samplers.remove(&sampler).is_none() {
+            return ERR_INVALID_HANDLE;
+        }
+        if matches!(st.current_texture, Some((_, s)) if s == sampler) {
+            st.current_texture = None;
+        }
+        ERR_OK
+    }
+
+    pub fn bind_texture_impl(texture: u64, sampler: u64) -> i32 {
+        let mut st = lock();
+        if texture == 0 && sampler == 0 {
+            st.current_texture = None;
+            if let Some(dx) = st.dx.as_ref() {
+                let context = dx.context.clone();
+                unsafe {
+                    context.PSSetShaderResources(0, Some(&[None::<ID3D11ShaderResourceView>]));
+                    context.PSSetSamplers(0, Some(&[None::<ID3D11SamplerState>]));
+                }
+            }
+            return ERR_OK;
+        }
+        if !st.textures.contains_key(&texture) || !st.samplers.contains_key(&sampler) {
+            return ERR_INVALID_HANDLE;
+        }
+        st.current_texture = Some((texture, sampler));
+        ERR_OK
+    }
+
+    pub fn bind_index_buffer_impl(buffer: u64) -> i32 {
+        let mut st = lock();
+        if buffer == 0 {
+            st.current_index_buffer = None;
+            return ERR_OK;
+        }
+        let Some(b) = st.buffers.get(&buffer) else {
+            return ERR_INVALID_HANDLE;
+        };
+        if b.usage & BUFFER_INDEX == 0 {
+            return ERR_INVALID_HANDLE;
+        }
+        st.current_index_buffer = Some(buffer);
+        ERR_OK
+    }
+
+    pub fn resize_surface_impl(surface: u64, width: u32, height: u32) -> i32 {
+        if width == 0 || height == 0 {
+            return ERR_INTERNAL;
+        }
+        let mut st = lock();
+        if st.in_frame && st.current_surface == Some(surface) {
+            return ERR_INTERNAL;
+        }
+        let Some(device) = st.dx.as_ref().map(|dx| dx.device.clone()) else {
+            return ERR_UNAVAILABLE;
+        };
+        let Some(surf) = st.surfaces.remove(&surface) else {
+            return ERR_INVALID_HANDLE;
+        };
+        // All references to the old back buffers must be released before
+        // ResizeBuffers: drop the owned RTV by destructuring the state.
+        let SurfaceState {
+            swapchain,
+            rtv: old_rtv,
+            width: _,
+            height: _,
+            viewport: _,
+        } = surf;
+        drop(old_rtv);
+        let hr = unsafe {
+            swapchain.ResizeBuffers(
+                0,
+                width,
+                height,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_SWAP_CHAIN_FLAG(0),
+            )
+        };
+        if hr.is_err() {
+            if st.current_surface == Some(surface) {
+                st.current_surface = None;
+            }
+            return ERR_SURFACE_LOST;
+        }
+        let backbuffer: ID3D11Texture2D = match unsafe { swapchain.GetBuffer(0) } {
+            Ok(t) => t,
+            Err(_) => return ERR_SURFACE_LOST,
+        };
+        let mut rtv: Option<ID3D11RenderTargetView> = None;
+        let hr = unsafe { device.CreateRenderTargetView(&backbuffer, None, Some(&mut rtv)) };
+        if hr.is_err() {
+            return ERR_SURFACE_LOST;
+        }
+        st.surfaces.insert(
+            surface,
+            SurfaceState {
+                swapchain,
+                rtv: rtv.expect("rtv created"),
+                width,
+                height,
+                viewport: None,
+            },
+        );
+        ERR_OK
+    }
+
+    pub fn set_viewport_impl(surface: u64, x: f32, y: f32, width: f32, height: f32) -> i32 {
+        if !(x.is_finite() && y.is_finite() && width.is_finite() && height.is_finite())
+            || width <= 0.0
+            || height <= 0.0
+        {
+            return ERR_INTERNAL;
+        }
+        let mut st = lock();
+        let Some(surf) = st.surfaces.get_mut(&surface) else {
+            return ERR_INVALID_HANDLE;
+        };
+        surf.viewport = Some((x, y, width, height));
+        if st.in_frame && st.current_surface == Some(surface) {
+            if let Some(dx) = st.dx.as_ref() {
+                let context = dx.context.clone();
+                unsafe {
+                    context.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                        TopLeftX: x,
+                        TopLeftY: y,
+                        Width: width,
+                        Height: height,
+                        MinDepth: 0.0,
+                        MaxDepth: 1.0,
+                    }]));
+                }
+            }
+        }
+        ERR_OK
     }
 
     pub fn shutdown_impl() -> i32 {
@@ -857,10 +1327,14 @@ mod imp {
         st.surfaces.clear();
         st.buffers.clear();
         st.pipelines.clear();
+        st.textures.clear();
+        st.samplers.clear();
         st.dx = None;
         st.current_surface = None;
         st.current_pipeline = None;
         st.current_vertex_buffer = None;
+        st.current_texture = None;
+        st.current_index_buffer = None;
         st.in_frame = false;
         ERR_OK
     }
@@ -978,6 +1452,49 @@ mod imp {
     }
     pub fn draw_instanced_impl(_s: u64, _f: u32, _c: u32, _i: u32) -> i32 {
         ERR_INTERNAL
+    }
+    /// # Safety
+    /// Pointer arguments must uphold the facade contracts (see `ferrum-facade`).
+    pub unsafe fn create_texture_2d_impl(
+        _desc: *const TextureDesc,
+        _data: *const u8,
+        _out: *mut u64,
+    ) -> i32 {
+        ERR_UNAVAILABLE
+    }
+    pub fn destroy_texture_impl(_texture: u64) -> i32 {
+        ERR_INVALID_HANDLE
+    }
+    /// # Safety
+    /// Pointer arguments must uphold the facade contracts (see `ferrum-facade`).
+    pub unsafe fn create_sampler_impl(_desc: *const SamplerDesc, _out: *mut u64) -> i32 {
+        ERR_UNAVAILABLE
+    }
+    pub fn destroy_sampler_impl(_sampler: u64) -> i32 {
+        ERR_INVALID_HANDLE
+    }
+    pub fn bind_texture_impl(_texture: u64, _sampler: u64) -> i32 {
+        ERR_INVALID_HANDLE
+    }
+    pub fn bind_index_buffer_impl(_buffer: u64) -> i32 {
+        ERR_INVALID_HANDLE
+    }
+    pub fn draw_indexed_impl(_s: u64, _index_count: u32, _first_index: u32) -> i32 {
+        ERR_INTERNAL
+    }
+    pub fn draw_indexed_instanced_impl(
+        _s: u64,
+        _index_count: u32,
+        _first_index: u32,
+        _instances: u32,
+    ) -> i32 {
+        ERR_INTERNAL
+    }
+    pub fn resize_surface_impl(_surface: u64, _width: u32, _height: u32) -> i32 {
+        ERR_INVALID_HANDLE
+    }
+    pub fn set_viewport_impl(_surface: u64, _x: f32, _y: f32, _w: f32, _h: f32) -> i32 {
+        ERR_INVALID_HANDLE
     }
     pub fn shutdown_impl() -> i32 {
         ERR_OK

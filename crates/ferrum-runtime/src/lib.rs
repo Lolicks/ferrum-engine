@@ -162,6 +162,90 @@ impl LoadedBackend {
         )
     }
 
+    /// Create a 2D RGBA8 texture from tightly packed pixels
+    /// (`width * height * 4` bytes). Requires `CAP_TEXTURE_2D`;
+    /// backends without it return `Unsupported`.
+    pub fn create_texture_2d(&self, desc: &TextureDesc, rgba: &[u8]) -> Result<u64, FacadeError> {
+        let mut handle = 0u64;
+        let code = unsafe { (self.vtable().create_texture_2d)(desc, rgba.as_ptr(), &mut handle) };
+        self.call(code, handle)
+    }
+
+    pub fn destroy_texture(&self, texture: u64) -> Result<(), FacadeError> {
+        self.call(unsafe { (self.vtable().destroy_texture)(texture) }, ())
+    }
+
+    pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<u64, FacadeError> {
+        let mut handle = 0u64;
+        let code = unsafe { (self.vtable().create_sampler)(desc, &mut handle) };
+        self.call(code, handle)
+    }
+
+    pub fn destroy_sampler(&self, sampler: u64) -> Result<(), FacadeError> {
+        self.call(unsafe { (self.vtable().destroy_sampler)(sampler) }, ())
+    }
+
+    /// Bind texture+sampler at slot 0 for textured pipelines
+    /// (stride-32 vertex layout). `(0, 0)` unbinds.
+    pub fn bind_texture(&self, texture: u64, sampler: u64) -> Result<(), FacadeError> {
+        self.call(
+            unsafe { (self.vtable().bind_texture)(texture, sampler) },
+            (),
+        )
+    }
+
+    pub fn bind_index_buffer(&self, buffer: u64) -> Result<(), FacadeError> {
+        self.call(unsafe { (self.vtable().bind_index_buffer)(buffer) }, ())
+    }
+
+    pub fn draw_indexed(
+        &self,
+        surface: u64,
+        index_count: u32,
+        first_index: u32,
+    ) -> Result<(), FacadeError> {
+        self.call(
+            unsafe { (self.vtable().draw_indexed)(surface, index_count, first_index) },
+            (),
+        )
+    }
+
+    pub fn draw_indexed_instanced(
+        &self,
+        surface: u64,
+        index_count: u32,
+        first_index: u32,
+        instances: u32,
+    ) -> Result<(), FacadeError> {
+        self.call(
+            unsafe {
+                (self.vtable().draw_indexed_instanced)(surface, index_count, first_index, instances)
+            },
+            (),
+        )
+    }
+
+    pub fn resize_surface(&self, surface: u64, width: u32, height: u32) -> Result<(), FacadeError> {
+        self.call(
+            unsafe { (self.vtable().resize_surface)(surface, width, height) },
+            (),
+        )
+    }
+
+    pub fn set_viewport(
+        &self,
+        surface: u64,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> Result<(), FacadeError> {
+        self.call(
+            unsafe { (self.vtable().set_viewport)(surface, x, y, width, height) },
+            (),
+        )
+    }
+
     pub fn stats(&self) -> Result<BackendStats, FacadeError> {
         let mut stats = BackendStats::default();
         let code = unsafe { (self.vtable().get_stats)(&mut stats) };
