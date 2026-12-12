@@ -27,6 +27,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Tier dependency check (ADR-0006)
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 scripts/check_tiers.py
       - name: Build backends (release)
         run: |
           cargo build --release --target ${{ matrix.target }} -p ferrum-backend-null -p ferrum-backend-vulkan -p ferrum-backend-opengl
@@ -36,6 +39,8 @@ jobs:
         shell: bash
       - name: Test workspace
         run: cargo test --workspace --target ${{ matrix.target }}
+      - name: Test example game (Level 3 standalone workspace)
+        run: cargo test --manifest-path games/example-game/Cargo.toml --target ${{ matrix.target }}
       - name: MSRV check (libs, Rust 1.85)
         if: matrix.os == 'ubuntu-latest'
         run: |

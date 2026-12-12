@@ -1,0 +1,20 @@
+# example-game — самостоятельный игровой проект (Level 3, ADR-0006).
+# Собственный workspace: в корневой workspace движка НЕ входит (exclude там).
+# В монорепо зависимости идут по path; в отдельном репозитории игры те же
+# зависимости записываются версионно: ferrum-core = "1", ferrum-ext-motion = "0.1" и т.д.
+[workspace]
+members = ["."]
+
+[package]
+name = "example-game"
+version = "0.1.0"
+edition = "2024"
+description = "Example Ferrum game: Core + motion/telemetry extensions, null backend."
+
+[dependencies]
+ferrum-core = { path = "../../crates/ferrum-core" }
+ferrum-extension-api = { path = "../../crates/ferrum-extension-api" }
+ferrum-facade = { path = "../../crates/ferrum-facade" }
+ferrum-runtime = { path = "../../crates/ferrum-runtime" }
+ferrum-ext-motion = { path = "../../extensions/ferrum-ext-motion" }
+ferrum-ext-telemetry = { path = "../../extensions/ferrum-ext-telemetry" }

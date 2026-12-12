@@ -92,6 +92,7 @@ pub struct World {
     descriptor_by_type: HashMap<TypeId, ComponentId>,
     next_auto_id: u32,
     commands: Vec<Deferred>,
+    resources: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
 }
 
 impl Default for World {
@@ -112,6 +113,7 @@ impl World {
             descriptor_by_type: HashMap::new(),
             next_auto_id: ComponentId::AUTO_START,
             commands: Vec::new(),
+            resources: HashMap::new(),
         };
         // Корневой архетип с пустой сигнатурой — всегда индекс 0.
         let root = world.get_or_create_archetype(&[]);
@@ -467,6 +469,41 @@ impl World {
         }
     }
 
+    // -- ресурсы (extension point Level 1) ------------------------------------
+
+    /// Insert (or replace) a singleton resource value keyed by type.
+    /// Resources are the public extension point for shared mutable state
+    /// (configuration, scores, service handles) without components.
+    pub fn insert_resource<T: Send + Sync + 'static>(&mut self, value: T) {
+        self.resources.insert(
+            TypeId::of::<T>(),
+            Box::new(value) as Box<dyn Any + Send + Sync>,
+        );
+    }
+
+    pub fn resource<T: 'static>(&self) -> Option<&T> {
+        self.resources
+            .get(&TypeId::of::<T>())
+            .and_then(|boxed| boxed.downcast_ref::<T>())
+    }
+
+    pub fn resource_mut<T: 'static>(&mut self) -> Option<&mut T> {
+        self.resources
+            .get_mut(&TypeId::of::<T>())
+            .and_then(|boxed| boxed.downcast_mut::<T>())
+    }
+
+    pub fn remove_resource<T: 'static>(&mut self) -> Option<T> {
+        self.resources
+            .remove(&TypeId::of::<T>())
+            .and_then(|boxed| boxed.downcast::<T>().ok())
+            .map(|boxed| *boxed)
+    }
+
+    pub fn has_resource<T: 'static>(&self) -> bool {
+        self.resources.contains_key(&TypeId::of::<T>())
+    }
+
     // -- deferred commands ---------------------------------------------------
 
     /// Queue a despawn; the entity stays alive until [`World::apply_deferred`].
@@ -539,6 +576,24 @@ impl World {
         self.query::<(T,)>().map(|(v,)| v)
     }
 
+    /// Mutable single-component iteration over archetype chunks.
+    /// Zero-allocation in steady state (same contract as queries).
+    pub fn for_each_mut1<T: Component>(&mut self, mut f: impl FnMut(&mut T)) {
+        let id = self.ensure_registered::<T>();
+        for idx in 0..self.archetypes.len() {
+            let pos = match self.archetypes[idx].column_index(id) {
+                Some(p) => p,
+                None => continue,
+            };
+            let arch = &mut self.archetypes[idx];
+            if let Some(slice) = arch.column_slice_mut::<T>(pos) {
+                for value in slice.iter_mut() {
+                    f(value);
+                }
+            }
+        }
+    }
+
     /// Mutable pair iteration over archetype chunks (hot system path).
     pub fn for_each_mut2<A: Component, B: Component>(&mut self, mut f: impl FnMut(&mut A, &mut B)) {
         let ida = self.ensure_registered::<A>();
@@ -560,6 +615,38 @@ impl World {
             let slice_b: &mut [B] = unsafe { column_mut_raw::<B>(arch_ptr, posb) };
             for (a, b) in slice_a.iter_mut().zip(slice_b.iter_mut()) {
                 f(a, b);
+            }
+        }
+    }
+
+    /// Mutable pair iteration that also yields each row's [`Entity`]
+    /// (for event emission and per-entity logic in systems).
+    pub fn for_each_mut2_with_entity<A: Component, B: Component>(
+        &mut self,
+        mut f: impl FnMut(Entity, &mut A, &mut B),
+    ) {
+        let ida = self.ensure_registered::<A>();
+        let idb = self.ensure_registered::<B>();
+        assert_ne!(
+            ida, idb,
+            "for_each_mut2_with_entity requires two distinct components"
+        );
+        for idx in 0..self.archetypes.len() {
+            let (posa, posb) = {
+                let arch = &self.archetypes[idx];
+                match (arch.column_index(ida), arch.column_index(idb)) {
+                    (Some(a), Some(b)) => (a, b),
+                    _ => continue,
+                }
+            };
+            let arch_ptr = unsafe { self.archetypes.as_mut_ptr().add(idx) };
+            // SAFETY: как в for_each_mut2 — разные колонки; entities читаем
+            // по индексу строки через тот же стабильный указатель архетипа.
+            let slice_a: &mut [A] = unsafe { column_mut_raw::<A>(arch_ptr, posa) };
+            let slice_b: &mut [B] = unsafe { column_mut_raw::<B>(arch_ptr, posb) };
+            let entities: &[Entity] = unsafe { &(*arch_ptr).entities };
+            for row in 0..slice_a.len() {
+                f(entities[row], &mut slice_a[row], &mut slice_b[row]);
             }
         }
     }
@@ -805,6 +892,23 @@ mod tests {
         assert!(world.is_alive(e));
         world.apply_deferred();
         assert!(!world.is_alive(e));
+    }
+
+    #[test]
+    fn resources_roundtrip() {
+        struct Score(u32);
+        let mut world = World::new();
+        assert!(!world.has_resource::<Score>());
+        assert!(world.resource::<Score>().is_none());
+        world.insert_resource(Score(7));
+        assert!(world.has_resource::<Score>());
+        assert_eq!(world.resource::<Score>().map(|s| s.0), Some(7));
+        *world.resource_mut::<Score>().unwrap() = Score(9);
+        world.insert_resource(Score(11)); // замена
+        assert_eq!(world.resource::<Score>().map(|s| s.0), Some(11));
+        assert_eq!(world.remove_resource::<Score>().map(|s| s.0), Some(11));
+        assert!(!world.has_resource::<Score>());
+        assert!(world.remove_resource::<Score>().is_none());
     }
 
     #[test]

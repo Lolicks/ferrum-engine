@@ -8,6 +8,7 @@ members = [
     "crates/ferrum-ecs-macros",
     "crates/ferrum-ecs",
     "crates/ferrum-facade",
+    "crates/ferrum-extension-api",
     "crates/ferrum-core",
     "crates/ferrum-runtime",
     "crates/ferrum-debug-protocol",
@@ -20,10 +21,15 @@ members = [
     "backends/ferrum-backend-dx12",
     "crates/ferrum-window",
     "examples/headless-demo",
+    "extensions/ferrum-ext-motion",
+    "extensions/ferrum-ext-telemetry",
 ]
 
+# Games are standalone workspaces (Level 3, ADR-0006) — never root members.
+exclude = ["games/example-game"]
+
 [workspace.package]
-version = "0.0.1"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.85"  # MSRV по ADR-0002; проверяется отдельным CI-job, не пином тулчейна
 

@@ -605,7 +605,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "engine-mcp"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -634,11 +634,11 @@ dependencies = [
 
 [[package]]
 name = "ferrum-alloc"
-version = "0.0.1"
+version = "1.0.0"
 
 [[package]]
 name = "ferrum-backend-dx11"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "ferrum-facade",
  "windows 0.62.2",
@@ -646,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-backend-dx12"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "ferrum-facade",
  "windows 0.62.2",
@@ -654,7 +654,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-backend-null"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "criterion",
  "ferrum-facade",
@@ -662,7 +662,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-backend-opengl"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "ferrum-facade",
  "glow",
@@ -670,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-backend-vulkan"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "ash",
  "ash-window",
@@ -681,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-core"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "ferrum-alloc",
  "ferrum-ecs",
@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-debug-protocol"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "ferrum-alloc",
  "serde_json",
@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-ecs"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "criterion",
  "ferrum-ecs-macros",
@@ -711,7 +711,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-ecs-macros"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-example-headless"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "ferrum-alloc",
  "ferrum-core",
@@ -730,12 +730,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrum-ext-motion"
+version = "0.1.0"
+dependencies = [
+ "ferrum-core",
+ "ferrum-extension-api",
+]
+
+[[package]]
+name = "ferrum-ext-telemetry"
+version = "0.1.0"
+dependencies = [
+ "ferrum-core",
+ "ferrum-extension-api",
+]
+
+[[package]]
+name = "ferrum-extension-api"
+version = "1.0.0"
+dependencies = [
+ "ferrum-core",
+]
+
+[[package]]
 name = "ferrum-facade"
-version = "0.0.1"
+version = "1.0.0"
 
 [[package]]
 name = "ferrum-jobs"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "criterion",
  "crossbeam-deque",
@@ -743,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-math"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "criterion",
  "glam",
@@ -752,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-runtime"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "ferrum-facade",
  "libloading",
@@ -760,14 +783,14 @@ dependencies = [
 
 [[package]]
 name = "ferrum-test-utils"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "ferrum-alloc",
 ]
 
 [[package]]
 name = "ferrum-window"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "ferrum-facade",
  "raw-window-handle",

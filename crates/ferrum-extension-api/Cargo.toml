@@ -1,0 +1,9 @@
+[package]
+name = "ferrum-extension-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Public extension points of Ferrum Core (Level 2 contract): Extension trait, registration context, system host."
+
+[dependencies]
+ferrum-core = { path = "../ferrum-core" }

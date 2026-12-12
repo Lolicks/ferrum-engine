@@ -6,14 +6,18 @@
 DirectX 9–12 (`windows-rs`/`winapi`, только Windows). Никаких готовых
 графических абстракций (`wgpu`, `bevy_render` и т.п.).
 
-**Статус: этапы 1–10 реализованы автономно (см. матрицу backend'ов ниже и
-«Известные ограничения»).** Ядро (ECS/математика/джобы/аллокаторы),
-C-ABI фасад, runtime-загрузчик backend'ов, Vulkan/OpenGL/DX11/DX12 backend'ы,
-debug-протокол + MCP-сервер на rmcp, платформенные скелеты iOS/Android
-и матричный GitHub Actions workflow. Проверено на dev-хосте (aarch64 Linux):
-workspace-тесты, probe-загрузка cdylib'ов, MCP end-to-end, DX — только
-`cargo check` под windows-msvc (Windows-раннера в среде нет), GPU-кадры
-(10k спрайтов/FPS) — только на настоящем железе/устройствах из CI.
+**Статус: Ferrum Core 1.0.0 + трёхуровневая реорганизация (ADR-0006).**
+Level 1 — стабильное ядро (ECS/математика/джобы/аллокаторы, C-ABI фасад,
+runtime-загрузчик, Vulkan/OpenGL/DX11/DX12 backend'ы, оконный слой,
+debug-протокол + MCP) с семантическим версионированием и MSRV 1.85.
+Level 2 — независимые расширения поверх публичного API Core
+(`extensions/ferrum-ext-motion`, `extensions/ferrum-ext-telemetry`).
+Level 3 — самостоятельные игры (`games/example-game` — эталон: свой
+workspace, два расширения, собственные системы, запуск через единый
+runtime на null-backend'е). Проверено на dev-хосте (aarch64 Linux):
+тесты workspace по батчам, probe-загрузка cdylib'ов, MCP end-to-end,
+игра end-to-end, DX — `cargo check` под windows-msvc; GPU-кадры
+(10k спрайтов/FPS) — только на настоящем железе/CI.
 
 ## Структура workspace
 
@@ -30,6 +34,7 @@ crates/
   ferrum-debug-protocol/ # HTTP/JSON: /state /stats /command /screenshot (этап 10)
   engine-mcp/        # MCP-сервер (rmcp, stdio): tools → debug-протокол
   ferrum-core/       # meta-crate: ре-экспорт math/alloc/jobs/ecs (ADR-0005)
+  ferrum-extension-api/ # публичные extension points Level 2 (ADR-0006)
   ferrum-test-utils/ # GlobalAlloc-счётчик для бенчмарков/тестов (только dev)
 backends/
   ferrum-backend-null/    # валидация/CI без GPU (cdylib+rlib+staticlib)
@@ -40,9 +45,12 @@ backends/
 platforms/
   ios/     # Swift-скелет + build-xcframework.sh (staticlib, этап 7)
   android/ # Gradle cargo-ndk скелет + build-android.sh (этап 8)
+extensions/        # Level 2: ferrum-ext-motion, ferrum-ext-telemetry (свои версии 0.1.0)
+games/
+  example-game/    # Level 3: standalone workspace, Core + 2 расширения, null backend
 examples/
   headless-demo/ # ferrum-example-headless: null-backend + debug-протокол end-to-end
-docs/adr/        # 0001..0005 — архитектурные решения Q1–Q5
+docs/adr/        # 0001..0006 — архитектурные решения (0006 — три уровня)
 .github/workflows/build.yml  # матрица сборок + bench job (этап 9)
 scripts/compare_bench.py     # baseline-сравнение бенчмарков, порог 5%
 ```
@@ -88,6 +96,25 @@ DX9/DX10 отдельными crate'ами не делались: DX11-backend �
 `run_benchmark` (гоняет criterion на хосте и возвращает медианые времена
 в нс — регрессии видны агенту без ручного запуска). Переменная
 `FERRUM_ENGINE_WORKSPACE` указывает каталог workspace для бенчмарков.
+
+## Трёхуровневая архитектура (ADR-0006)
+
+| Уровень | Каталоги | Версионирование |
+|---|---|---|
+| 1 — Ferrum Core | `crates/*`, `backends/*` | единая `1.0.0`, breaking — только в major, MSRV 1.85, журнал в `CHANGELOG.md` |
+| 2 — Extensions | `extensions/*` | собственные версии (`0.1.0`), подключаются независимо, Core major проверяется при регистрации |
+| 3 — Games | `games/*` (standalone workspace) | игра свободна в системах/физике/AI/балансе; форк движка не нужен |
+
+Правила зависимостей (Core ↛ Extensions/Games; Extensions → только
+`ferrum-core` + `ferrum-extension-api`; Games → Core+Extensions) проверяются
+`scripts/check_tiers.py` в CI. Расширение пишет трейт `Extension` из
+`ferrum-extension-api`: регистрирует свои компоненты, системы
+(`fn(&mut RunContext, dt)`), ресурсы и события — Core при этом не меняется.
+Эталон Level 3: `games/example-game` (запуск: собрать null-backend в корне
+репозитория, затем `cargo run --manifest-path games/example-game/Cargo.toml`).
+
+Запланированные модули Level 1 (assets/audio/input/serialization/build-tools)
+пока не реализованы и не выдаются за существующие — см. ADR-0006.
 
 ## Perf-бюджет (целевые цифры, проверка — на своих этапах)
 
