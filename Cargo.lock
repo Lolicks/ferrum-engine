@@ -782,6 +782,16 @@ name = "ferrum-alloc"
 version = "2.0.0"
 
 [[package]]
+name = "ferrum-app"
+version = "2.0.0"
+dependencies = [
+ "ferrum-facade",
+ "ferrum-runtime",
+ "ferrum-window",
+ "winit",
+]
+
+[[package]]
 name = "ferrum-assets"
 version = "2.0.0"
 dependencies = [

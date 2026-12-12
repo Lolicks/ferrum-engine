@@ -1,0 +1,12 @@
+[package]
+name = "ferrum-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "High-level application runtime: window + backend + surface lifecycle, frame loop and run-headless mode (Level 1)."
+
+[dependencies]
+ferrum-facade = { path = "../ferrum-facade" }
+ferrum-runtime = { path = "../ferrum-runtime" }
+ferrum-window = { path = "../ferrum-window" }
+winit = "0.30"
