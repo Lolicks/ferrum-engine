@@ -273,7 +273,9 @@ impl RenderGraph {
         let mut present: Vec<&String> = self
             .resources
             .iter()
-            .filter(|(name, desc)| desc.present && finals.get(name.as_str()) != Some(&ResourceState::Present))
+            .filter(|(name, desc)| {
+                desc.present && finals.get(name.as_str()) != Some(&ResourceState::Present)
+            })
             .map(|(name, _)| name)
             .collect();
         present.sort();

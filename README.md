@@ -163,5 +163,5 @@ python scripts/check_tiers.py                               # правила з�
 ---
 
 <div align="center">
-<sub>Ferrum Engine 1.2.0 · Rust edition 2024 · MSRV 1.85</sub>
+<sub>Ferrum Engine 2.0.0 · Rust edition 2024 · MSRV 1.85</sub>
 </div>

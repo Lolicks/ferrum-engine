@@ -7,6 +7,47 @@ breaking changes в публичном API Core — только в major-вер
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-12
+
+Аудит-релиз: закрыты P0/P1 находки `docs/RELEASE_AUDIT.md`.
+
+### Breaking changes
+
+- `ParWorld`: удалены `get`/`get_mut`/`iter_component`, возвращавшие
+  ссылки из разделяемого вида (алиасинг `&mut` из безопасного кода).
+  Доступ — замыканиями: `with`/`with_mut`/`for_each`/`for_each_mut1`;
+  `ParSystemFn` теперь принимает `ParWorld` по значению.
+- `RenderTargetDesc` получил обязательное поле `present`.
+- `LoadError` получил вариант `EntityIdOutOfRange` (исчерпывающие
+  match у потребителей нужно дополнить).
+- Аудиоустройство: при переполнении очереди дропается новейший кадр
+  (lock-free SPSC), а не старейший.
+
+### Added
+
+- GLB: настоящее извлечение геометрии примитивов (positions/normals/
+  uv/indices u8/u16/u32, страйды bufferView, треугольники и strip) в
+  `MeshData` из встроенного BIN-буфера.
+- Бенчмарки сериализации и физики; `docs/PERFORMANCE.md` с реальными
+  замерами (ECS/Jobs/Math/Facade/Serialization/Physics).
+- Документация релизного цикла: `RELEASE_AUDIT`, `ARCHITECTURE`,
+  `PLATFORM_SUPPORT`, `BACKEND_SUPPORT`, `BUILDING`, `TESTING`,
+  `API_GUIDELINES`, `RELEASE_CHECKLIST`.
+
+### Fixed
+
+- `JobSystem::scope`: паника замыкания больше не обходит ожидание
+  задач (use-after-free через transmute lifetime).
+- `present_barriers()`: честные финальные переходы в Present по
+  финальным состояниям ресурсов вместо копии внутрикадровых барьеров.
+- GLB magic: исправлена константа («glTF») — реальные файлы
+  экспортёров больше не отклоняются.
+- Raycast: корректные хиты при старте луча внутри сферы/AABB,
+  валидация нулевых/NaN-направлений и отрицательных размеров.
+- Лимиты недоверенных данных: entity-слоты в `load_world`, распаковка
+  cooked (512 МиБ), массивы и глубина FBX (256 МиБ / 64), аллокации
+  BMP/SVG по заголовкам.
+
 ## [1.2.0] - 2026-12-12
 
 ### Added

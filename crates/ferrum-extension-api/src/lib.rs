@@ -354,19 +354,14 @@ impl<'a> ParWorld<'a> {
         self.check_write::<T>();
         // SAFETY: as `with`, plus exclusivity from `&mut self` above.
         let world = unsafe { &mut *self.ptr };
-        match world.get_mut::<T>(entity) {
-            Some(component) => Some(f(component)),
-            None => None,
-        }
+        world.get_mut::<T>(entity).map(f)
     }
 
     /// Read-only iteration; each `&T` is confined to its closure call.
-    pub fn for_each<T: Component>(&self, mut f: impl FnMut(&T)) {
+    pub fn for_each<T: Component>(&self, f: impl FnMut(&T)) {
         self.check_read::<T>();
         // SAFETY: as `with`; iteration is sequential on this thread.
-        unsafe { &*self.ptr }
-            .iter_component::<T>()
-            .for_each(|v| f(v));
+        unsafe { &*self.ptr }.iter_component::<T>().for_each(f);
     }
 
     /// Mutating iteration over all components of one type (sequential

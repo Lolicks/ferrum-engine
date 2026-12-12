@@ -1069,20 +1069,36 @@ mod tests {
             Vec3::ZERO,
         );
         // Нулевое и NaN направления, отрицательная дальность.
-        assert!(world.raycast(Vec3::X * 5.0, Vec3::ZERO, 100.0, u32::MAX).is_none());
         assert!(
             world
-                .raycast(Vec3::X * 5.0, Vec3::new(f32::NAN, 0.0, 0.0), 100.0, u32::MAX)
+                .raycast(Vec3::X * 5.0, Vec3::ZERO, 100.0, u32::MAX)
                 .is_none()
         );
-        assert!(world.raycast(Vec3::ZERO, -Vec3::X, -1.0, u32::MAX).is_none());
+        assert!(
+            world
+                .raycast(
+                    Vec3::X * 5.0,
+                    Vec3::new(f32::NAN, 0.0, 0.0),
+                    100.0,
+                    u32::MAX
+                )
+                .is_none()
+        );
+        assert!(
+            world
+                .raycast(Vec3::ZERO, -Vec3::X, -1.0, u32::MAX)
+                .is_none()
+        );
         // Отрицательный радиус тела — не хит.
         let mut bad = SimplePhysicsWorld::default();
         bad.add_body(
             BodyDesc::new(CollisionShape::Sphere { radius: -1.0 }),
             Vec3::ZERO,
         );
-        assert!(bad.raycast(Vec3::X * 5.0, -Vec3::X, 100.0, u32::MAX).is_none());
+        assert!(
+            bad.raycast(Vec3::X * 5.0, -Vec3::X, 100.0, u32::MAX)
+                .is_none()
+        );
     }
 
     #[test]

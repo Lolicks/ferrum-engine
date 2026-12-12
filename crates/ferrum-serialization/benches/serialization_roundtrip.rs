@@ -59,7 +59,10 @@ fn bench_serialization(c: &mut Criterion) {
         world.insert(e, BVel(Vec3::new(1.0, 2.0, 3.0)));
     }
     let bytes = save_world(&world, &reg).expect("seed save");
-    eprintln!("serialization bench world saved size: {} bytes", bytes.len());
+    eprintln!(
+        "serialization bench world saved size: {} bytes",
+        bytes.len()
+    );
 
     c.bench_function("serialization/save_10k_entities", |b| {
         b.iter(|| black_box(save_world(&world, &reg).expect("save")));

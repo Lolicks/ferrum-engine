@@ -503,7 +503,8 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData, AssetError> {
     // Embedded binary chunk (buffer 0), when present.
     let mut bin: &[u8] = &[];
     if json_end + 8 <= bytes.len() {
-        let bin_len = u32::from_le_bytes(bytes[json_end..json_end + 4].try_into().unwrap()) as usize;
+        let bin_len =
+            u32::from_le_bytes(bytes[json_end..json_end + 4].try_into().unwrap()) as usize;
         let bin_type = u32::from_le_bytes(bytes[json_end + 4..json_end + 8].try_into().unwrap());
         if bin_type == 0x004E_4942 {
             let bin_end = (json_end + 8)
@@ -534,11 +535,12 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData, AssetError> {
             .get(idx)
             .ok_or_else(|| err("GLB accessor index out of range"))?;
         let get = |k: &str| acc.get(k).and_then(|v| v.as_u64());
-        let buffer_view = get("bufferView").ok_or_else(|| err("GLB accessor without bufferView"))?
-            as usize;
+        let buffer_view =
+            get("bufferView").ok_or_else(|| err("GLB accessor without bufferView"))? as usize;
         let byte_offset = get("byteOffset").unwrap_or(0) as usize;
         let count = get("count").ok_or_else(|| err("GLB accessor without count"))? as usize;
-        let comp_type = get("componentType").ok_or_else(|| err("GLB accessor without componentType"))? as u32;
+        let comp_type =
+            get("componentType").ok_or_else(|| err("GLB accessor without componentType"))? as u32;
         let bv = buffer_views
             .get(buffer_view)
             .ok_or_else(|| err("GLB bufferView index out of range"))?;
@@ -554,7 +556,7 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData, AssetError> {
             other => {
                 return Err(unsupported(&format!(
                     "GLB componentType {other} unsupported"
-                )))
+                )));
             }
         };
         let ty = acc.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -563,7 +565,11 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData, AssetError> {
             "VEC2" => 2,
             "VEC3" => 3,
             "VEC4" => 4,
-            _ => return Err(unsupported(&format!("GLB accessor type '{ty}' unsupported"))),
+            _ => {
+                return Err(unsupported(&format!(
+                    "GLB accessor type '{ty}' unsupported"
+                )));
+            }
         };
         // Normalized integer attributes are not converted to float —
         // geometry accessors in real exporters are float32; reject loudly.
@@ -601,7 +607,10 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData, AssetError> {
         let mut out = Vec::with_capacity(count * want);
         for i in 0..count {
             let off = base
-                .checked_add(i.checked_mul(stride).ok_or_else(|| err("GLB element overflow"))?)
+                .checked_add(
+                    i.checked_mul(stride)
+                        .ok_or_else(|| err("GLB element overflow"))?,
+                )
                 .ok_or_else(|| err("GLB element overflow"))?;
             let raw = bin
                 .get(off..off + tight)
@@ -621,7 +630,10 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData, AssetError> {
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
             let off = base
-                .checked_add(i.checked_mul(tight).ok_or_else(|| err("GLB index overflow"))?)
+                .checked_add(
+                    i.checked_mul(tight)
+                        .ok_or_else(|| err("GLB index overflow"))?,
+                )
                 .ok_or_else(|| err("GLB index overflow"))?;
             let raw = bin
                 .get(off..off + tight)
@@ -667,7 +679,8 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData, AssetError> {
             let pos_idx = attrs
                 .get("POSITION")
                 .and_then(|v| v.as_u64())
-                .ok_or_else(|| err("GLB primitive without POSITION"))? as usize;
+                .ok_or_else(|| err("GLB primitive without POSITION"))?
+                as usize;
             let flat = read_f32s(pos_idx, "VEC3")?;
             let base = mesh.positions.len() as u32;
             for tri in flat.chunks_exact(3) {
@@ -1456,7 +1469,7 @@ fn fbx_read_array(cur: &mut FbxCursor, elem_size: usize) -> Result<Vec<u8>, Asse
             Ok(stored)
         }
         1 => {
-            let mut decoder = flate2::read::ZlibDecoder::new(&stored[..]);
+            let decoder = flate2::read::ZlibDecoder::new(&stored[..]);
             let mut out = Vec::with_capacity(raw_len);
             decoder
                 .take((raw_len as u64).saturating_add(1))
@@ -2174,7 +2187,7 @@ pub fn decode_cooked(bytes: &[u8]) -> Result<(AssetKind, LoadedAsset), AssetErro
         // Zip-bomb guard: decompressed payload is capped (512 MiB);
         // read one byte past the cap to detect overflow definitively.
         const MAX_COOKED_DECOMPRESSED: usize = 512 * 1024 * 1024;
-        let mut decoder = flate2::read::ZlibDecoder::new(stored);
+        let decoder = flate2::read::ZlibDecoder::new(stored);
         let mut out = Vec::new();
         decoder
             .take((MAX_COOKED_DECOMPRESSED + 1) as u64)
