@@ -16,4 +16,7 @@ ferrum-debug-protocol = { path = "../../crates/ferrum-debug-protocol" }
 ferrum-core = { path = "../../crates/ferrum-core" }
 ferrum-alloc = { path = "../../crates/ferrum-alloc", features = ["track-alloc"] }
 ferrum-window = { path = "../../crates/ferrum-window" }
+ferrum-render = { path = "../../crates/ferrum-render" }
+ferrum-particles = { path = "../../crates/ferrum-particles" }
+ferrum-math = { path = "../../crates/ferrum-math" }
 winit = "0.30"

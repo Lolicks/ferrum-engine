@@ -119,7 +119,7 @@ impl Extension for MyExtension {
 cargo test --workspace                                      # все тесты (нужно для пуша)
 cargo clippy --workspace --all-targets -- -D warnings       # линты как в CI
 cargo fmt --all                                             # форматирование
-cargo run -p ferrum-example-headless --bin ferrum-demo-2d   # демо; также demo-3d и demo-net
+cargo run -p ferrum-example-headless --bin ferrum-demo-2d   # демо; также demo-3d, demo-net, demo-2d-particles
 cargo test --manifest-path games/simple-3d/Cargo.toml       # тесты игры
 cargo test -p ferrum-audio --features device                # опционально: реальное аудиоустройство
 python scripts/check_tiers.py                               # правила зависимостей уровней
@@ -150,7 +150,7 @@ python scripts/check_tiers.py                               # правила з�
 
 - **`games/simple-3d`** — оконная 3D-игра: кубик-игрок, препятствия, камера-третье лицо
 - **`games/example-game`** — эталон Level 3: Core + два расширения, запуск без GPU
-- **`ferrum-demo-2d` / `ferrum-demo-3d` / `ferrum-demo-net`** — headless-демо (ECS, сцена+IK, netplay) пакета `examples/headless-demo`
+- **`ferrum-demo-2d` / `ferrum-demo-3d` / `ferrum-demo-net` / `ferrum-demo-2d-particles`** — headless-демо (ECS, сцена+IK, netplay, спрайты+частицы) пакета `examples/headless-demo`
 - **`examples/editor-gui`** — GUI-оболочка редактора сцены на egui
 
 ## Документация
