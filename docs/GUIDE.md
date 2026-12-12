@@ -155,6 +155,10 @@ ferrum-core = { path = "crates/ferrum-core" }
 - Editor GUI: `examples/editor-gui` (standalone egui-приложение поверх
   `ferrum-core::editor`: дерево сцены, inspector, viewport-скаттер,
   save/load `ferrum-scene 1`).
+- Тестовая игра: `games/simple-3d` (standalone Level 3: окно, DX11/Vulkan
+  backend, ECS-мир, WASD/прыжок/камера, AABB-препятствия; запуск —
+  `cargo run --manifest-path games/simple-3d/Cargo.toml`, автопроверка
+  `--frames=N`).
 - Фаззинг/санитайзеры: `fuzz/` (cargo-fuzz: TGA/FER1/scene/OBJ) и
   ASan-job — по расписанию/вручную в GitHub Actions.
 

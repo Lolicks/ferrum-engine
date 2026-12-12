@@ -65,7 +65,7 @@
 | 9 Editor + Build Tools | ✅ | ferrum-build: конфиг проекта, план сборки (desktop/wasm/android/ios), cooking ассетов, CLI `build|cook|plan`; Editor: `ferrum-core::editor` — документ сцены, undo/redo-команды, selection, inspector, picking, play-снимки, текстовая сериализация, apply/capture в ECS + GUI-оболочка `examples/editor-gui` (egui/eframe, собирается; запуск в этой ВМ упирается в отсутствие WGL/wgpu-адаптера) |
 | 10 Platform Support | 🔨 CI | desktop в CI-матрице; iOS/Android — CI-jobs (macOS `xcframework`, `cargo-ndk`); WASM — CI-job `wasm` (core-крейты на `wasm32-unknown-unknown`) + `platforms/wasm`. Реальная сборка подтверждается только CI/устройствами |
 | 11 Performance/Security/Stability | 🔨 CI | бенчмарки (self-hosted baseline job) + stress/model тест ECS на 20k операций; fuzz-таргеты `fuzz/` (TGA/FER1/scene/OBJ) и ASan — еженедельные CI-jobs по расписанию |
-| 12 Demos + Docs + Final Validation | ✅ в коде | Демо §22: `ferrum-demo-2d`, `ferrum-demo-3d`, `ferrum-demo-net` (headless, assertion-gated, гоняет CI job `build`) + headless-demo + example-game; документация §24: `docs/GUIDE.md` + ADR-0007 + обновлённые README/CHANGELOG |
+| 12 Demos + Docs + Final Validation | ✅ в коде | Демо §22: `ferrum-demo-2d`, `ferrum-demo-3d`, `ferrum-demo-net` (headless, assertion-gated, гоняет CI job `build`) + headless-demo + example-game + тестовая 3D-игра `games/simple-3d` (оконная, DX11/Vulkan, проверена локально кадрами и скриншотом); документация §24: `docs/GUIDE.md` + ADR-0007 + обновлённые README/CHANGELOG |
 
 ## Критерии приёмки (§25) — текущее доказательство
 
