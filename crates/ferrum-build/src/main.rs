@@ -1,8 +1,10 @@
-//! `ferrum-build` CLI: `build` (cook + cargo) or `cook` (assets only).
+//! `ferrum-build` CLI: `build` (cook + cargo), `cook` (assets only),
+//! or `plan` (print the build plan for a platform without running it).
 //!
 //! Usage:
 //!   ferrum-build build [--manifest-path Cargo.toml] [--release|--profile debug|development|release] [--target TRIPLE]
 //!   ferrum-build cook  [--manifest-path Cargo.toml]
+//!   ferrum-build plan  [--platform desktop|wasm|android|ios] [--manifest-path Cargo.toml]
 //!
 //! Project root is the manifest's directory; `ferrum.toml` there is
 //! honoured when present (see `ferrum_build::ProjectConfig`).
@@ -10,20 +12,23 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use ferrum_build::{BuildProfile, ProjectConfig, cook_assets, plan_build, run_build};
+use ferrum_build::{
+    BuildProfile, Platform, ProjectConfig, cook_assets, plan_build, plan_platform_build, run_build,
+};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let command = args.get(1).map(|s| s.as_str()).unwrap_or("build");
-    if !matches!(command, "build" | "cook") {
+    if !matches!(command, "build" | "cook" | "plan") {
         eprintln!(
-            "usage: ferrum-build <build|cook> [--manifest-path PATH] [--release] [--profile P] [--target T]"
+            "usage: ferrum-build <build|cook|plan> [--manifest-path PATH] [--release] [--profile P] [--target T] [--platform desktop|wasm|android|ios]"
         );
         return ExitCode::from(2);
     }
     let mut manifest = PathBuf::from("Cargo.toml");
     let mut profile_override: Option<BuildProfile> = None;
     let mut target_override: Option<String> = None;
+    let mut platform = Platform::Desktop;
     let mut i = 2;
     while i < args.len() {
         match args[i].as_str() {
@@ -49,6 +54,19 @@ fn main() -> ExitCode {
             "--target" => {
                 i += 1;
                 target_override = args.get(i).cloned();
+            }
+            "--platform" => {
+                i += 1;
+                match args.get(i).and_then(|v| Platform::parse(v).ok()) {
+                    Some(p) => platform = p,
+                    None => {
+                        eprintln!(
+                            "ferrum-build: unknown platform '{}'",
+                            args.get(i).cloned().unwrap_or_default()
+                        );
+                        return ExitCode::from(2);
+                    }
+                }
             }
             other => {
                 eprintln!("ferrum-build: unknown argument '{other}'");
@@ -77,7 +95,13 @@ fn main() -> ExitCode {
         config.target = t;
     }
 
-    let result = if command == "cook" {
+    let result = if command == "plan" {
+        let plan = plan_platform_build(&config, &manifest, platform);
+        for cmd in &plan {
+            println!("+ {}", cmd.to_shell_string());
+        }
+        Ok(())
+    } else if command == "cook" {
         cook_assets(&config).map(|report| {
             println!(
                 "cooked {} asset(s), skipped {} unsupported",

@@ -148,6 +148,40 @@ impl BuildCommand {
     }
 }
 
+/// Deployment platform for [`plan_platform_build`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    /// Host desktop target from [`ProjectConfig`].
+    Desktop,
+    WebAssembly,
+    Android,
+    Ios,
+}
+
+impl Platform {
+    pub fn parse(s: &str) -> Result<Self, BuildError> {
+        match s.to_ascii_lowercase().as_str() {
+            "desktop" | "host" => Ok(Self::Desktop),
+            "wasm" | "web" | "webassembly" => Ok(Self::WebAssembly),
+            "android" => Ok(Self::Android),
+            "ios" => Ok(Self::Ios),
+            other => Err(BuildError::Config(format!(
+                "unknown platform '{other}' (desktop|wasm|android|ios)"
+            ))),
+        }
+    }
+
+    /// Default Rust target triple for this platform.
+    pub fn target_triple(self) -> &'static str {
+        match self {
+            Platform::Desktop => "", // from ProjectConfig
+            Platform::WebAssembly => "wasm32-unknown-unknown",
+            Platform::Android => "aarch64-linux-android",
+            Platform::Ios => "aarch64-apple-ios",
+        }
+    }
+}
+
 /// Pure build-plan construction (no execution): cargo build for the
 /// configured target/profile against the game manifest.
 pub fn plan_build(config: &ProjectConfig, manifest_path: &Path) -> Vec<BuildCommand> {
@@ -169,6 +203,69 @@ pub fn plan_build(config: &ProjectConfig, manifest_path: &Path) -> Vec<BuildComm
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| PathBuf::from(".")),
     }]
+}
+
+/// Build plan for a deployment [`Platform`] (still pure data — nothing
+/// is executed here):
+/// - Desktop: [`plan_build`] (config target/profile).
+/// - WebAssembly: `cargo build --target wasm32-unknown-unknown`.
+///   The game crate itself owns any `wasm-bindgen`/`trunk` web shell;
+///   this plans the engine/game artifact build only.
+/// - Android: `cargo ndk -t aarch64-linux-android build …`.
+/// - iOS: `cargo build --target aarch64-apple-ios …` (the produced
+///   `staticlib` slices are then packaged by
+///   `platforms/ios/build-xcframework.sh` on macOS).
+pub fn plan_platform_build(
+    config: &ProjectConfig,
+    manifest_path: &Path,
+    platform: Platform,
+) -> Vec<BuildCommand> {
+    let cwd = manifest_path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let release = config.profile != BuildProfile::Debug;
+    let mut with_release = |args: &mut Vec<String>| {
+        if release {
+            args.push("--release".to_string());
+        }
+    };
+    match platform {
+        Platform::Desktop => plan_build(config, manifest_path),
+        Platform::WebAssembly | Platform::Ios => {
+            let mut args = vec![
+                "build".to_string(),
+                "--target".to_string(),
+                platform.target_triple().to_string(),
+                "--manifest-path".to_string(),
+                manifest_path.display().to_string(),
+            ];
+            with_release(&mut args);
+            vec![BuildCommand {
+                program: "cargo".to_string(),
+                args,
+                cwd,
+            }]
+        }
+        Platform::Android => {
+            let mut args = vec![
+                "ndk".to_string(),
+                "-t".to_string(),
+                platform.target_triple().to_string(),
+                "build".to_string(),
+                "--target".to_string(),
+                platform.target_triple().to_string(),
+                "--manifest-path".to_string(),
+                manifest_path.display().to_string(),
+            ];
+            with_release(&mut args);
+            vec![BuildCommand {
+                program: "cargo".to_string(),
+                args,
+                cwd,
+            }]
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -293,6 +390,35 @@ mod tests {
                 .to_shell_string()
                 .contains("--release")
         );
+    }
+
+    #[test]
+    fn platform_plans_wasm_android_ios() {
+        let root = Path::new("/tmp/proj");
+        let manifest = root.join("Cargo.toml");
+        let cfg = ProjectConfig {
+            profile: BuildProfile::Release,
+            ..ProjectConfig::defaults(root)
+        };
+        let wasm = plan_platform_build(&cfg, &manifest, Platform::WebAssembly);
+        let shell = wasm[0].to_shell_string();
+        assert!(shell.contains("--target wasm32-unknown-unknown"), "{shell}");
+        assert!(shell.contains("--release"));
+
+        let android = plan_platform_build(&cfg, &manifest, Platform::Android);
+        let shell = android[0].to_shell_string();
+        assert!(shell.contains("cargo ndk -t aarch64-linux-android build"), "{shell}");
+        assert!(shell.contains("--target aarch64-linux-android"));
+
+        let ios = plan_platform_build(&cfg, &manifest, Platform::Ios);
+        assert!(ios[0].to_shell_string().contains("--target aarch64-apple-ios"));
+
+        let desktop = plan_platform_build(&cfg, &manifest, Platform::Desktop);
+        assert_eq!(desktop, plan_build(&cfg, &manifest));
+
+        assert_eq!(Platform::parse("WASM").unwrap(), Platform::WebAssembly);
+        assert_eq!(Platform::parse("web").unwrap(), Platform::WebAssembly);
+        assert!(Platform::parse("toaster").is_err());
     }
 
     #[test]

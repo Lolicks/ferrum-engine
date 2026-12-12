@@ -7,6 +7,35 @@ breaking changes в публичном API Core — только в major-вер
 
 ## [Unreleased]
 
+### Added
+
+- Финал фаз 3–12 в коде (верификация — GitHub Actions по push, локально
+  по указанию владельца сборки не запускались):
+  - Assets: импортеры TGA (RLE/colormap), BMP, PPM/PGM, SVG-подмножества;
+    `StreamingAssetLoader` (фоновый поток, приоритеты, отмена),
+    `request_load_priority/cancellable`. JPEG/WebP/FBX/OGG/FLAC —
+    `UnsupportedFormat` (ADR-0007).
+  - Render: планирование каскадных теней (splits/fit/texel-snap/bias/PCF),
+    `illuminate_shadowed`, `PostChain` (bloom/saturation/vignette +
+    пассы графа).
+  - Core physics: словарь joints/CCD; `ferrum-ext-physics`: box-box,
+    box-plane, joints (distance/spring/fixed, break-force), CCD сабстепы.
+  - Animation: двухкостный аналитический IK и FABRIK (+ запись в позу).
+  - Scene: `WorldTransform` (ID 6), пропагация мировых трансформов,
+    репарент с сохранением позы.
+  - Network: RPC (`RpcEndpoint`/`RpcDispatcher`), репликация снапшотов
+    (diff/apply/codec), предиктор с reconciliation.
+  - Input: геймпад-снапшоты, биндинги кнопок/осей, `RawGamepadSource`.
+  - Audio: очередь стриминга в `AudioSource`, `AudioClip::concat`,
+    бэкенды `WavSinkBackend` и `RingBufferBackend`.
+  - Editor: `ferrum-core::editor` — документ сцены, undo/redo, inspector,
+    picking, play-снимки, `ferrum-scene 1` текст.
+  - Build: `plan_platform_build` (desktop/wasm/android/ios), CLI `plan`.
+  - Демо §22: `ferrum-demo-2d`, `ferrum-demo-3d`, `ferrum-demo-net`
+    (CI-gate в job `build`).
+  - CI: jobs `wasm`, `fuzz` (cargo-fuzz, еженедельно), `sanitizers` (ASan);
+    `platforms/wasm`, `fuzz/` таргеты, `docs/GUIDE.md`, ADR-0007.
+
 ## [1.1.0] - 2026-12-12
 
 ### Added

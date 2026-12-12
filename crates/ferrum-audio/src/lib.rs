@@ -5,11 +5,15 @@
 //! and testable without audio hardware: sources are downmixed to a stereo
 //! buffer with volume/pitch/group gains and distance attenuation.
 //!
-//! Scope note (honest): no OS device backend ships in this crate yet —
-//! `cpal`-style device output and hotplug belong to the platform layer
-//! (Phase 10) and plug into [`AudioBackend`] without engine changes.
+//! Backends shipped here: [`NullAudioBackend`] (tests/CI),
+//! [`WavSinkBackend`] (offline mixdown to a PCM16 WAV file) and
+//! [`RingBufferBackend`] (bounded queue a real device thread drains).
+//! OS device output (`cpal`-style WASAPI/CoreAudio/AAudio) and hotplug
+//! belong to the platform layer (Phase 10) and plug into
+//! [`AudioBackend`] without engine or game changes — the WAV/ring
+//! backends are the reference implementations of that contract.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use ferrum_core::math::Vec3;
 
@@ -32,6 +36,29 @@ impl AudioClip {
 
     pub fn from_assets(clip: &ferrum_assets::AudioClipData) -> Self {
         Self::from_pcm16(&clip.samples, clip.channels, clip.sample_rate)
+    }
+
+    /// Concatenate clips with identical sample rate/channels (the
+    /// building block for streaming decode: feed chunks as they
+    /// arrive from `ferrum-assets` streaming loads). Returns None on
+    /// empty input or format mismatch — never silently resamples.
+    pub fn concat(clips: &[AudioClip]) -> Option<Self> {
+        let first = clips.first()?;
+        if clips
+            .iter()
+            .any(|c| c.sample_rate != first.sample_rate || c.channels != first.channels)
+        {
+            return None;
+        }
+        let mut samples = Vec::with_capacity(clips.iter().map(|c| c.samples.len()).sum());
+        for clip in clips {
+            samples.extend_from_slice(&clip.samples);
+        }
+        Some(Self {
+            sample_rate: first.sample_rate,
+            channels: first.channels,
+            samples,
+        })
     }
 
     /// Number of sample frames (per channel).
@@ -79,6 +106,9 @@ pub struct AudioSource {
     /// World position for distance attenuation (None = non-spatial).
     pub position: Option<Vec3>,
     pub group: GroupId,
+    /// Streaming queue: clips queued here play back-to-back after the
+    /// current clip ends (games enqueue chunks as streaming loads land).
+    queue: VecDeque<AudioClip>,
 }
 
 impl AudioSource {
@@ -92,7 +122,20 @@ impl AudioSource {
             playing: true,
             position: None,
             group: GroupId(0),
+            queue: VecDeque::new(),
         }
+    }
+
+    /// Enqueue a clip to play after the current one (and any already
+    /// queued), gapless at the source's own sample position. Queued
+    /// clips should share sample rate with the source clip; mixing
+    /// rates plays them back-to-back at frame granularity (no resample).
+    pub fn queue_next(&mut self, clip: AudioClip) {
+        self.queue.push_back(clip);
+    }
+
+    pub fn queued_count(&self) -> usize {
+        self.queue.len()
     }
 
     pub fn clip(&self) -> &AudioClip {
@@ -125,6 +168,20 @@ impl AudioSource {
     }
 
     fn sample_at_cursor(&mut self) -> f32 {
+        // Streaming queue: roll into the next queued clip seamlessly
+        // (empty queued clips are skipped).
+        while self.cursor >= self.clip.frames() as f32 {
+            match self.queue.pop_front() {
+                Some(next) => {
+                    self.clip = next;
+                    self.cursor = 0.0;
+                    if self.clip.frames() > 0 {
+                        break;
+                    }
+                }
+                None => break,
+            }
+        }
         let frames = self.clip.frames();
         if frames == 0 {
             return 0.0;
@@ -240,7 +297,7 @@ impl Mixer {
                 }
                 let sample = src.sample_at_cursor();
                 src.cursor += src.pitch;
-                if src.cursor >= src.clip.frames() as f32 && !src.looping {
+                if src.cursor >= src.clip.frames() as f32 && !src.looping && src.queue.is_empty() {
                     src.playing = false;
                 }
                 let attenuation = match src.position {
@@ -290,6 +347,117 @@ impl AudioBackend for NullAudioBackend {
         self.last.clear();
         self.last.extend_from_slice(stereo_interleaved);
         self.play_calls += 1;
+    }
+}
+
+/// Offline mixdown backend: accumulates every mixed buffer and writes
+/// it as a standard PCM16 stereo WAV (parseable by
+/// `ferrum-assets::parse_wav`). Useful for CI mix verification,
+/// offline rendering of cutscenes, and "record what the game hears".
+#[derive(Debug)]
+pub struct WavSinkBackend {
+    sample_rate: u32,
+    samples: Vec<f32>,
+}
+
+impl WavSinkBackend {
+    pub fn new(sample_rate: u32) -> Self {
+        Self {
+            sample_rate,
+            samples: Vec::new(),
+        }
+    }
+
+    /// Stereo frames accumulated so far.
+    pub fn frames(&self) -> usize {
+        self.samples.len() / 2
+    }
+
+    pub fn samples(&self) -> &[f32] {
+        &self.samples
+    }
+
+    fn to_wav_bytes(&self) -> Vec<u8> {
+        let data_bytes = (self.samples.len() * 2) as u32;
+        let mut out = Vec::with_capacity(44 + data_bytes as usize);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        out.extend_from_slice(&2u16.to_le_bytes()); // stereo
+        out.extend_from_slice(&self.sample_rate.to_le_bytes());
+        out.extend_from_slice(&(self.sample_rate * 4).to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes()); // block align
+        out.extend_from_slice(&16u16.to_le_bytes()); // bits
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_bytes.to_le_bytes());
+        for s in &self.samples {
+            let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+
+    /// Write the accumulated mixdown to `path`; returns frames written.
+    pub fn write_wav_file(&self, path: &std::path::Path) -> std::io::Result<usize> {
+        std::fs::write(path, self.to_wav_bytes())?;
+        Ok(self.frames())
+    }
+}
+
+impl AudioBackend for WavSinkBackend {
+    fn play(&mut self, stereo_interleaved: &[f32]) {
+        self.samples.extend_from_slice(stereo_interleaved);
+    }
+}
+
+/// Bounded device-style ring buffer: [`AudioBackend::play`] appends,
+/// a device thread drains with [`RingBufferBackend::take`]. When the
+/// producer overruns, oldest frames are dropped (counted in
+/// `dropped_frames`) — the standard low-latency-headroom policy; a
+/// blocking/drop-newest policy belongs to the platform backend.
+#[derive(Debug)]
+pub struct RingBufferBackend {
+    buffer: VecDeque<f32>,
+    capacity_frames: usize,
+    dropped_frames: u64,
+}
+
+impl RingBufferBackend {
+    pub fn new(capacity_frames: usize) -> Self {
+        Self {
+            buffer: VecDeque::new(),
+            capacity_frames: capacity_frames.max(1),
+            dropped_frames: 0,
+        }
+    }
+
+    pub fn buffered_frames(&self) -> usize {
+        self.buffer.len() / 2
+    }
+
+    pub fn dropped_frames(&self) -> u64 {
+        self.dropped_frames
+    }
+
+    /// Drain up to `frames` stereo frames (zero-padded lookahead is the
+    /// device thread's job; this returns exactly what was buffered).
+    pub fn take(&mut self, frames: usize) -> Vec<f32> {
+        let n = (frames * 2).min(self.buffer.len());
+        self.buffer.drain(..n).collect()
+    }
+}
+
+impl AudioBackend for RingBufferBackend {
+    fn play(&mut self, stereo_interleaved: &[f32]) {
+        self.buffer.extend(stereo_interleaved.iter().copied());
+        let cap_samples = self.capacity_frames * 2;
+        while self.buffer.len() > cap_samples {
+            let _ = self.buffer.pop_front();
+            let _ = self.buffer.pop_front();
+            self.dropped_frames += 1;
+        }
     }
 }
 
@@ -434,6 +602,68 @@ mod tests {
             out[0]
         };
         assert!(near > far && far > 0.0, "near={near} far={far}");
+    }
+
+    #[test]
+    fn queued_clip_plays_after_current_and_concat_joins() {
+        let loud = AudioClip::from_pcm16(&[16384, 16384], 1, 8000); // 0.5
+        let quiet = AudioClip::from_pcm16(&[-16384, -16384], 1, 8000); // -0.5
+        let mut mixer = Mixer::new();
+        let mut src = AudioSource::new(loud);
+        src.queue_next(quiet);
+        assert_eq!(src.queued_count(), 1);
+        let idx = mixer.add_source(src);
+        let listener = AudioListener::default();
+        let mut out = vec![0.0f32; 8]; // 4 stereo frames: 2 loud + 2 quiet
+        mixer.mix(&mut out, &listener);
+        assert!((out[0] - 0.5).abs() < 1e-6, "{out:?}");
+        assert!((out[4] + 0.5).abs() < 1e-6, "второй клип из очереди: {out:?}");
+        assert_eq!(mixer.source(idx).unwrap().queued_count(), 0);
+
+        let joined = AudioClip::concat(&[
+            AudioClip::from_pcm16(&[100, 200], 1, 8000),
+            AudioClip::from_pcm16(&[300], 1, 8000),
+        ])
+        .unwrap();
+        assert_eq!(joined.frames(), 3);
+        assert!(AudioClip::concat(&[
+            AudioClip::from_pcm16(&[1], 1, 8000),
+            AudioClip::from_pcm16(&[1], 2, 44100),
+        ])
+        .is_none());
+        assert!(AudioClip::concat(&[]).is_none());
+    }
+
+    #[test]
+    fn wav_sink_writes_parseable_pcm16() {
+        let mut engine = AudioEngine::new(WavSinkBackend::new(8000));
+        engine.mixer_mut().add_source(AudioSource::new(tone_clip()));
+        engine.update(2); // 2 stereo frames of ~0.5
+        assert_eq!(engine.backend().frames(), 2);
+        let path = std::env::temp_dir().join(format!("ferrum_wav_sink_{}.wav", std::process::id()));
+        let written = engine.backend().write_wav_file(&path).unwrap();
+        assert_eq!(written, 2);
+        let bytes = std::fs::read(&path).unwrap();
+        let parsed = ferrum_assets::parse_wav(&bytes).unwrap();
+        assert_eq!(parsed.sample_rate, 8000);
+        assert_eq!(parsed.channels, 2);
+        assert_eq!(parsed.samples.len(), 4);
+        // 0.5 float -> ~16383 PCM16 (round trip tolerance).
+        assert!(parsed.samples.iter().all(|s| (*s as i32 - 16384).abs() <= 1));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ring_buffer_drops_oldest_and_drains_fifo() {
+        let mut backend = RingBufferBackend::new(2);
+        backend.play(&[1.0, 1.0, 2.0, 2.0]); // fills capacity (2 frames)
+        backend.play(&[3.0, 3.0]); // overrun: oldest frame (1.0) dropped
+        assert_eq!(backend.buffered_frames(), 2);
+        assert_eq!(backend.dropped_frames(), 1);
+        let drained = backend.take(2);
+        assert_eq!(drained, vec![2.0, 2.0, 3.0, 3.0]);
+        assert_eq!(backend.buffered_frames(), 0);
+        assert!(backend.take(4).is_empty());
     }
 
     #[test]

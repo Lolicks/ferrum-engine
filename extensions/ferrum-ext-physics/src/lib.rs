@@ -1,18 +1,22 @@
 //! `ferrum-ext-physics` — reference CPU physics implementation behind the
 //! Core [`PhysicsWorld`] API (Level 2 extension).
 //!
-//! Scope (honest MVP): sphere–sphere, sphere–AABB and sphere–plane contacts
-//! with positional correction and simple restitution impulses; box–box and
-//! rotational dynamics are **not** simulated (documented limitation, not
-//! silently wrong). Gravity integration is semi-implicit Euler. This is a
-//! genuinely usable small-world physics, and the extension point where a
-//! full engine (Rapier/PhysX-class) would plug in unchanged.
+//! Scope: sphere–sphere, sphere–AABB, AABB–AABB, sphere/box–plane contacts
+//! with positional correction and simple restitution impulses; distance,
+//! spring and fixed joints (with optional break force); and swept CCD
+//! substepping for fast bodies. Rotational dynamics are **not** simulated
+//! (documented limitation, not silently wrong): boxes are axis-aligned
+//! and joint anchors are position offsets. Gravity integration is
+//! semi-implicit Euler. This is a genuinely usable small-world physics,
+//! and the extension point where a full engine (Rapier/PhysX-class)
+//! would plug in unchanged.
 
 use std::sync::Arc;
 
 use ferrum_core::math::Vec3;
 use ferrum_core::physics::{
-    BodyDesc, BodyKind, CollisionEvent, CollisionShape, PhysicsWorld, RayHit, should_collide,
+    BodyDesc, BodyKind, CcdMode, CollisionEvent, CollisionShape, JointDesc, JointKind,
+    PhysicsWorld, RayHit, should_collide,
 };
 use ferrum_extension_api::{
     Extension, ExtensionContext, ExtensionError, ExtensionInfo, RunContext,
@@ -25,11 +29,21 @@ struct Body {
     velocity: Vec3,
 }
 
-/// Simple CPU physics world: dynamic spheres against static/dynamic
-/// spheres, AABBs and planes, with contact events.
+#[derive(Debug, Clone, Copy)]
+struct Joint {
+    desc: JointDesc,
+    /// Resolved rest length (for `Fixed`, captured at insertion time).
+    rest_length: f32,
+}
+
+/// Simple CPU physics world: dynamic spheres/boxes against
+/// static/dynamic spheres, AABBs and planes, joints and CCD, with
+/// contact events.
 #[derive(Debug)]
 pub struct SimplePhysicsWorld {
     bodies: Vec<Option<Body>>,
+    joints: Vec<Option<Joint>>,
+    broken_joints: Vec<u32>,
     pub gravity: Vec3,
     events: Vec<CollisionEvent>,
 }
@@ -44,9 +58,88 @@ impl SimplePhysicsWorld {
     pub fn with_gravity(gravity: Vec3) -> Self {
         Self {
             bodies: Vec::new(),
+            joints: Vec::new(),
+            broken_joints: Vec::new(),
             gravity,
             events: Vec::new(),
         }
+    }
+
+    fn body(&self, id: u32) -> Option<&Body> {
+        self.bodies.get(id as usize).and_then(Option::as_ref)
+    }
+
+    fn add_joint_inner(&mut self, joint: JointDesc) -> u32 {
+        let (Some(a), Some(b)) = (self.body(joint.a), self.body(joint.b)) else {
+            return u32::MAX;
+        };
+        let rest_length = match joint.kind {
+            JointKind::Distance { rest_length, .. } => rest_length,
+            JointKind::Spring { rest_length, .. } => rest_length,
+            JointKind::Fixed { anchor_a, anchor_b } => {
+                ((b.position + anchor_b) - (a.position + anchor_a)).length()
+            }
+        };
+        let id = self.joints.len() as u32;
+        self.joints.push(Some(Joint {
+            desc: joint,
+            rest_length,
+        }));
+        id
+    }
+
+    /// Add a joint (see [`crate::PhysicsWorld::add_joint`] for the trait
+    /// entry point; this inherent wrapper needs no trait import).
+    /// Returns `u32::MAX` when either body does not exist.
+    pub fn add_joint(&mut self, joint: JointDesc) -> u32 {
+        self.add_joint_inner(joint)
+    }
+
+    pub fn remove_joint(&mut self, id: u32) -> bool {
+        match self.joints.get_mut(id as usize) {
+            Some(slot) => slot.take().is_some(),
+            None => false,
+        }
+    }
+
+    pub fn joint_count(&self) -> usize {
+        self.joints.iter().filter(|j| j.is_some()).count()
+    }
+
+    /// Joint ids broken by `break_force` since the last call.
+    pub fn drain_broken_joints(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.broken_joints)
+    }
+
+    pub fn set_ccd(&mut self, id: u32, mode: CcdMode) {
+        if let Some(Some(body)) = self.bodies.get_mut(id as usize) {
+            body.desc.ccd = mode;
+        }
+    }
+
+    /// Substep count so swept-CCD bodies move at most ~half their
+    /// smallest extent per substep (capped at 128).
+    fn ccd_substeps(&self, dt: f32) -> usize {
+        let mut max_substeps = 1usize;
+        for body in self.bodies.iter().flatten() {
+            if body.desc.ccd != CcdMode::Swept || body.desc.kind == BodyKind::Static {
+                continue;
+            }
+            let limit = match body.desc.shape {
+                CollisionShape::Sphere { radius } => radius * 0.5,
+                CollisionShape::Box { half_extents } => {
+                    half_extents.x.min(half_extents.y).min(half_extents.z) * 0.5
+                }
+                CollisionShape::Plane { .. } => continue,
+            };
+            if limit <= 1e-6 {
+                continue;
+            }
+            let displacement = body.velocity.length() * dt;
+            let n = ((displacement / limit).ceil() as usize).clamp(1, 128);
+            max_substeps = max_substeps.max(n);
+        }
+        max_substeps
     }
 
     /// Closest point on the (already world-aligned) AABB to `p`.
@@ -151,6 +244,184 @@ impl SimplePhysicsWorld {
     }
 }
 
+impl SimplePhysicsWorld {
+    fn resolve_pairs(&mut self) {
+        // Контакты (пары; порядок фиксирован индексами — детерминированно).
+        let n = self.bodies.len();
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let (a, b) = {
+                    let ba = match &self.bodies[i] {
+                        Some(b) => b,
+                        None => continue,
+                    };
+                    let bb = match &self.bodies[j] {
+                        Some(b) => b,
+                        None => continue,
+                    };
+                    if !should_collide(&ba.desc, &bb.desc) {
+                        continue;
+                    }
+                    (ba, bb)
+                };
+                // Вычисляем контакт (нормаль от a к b, глубина, точка).
+                let contact = sphere_contact(self, i as u32, a, j as u32, b);
+                let Some((normal, penetration, point)) = contact else {
+                    continue;
+                };
+                self.events.push(CollisionEvent {
+                    a: i as u32,
+                    b: j as u32,
+                    point,
+                    normal,
+                    penetration,
+                });
+                resolve_contact(&mut self.bodies, i, j, normal, penetration);
+            }
+        }
+    }
+
+    fn break_joint(&mut self, index: usize) {
+        if let Some(slot) = self.joints.get_mut(index) {
+            if slot.take().is_some() {
+                self.broken_joints.push(index as u32);
+            }
+        }
+    }
+
+    fn apply_joints(&mut self, dt: f32) {
+        if self.joints.is_empty() {
+            return;
+        }
+        // Фаза 1: пружины (один проход, силы как изменения скорости).
+        for ji in 0..self.joints.len() {
+            let Some(joint) = self.joints[ji] else { continue };
+            let JointKind::Spring {
+                stiffness,
+                damping,
+                anchor_a,
+                anchor_b,
+                ..
+            } = joint.desc.kind
+            else {
+                continue;
+            };
+            let (pa, pb, va, vb, a_dyn, b_dyn) = match (
+                self.body(joint.desc.a),
+                self.body(joint.desc.b),
+            ) {
+                (Some(a), Some(b)) => (
+                    a.position,
+                    b.position,
+                    a.velocity,
+                    b.velocity,
+                    a.desc.kind == BodyKind::Dynamic,
+                    b.desc.kind == BodyKind::Dynamic,
+                ),
+                _ => continue,
+            };
+            let delta = (pb + anchor_b) - (pa + anchor_a);
+            let len = delta.length();
+            if len < 1e-8 {
+                continue;
+            }
+            let dir = delta / len;
+            let rel = (vb - va).dot(dir);
+            let force = stiffness * (len - joint.rest_length) + damping * rel;
+            if joint.desc.break_force > 0.0 && force.abs() > joint.desc.break_force {
+                self.break_joint(ji);
+                continue;
+            }
+            let (wa, wb) = dynamic_weights(a_dyn, b_dyn);
+            if wa > 0.0 {
+                if let Some(Some(body)) = self.bodies.get_mut(joint.desc.a as usize) {
+                    body.velocity += dir * (force * dt * wa);
+                }
+            }
+            if wb > 0.0 {
+                if let Some(Some(body)) = self.bodies.get_mut(joint.desc.b as usize) {
+                    body.velocity -= dir * (force * dt * wb);
+                }
+            }
+        }
+        // Фаза 2: жёсткие дистанции (distance/fixed) — позиционная
+        // проекция в 3 итерации + гашение радиальной скорости.
+        for iteration in 0..3 {
+            for ji in 0..self.joints.len() {
+                let Some(joint) = self.joints[ji] else { continue };
+                let (anchor_a, anchor_b) = match joint.desc.kind {
+                    JointKind::Distance {
+                        anchor_a, anchor_b, ..
+                    } => (anchor_a, anchor_b),
+                    JointKind::Fixed { anchor_a, anchor_b } => (anchor_a, anchor_b),
+                    JointKind::Spring { .. } => continue,
+                };
+                let (pa, pb, va, vb, a_dyn, b_dyn) = match (
+                    self.body(joint.desc.a),
+                    self.body(joint.desc.b),
+                ) {
+                    (Some(a), Some(b)) => (
+                        a.position,
+                        b.position,
+                        a.velocity,
+                        b.velocity,
+                        a.desc.kind == BodyKind::Dynamic,
+                        b.desc.kind == BodyKind::Dynamic,
+                    ),
+                    _ => continue,
+                };
+                let delta = (pb + anchor_b) - (pa + anchor_a);
+                let len = delta.length();
+                if len < 1e-8 {
+                    continue;
+                }
+                let dir = delta / len;
+                let diff = len - joint.rest_length;
+                if iteration == 0
+                    && joint.desc.break_force > 0.0
+                    && diff.abs() / dt.max(1e-6) > joint.desc.break_force
+                {
+                    self.break_joint(ji);
+                    continue;
+                }
+                let (wa, wb) = dynamic_weights(a_dyn, b_dyn);
+                if wa > 0.0 {
+                    if let Some(Some(body)) = self.bodies.get_mut(joint.desc.a as usize) {
+                        body.position += dir * (diff * wa);
+                    }
+                }
+                if wb > 0.0 {
+                    if let Some(Some(body)) = self.bodies.get_mut(joint.desc.b as usize) {
+                        body.position -= dir * (diff * wb);
+                    }
+                }
+                if iteration == 0 && (wa > 0.0 || wb > 0.0) {
+                    let rel = (vb - va).dot(dir);
+                    if wa > 0.0 {
+                        if let Some(Some(body)) = self.bodies.get_mut(joint.desc.a as usize) {
+                            body.velocity += dir * (rel * wa);
+                        }
+                    }
+                    if wb > 0.0 {
+                        if let Some(Some(body)) = self.bodies.get_mut(joint.desc.b as usize) {
+                            body.velocity -= dir * (rel * wb);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn dynamic_weights(a_dyn: bool, b_dyn: bool) -> (f32, f32) {
+    match (a_dyn, b_dyn) {
+        (true, true) => (0.5, 0.5),
+        (true, false) => (1.0, 0.0),
+        (false, true) => (0.0, 1.0),
+        (false, false) => (0.0, 0.0),
+    }
+}
+
 impl PhysicsWorld for SimplePhysicsWorld {
     fn add_body(&mut self, desc: BodyDesc, position: Vec3) -> u32 {
         let id = self.bodies.len() as u32;
@@ -188,47 +459,48 @@ impl PhysicsWorld for SimplePhysicsWorld {
     }
 
     fn step(&mut self, dt: f32) {
-        // Интеграция динамики.
+        if dt <= 0.0 {
+            return;
+        }
+        // Гравитация — один раз на шаг; движение — сабстепами для CCD.
         for body in self.bodies.iter_mut().flatten() {
             if body.desc.kind == BodyKind::Dynamic {
                 body.velocity += self.gravity * dt;
-                body.position += body.velocity * dt;
-            } else if body.desc.kind == BodyKind::Kinematic {
-                body.position += body.velocity * dt;
             }
         }
-        // Контакты (пары; порядок фиксирован индексами — детерминированно).
-        let n = self.bodies.len();
-        for i in 0..n {
-            for j in (i + 1)..n {
-                let (a, b) = {
-                    let ba = match &self.bodies[i] {
-                        Some(b) => b,
-                        None => continue,
-                    };
-                    let bb = match &self.bodies[j] {
-                        Some(b) => b,
-                        None => continue,
-                    };
-                    if !should_collide(&ba.desc, &bb.desc) {
-                        continue;
-                    }
-                    (ba, bb)
-                };
-                // Вычисляем контакт (нормаль от a к b, глубина, точка).
-                let contact = sphere_contact(self, i as u32, a, j as u32, b);
-                let Some((normal, penetration, point)) = contact else {
-                    continue;
-                };
-                self.events.push(CollisionEvent {
-                    a: i as u32,
-                    b: j as u32,
-                    point,
-                    normal,
-                    penetration,
-                });
-                resolve_contact(&mut self.bodies, i, j, normal, penetration);
+        let substeps = self.ccd_substeps(dt);
+        let h = dt / substeps as f32;
+        for _ in 0..substeps {
+            for body in self.bodies.iter_mut().flatten() {
+                if matches!(body.desc.kind, BodyKind::Dynamic | BodyKind::Kinematic) {
+                    body.position += body.velocity * h;
+                }
             }
+            self.resolve_pairs();
+            self.apply_joints(h);
+        }
+    }
+
+    fn add_joint(&mut self, joint: JointDesc) -> u32 {
+        self.add_joint_inner(joint)
+    }
+
+    fn remove_joint(&mut self, id: u32) -> bool {
+        // Inherent helper under a trait-shaped name; delegate without
+        // recursing into this trait method via the resolved inherent fn.
+        match self.joints.get_mut(id as usize) {
+            Some(slot) => slot.take().is_some(),
+            None => false,
+        }
+    }
+
+    fn joint_count(&self) -> usize {
+        self.joints.iter().filter(|j| j.is_some()).count()
+    }
+
+    fn set_ccd(&mut self, id: u32, mode: CcdMode) {
+        if let Some(Some(body)) = self.bodies.get_mut(id as usize) {
+            body.desc.ccd = mode;
         }
     }
 
@@ -378,22 +650,33 @@ fn sphere_contact(
             let closest = SimplePhysicsWorld::closest_on_aabb(b.position, half_extents, a.position);
             let delta = a.position - closest;
             let dist = delta.length();
-            if dist >= r || dist == 0.0 {
+            if dist >= r {
                 return None;
             }
-            // Нормаль от b(box) к a(sphere) — в терминах пары (a,b) это -normal;
-            // resolve_contact использует normal как направление от a к b для сфер,
-            // поэтому инвертируем здесь и она будет «от сферы к боксу».
-            Some((-delta / dist, r - dist, closest))
+            if dist > 1e-8 {
+                // Нормаль от b(box) к a(sphere) — в терминах пары (a,b) это -normal;
+                // resolve_contact использует normal как направление от a к b для сфер,
+                // поэтому инвертируем здесь и она будет «от сферы к боксу».
+                return Some((-delta / dist, r - dist, closest));
+            }
+            // Центр сферы внутри бокса: выталкиваем через ближайшую грань.
+            let (escape, depth, face) =
+                sphere_box_escape(a.position, b.position, half_extents);
+            Some((-escape, depth + r, face))
         }
         (CollisionShape::Box { half_extents }, CollisionShape::Sphere { radius: r }) => {
             let closest = SimplePhysicsWorld::closest_on_aabb(a.position, half_extents, b.position);
             let delta = b.position - closest;
             let dist = delta.length();
-            if dist >= r || dist == 0.0 {
+            if dist >= r {
                 return None;
             }
-            Some((delta / dist, r - dist, closest))
+            if dist > 1e-8 {
+                return Some((delta / dist, r - dist, closest));
+            }
+            let (escape, depth, face) =
+                sphere_box_escape(b.position, a.position, half_extents);
+            Some((escape, depth + r, face))
         }
         (CollisionShape::Sphere { radius: r }, CollisionShape::Plane { normal, constant }) => {
             let dist = normal.dot(a.position) + constant;
@@ -410,8 +693,90 @@ fn sphere_contact(
             }
             Some((normal, r - dist, b.position - normal * dist))
         }
-        _ => None, // box-box и plane-plane в MVP не моделируются (задокументировано)
+        (CollisionShape::Box { half_extents: ha }, CollisionShape::Box { half_extents: hb }) => {
+            // AABB–AABB: нормаль по оси минимального перекрытия.
+            let d = b.position - a.position;
+            let da = [d.x, d.y, d.z];
+            let haa = [ha.x, ha.y, ha.z];
+            let hba = [hb.x, hb.y, hb.z];
+            let overlap = [
+                haa[0] + hba[0] - da[0].abs(),
+                haa[1] + hba[1] - da[1].abs(),
+                haa[2] + hba[2] - da[2].abs(),
+            ];
+            if overlap.iter().any(|&o| o <= 0.0) {
+                return None;
+            }
+            let mut axis = 0usize;
+            for i in 1..3 {
+                if overlap[i] < overlap[axis] {
+                    axis = i;
+                }
+            }
+            let sign = if da[axis] >= 0.0 { 1.0 } else { -1.0 };
+            let normal = match axis {
+                0 => Vec3::new(sign, 0.0, 0.0),
+                1 => Vec3::new(0.0, sign, 0.0),
+                _ => Vec3::new(0.0, 0.0, sign),
+            };
+            // Центр области перекрытия — точка контакта.
+            let lo = (a.position - ha).max(b.position - hb);
+            let hi = (a.position + ha).min(b.position + hb);
+            Some((normal, overlap[axis], (lo + hi) * 0.5))
+        }
+        (CollisionShape::Box { half_extents }, CollisionShape::Plane { normal, constant }) => {
+            let (s_min, corner) = box_deepest_plane_point(a.position, half_extents, normal, constant);
+            if s_min >= 0.0 {
+                return None;
+            }
+            // Нормаль пары (box -> plane) = -normal плоскости.
+            Some((-normal, -s_min, corner - normal * s_min))
+        }
+        (CollisionShape::Plane { normal, constant }, CollisionShape::Box { half_extents }) => {
+            let (s_min, corner) = box_deepest_plane_point(b.position, half_extents, normal, constant);
+            if s_min >= 0.0 {
+                return None;
+            }
+            Some((normal, -s_min, corner - normal * s_min))
+        }
+        _ => None, // plane-plane не моделируется
     }
+}
+
+/// Sphere centre inside an AABB: nearest face gives the escape
+/// direction (box → sphere), escape distance and the face point.
+fn sphere_box_escape(center: Vec3, box_center: Vec3, half: Vec3) -> (Vec3, f32, Vec3) {
+    let faces: [(f32, Vec3); 6] = [
+        ((box_center.x + half.x) - center.x, Vec3::X),
+        (center.x - (box_center.x - half.x), -Vec3::X),
+        ((box_center.y + half.y) - center.y, Vec3::Y),
+        (center.y - (box_center.y - half.y), -Vec3::Y),
+        ((box_center.z + half.z) - center.z, Vec3::Z),
+        (center.z - (box_center.z - half.z), -Vec3::Z),
+    ];
+    let &(depth, normal) = faces
+        .iter()
+        .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        .unwrap();
+    (normal, depth.max(0.0), center + normal * depth.max(0.0))
+}
+
+/// Deepest (most negative signed distance) AABB corner against a plane
+/// `normal·p + constant >= 0` free half-space.
+fn box_deepest_plane_point(center: Vec3, half: Vec3, normal: Vec3, constant: f32) -> (f32, Vec3) {
+    let mut best = (f32::INFINITY, center);
+    for sx in [-1.0f32, 1.0] {
+        for sy in [-1.0f32, 1.0] {
+            for sz in [-1.0f32, 1.0] {
+                let corner = center + Vec3::new(sx * half.x, sy * half.y, sz * half.z);
+                let s = normal.dot(corner) + constant;
+                if s < best.0 {
+                    best = (s, corner);
+                }
+            }
+        }
+    }
+    best
 }
 
 fn resolve_contact(
@@ -587,5 +952,155 @@ mod tests {
         host.run_systems(0.1);
         let y = resource.with(|w| w.position(ball)).unwrap().y;
         assert!(y < 1.0, "гравитация должна уронить шар: y={y}");
+    }
+
+    fn sphere(r: f32) -> CollisionShape {
+        CollisionShape::Sphere { radius: r }
+    }
+
+    fn static_box(center: Vec3, half: Vec3) -> (BodyDesc, Vec3) {
+        (
+            BodyDesc::new(CollisionShape::Box { half_extents: half })
+                .with_kind(BodyKind::Static),
+            center,
+        )
+    }
+
+    #[test]
+    fn falling_box_rests_on_static_box() {
+        let mut world = SimplePhysicsWorld::with_gravity(Vec3::new(0.0, -10.0, 0.0));
+        let (ground_desc, ground_pos) = static_box(
+            Vec3::new(0.0, -0.5, 0.0),
+            Vec3::new(5.0, 0.5, 5.0),
+        );
+        let ground = world.add_body(ground_desc, ground_pos);
+        let crate_body = world.add_body(
+            BodyDesc::new(CollisionShape::Box {
+                half_extents: Vec3::splat(0.5),
+            }),
+            Vec3::new(0.0, 2.0, 0.0),
+        );
+        let mut saw_contact = false;
+        for _ in 0..80 {
+            world.step(0.05);
+            if world.drain_events().iter().any(|e| e.a == ground || e.b == ground) {
+                saw_contact = true;
+            }
+        }
+        assert!(saw_contact, "box-box контакт должен произойти");
+        let pos = world.position(crate_body).unwrap();
+        assert!((pos.y - 0.5).abs() < 0.15, "ящик rest y={}", pos.y);
+    }
+
+    #[test]
+    fn distance_joint_holds_length_and_breaks_on_force() {
+        let mut world = SimplePhysicsWorld::with_gravity(Vec3::ZERO);
+        let a = world.add_body(BodyDesc::new(sphere(0.5)), Vec3::ZERO);
+        let b = world.add_body(
+            BodyDesc::new(sphere(0.5)),
+            Vec3::new(3.0, 0.0, 0.0),
+        );
+        world.set_velocity(b, Vec3::new(0.0, 3.0, 0.0));
+        assert_eq!(world.add_joint(JointDesc::distance(a, b, 2.0)), 0);
+        assert_eq!(world.joint_count(), 1);
+        for _ in 0..60 {
+            world.step(1.0 / 60.0);
+        }
+        let pa = world.position(a).unwrap();
+        let pb = world.position(b).unwrap();
+        let dist = (pb - pa).length();
+        assert!((dist - 2.0).abs() < 0.1, "dist={dist} pa={pa:?} pb={pb:?}");
+
+        // Крошечный break_force при большом растяжении — джойнт рвётся.
+        let mut world = SimplePhysicsWorld::with_gravity(Vec3::ZERO);
+        let a = world.add_body(BodyDesc::new(sphere(0.5)), Vec3::ZERO);
+        let b = world.add_body(
+            BodyDesc::new(sphere(0.5)),
+            Vec3::new(10.0, 0.0, 0.0),
+        );
+        let joint = world.add_joint(JointDesc::distance(a, b, 1.0).with_break_force(1.0));
+        assert_ne!(joint, u32::MAX);
+        world.step(1.0 / 60.0);
+        assert_eq!(world.drain_broken_joints(), vec![joint]);
+        assert_eq!(world.joint_count(), 0);
+        assert!(!world.remove_joint(joint), "уже разорван");
+    }
+
+    #[test]
+    fn spring_joint_pulls_bodies_together() {
+        let mut world = SimplePhysicsWorld::with_gravity(Vec3::ZERO);
+        let anchor = world.add_body(
+            BodyDesc::new(sphere(0.5)).with_kind(BodyKind::Static),
+            Vec3::ZERO,
+        );
+        let b = world.add_body(
+            BodyDesc::new(sphere(0.5)),
+            Vec3::new(3.0, 0.0, 0.0),
+        );
+        world.add_joint(JointDesc::spring(anchor, b, 20.0, 2.0, 1.0));
+        for _ in 0..60 {
+            world.step(1.0 / 60.0);
+        }
+        let pos = world.position(b).unwrap();
+        assert!(pos.x < 2.5, "пружина должна притянуть: x={}", pos.x);
+        assert!(pos.x > 0.0, "не должна перескочить якорь за секунду: x={}", pos.x);
+    }
+
+    #[test]
+    fn fixed_joint_keeps_relative_offset_while_falling() {
+        let mut world = SimplePhysicsWorld::with_gravity(Vec3::new(0.0, -10.0, 0.0));
+        let a = world.add_body(BodyDesc::new(sphere(0.5)), Vec3::ZERO);
+        let b = world.add_body(
+            BodyDesc::new(sphere(0.5)),
+            Vec3::new(2.0, 0.0, 0.0),
+        );
+        world.add_joint(JointDesc::fixed(a, b));
+        for _ in 0..30 {
+            world.step(1.0 / 60.0);
+        }
+        let pa = world.position(a).unwrap();
+        let pb = world.position(b).unwrap();
+        assert!((pb.x - pa.x - 2.0).abs() < 0.05, "dx={}", pb.x - pa.x);
+        assert!(pa.y < -0.5, "оба падают вместе: y={}", pa.y);
+    }
+
+    #[test]
+    fn ccd_swept_bullet_does_not_tunnel_thin_wall() {
+        let make = |ccd: bool| {
+            let mut world = SimplePhysicsWorld::with_gravity(Vec3::ZERO);
+            let (wall_desc, wall_pos) =
+                static_box(Vec3::ZERO, Vec3::new(0.1, 5.0, 5.0));
+            world.add_body(wall_desc, wall_pos);
+            let bullet = world.add_body(
+                BodyDesc::new(sphere(0.25)).with_ccd(if ccd {
+                    CcdMode::Swept
+                } else {
+                    CcdMode::Off
+                }),
+                Vec3::new(-5.0, 0.0, 0.0),
+            );
+            world.set_velocity(bullet, Vec3::new(100.0, 0.0, 0.0));
+            world.step(0.1);
+            (world.position(bullet).unwrap(), world.velocity(bullet).unwrap())
+        };
+        let (ccd_pos, ccd_vel) = make(true);
+        assert!(ccd_pos.x < 0.0, "CCD пуля не должна пройти стену: {ccd_pos:?}");
+        assert!(ccd_vel.x.abs() < 1.0, "скорость гасится контактом: {ccd_vel:?}");
+        let (raw_pos, _) = make(false);
+        assert!(raw_pos.x > 0.0, "без CCD та же пуля туннелирует: {raw_pos:?}");
+    }
+
+    #[test]
+    fn trait_joint_and_ccd_entry_points_delegate() {
+        let mut world = SimplePhysicsWorld::with_gravity(Vec3::ZERO);
+        let a = world.add_body(BodyDesc::new(sphere(0.5)), Vec3::ZERO);
+        let b = world.add_body(BodyDesc::new(sphere(0.5)), Vec3::X);
+        let joint = PhysicsWorld::add_joint(&mut world, JointDesc::fixed(a, b));
+        assert_ne!(joint, u32::MAX);
+        assert_eq!(PhysicsWorld::joint_count(&world), 1);
+        PhysicsWorld::set_ccd(&mut world, a, CcdMode::Swept);
+        assert!(PhysicsWorld::remove_joint(&mut world, joint));
+        assert_eq!(PhysicsWorld::joint_count(&world), 0);
+        assert_eq!(world.add_joint(JointDesc::distance(a, 999, 1.0)), u32::MAX);
     }
 }

@@ -27,13 +27,17 @@ pub use ferrum_math as math;
 
 pub mod animation;
 pub mod builtin;
+pub mod editor;
 pub mod events;
 pub mod fixed_loop;
 pub mod network;
 pub mod physics;
 pub mod scene;
 
-pub use builtin::{ChildOf, Children, Health, Name, Transform};
+pub use builtin::{ChildOf, Children, Health, Name, Transform, WorldTransform};
 pub use events::EventQueue;
 pub use fixed_loop::{Clock, FixedLoop, LoopAdvance, SystemClock};
-pub use scene::{SceneError, attach, detach};
+pub use scene::{
+    SceneError, attach, attach_preserving_world, detach, detach_preserving_world,
+    propagate_world_transforms, world_transform_of,
+};

@@ -8,7 +8,7 @@
 
 use ferrum_ecs::{Entity, World};
 
-use crate::builtin::{ChildOf, Children};
+use crate::builtin::{ChildOf, Children, Transform as BuiltinTransform, WorldTransform};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SceneError {
@@ -131,6 +131,116 @@ pub fn detach(world: &mut World, child: Entity) -> bool {
     true
 }
 
+fn local_math_transform(world: &World, entity: Entity) -> ferrum_math::Transform {
+    world
+        .get::<BuiltinTransform>(entity)
+        .map(|t| t.0)
+        .unwrap_or(ferrum_math::Transform::IDENTITY)
+}
+
+/// World-space transform of `entity` as last written by
+/// [`propagate_world_transforms`] (None if never propagated).
+pub fn world_transform_of(world: &World, entity: Entity) -> Option<ferrum_math::Transform> {
+    world.get::<WorldTransform>(entity).map(|w| w.0)
+}
+
+/// Recompute every entity's [`WorldTransform`] from its local
+/// [`BuiltinTransform`] and its parent's world transform
+/// (`parent_world ∘ local`). Parentless entities use their local as
+/// world. Entities in a manually created cycle (bypassing [`attach`])
+/// fall back to identity parents instead of looping forever.
+/// Returns how many entities were updated.
+pub fn propagate_world_transforms(world: &mut World) -> usize {
+    let entities = world.entities();
+    let mut done: Vec<Entity> = Vec::with_capacity(entities.len());
+    let mut updated = 0usize;
+    loop {
+        let mut progress = false;
+        for &entity in &entities {
+            if done.contains(&entity) {
+                continue;
+            }
+            let parent = parent_of(world, entity).filter(|p| world.is_alive(*p));
+            if let Some(parent) = parent {
+                if !done.contains(&parent) {
+                    continue; // parent not computed yet this sweep
+                }
+            }
+            let local = local_math_transform(world, entity);
+            let world_tf = match parent {
+                Some(parent) => world_transform_of(world, parent)
+                    .unwrap_or(ferrum_math::Transform::IDENTITY)
+                    .compose(&local),
+                None => local,
+            };
+            world.insert(entity, WorldTransform(world_tf));
+            done.push(entity);
+            updated += 1;
+            progress = true;
+        }
+        if done.len() == entities.len() || !progress {
+            break;
+        }
+    }
+    // Leftover entities sit on a manual cycle: treat parent as identity.
+    for &entity in &entities {
+        if !done.contains(&entity) {
+            let local = local_math_transform(world, entity);
+            world.insert(entity, WorldTransform(local));
+            updated += 1;
+        }
+    }
+    updated
+}
+
+/// Attach `child` under `parent` while keeping the child's world pose:
+/// its new local transform becomes `inverse(parent_world) * child_world`
+/// (decomposed back to TRS; exact when the combined matrix carries no
+/// shear — the general case uses matrix composition in render code).
+pub fn attach_preserving_world(
+    world: &mut World,
+    parent: Entity,
+    child: Entity,
+) -> Result<(), SceneError> {
+    propagate_world_transforms(world);
+    let child_world = world_transform_of(world, child)
+        .unwrap_or_else(|| local_math_transform(world, child));
+    attach(world, parent, child)?;
+    let parent_world = world_transform_of(world, parent)
+        .unwrap_or_else(|| local_math_transform(world, parent));
+    let local_matrix = parent_world.inverse_matrix() * child_world.matrix();
+    let (scale, rotation, translation) = local_matrix.to_scale_rotation_translation();
+    world.insert(
+        child,
+        BuiltinTransform(ferrum_math::Transform::from_trs(
+            translation,
+            rotation,
+            scale,
+        )),
+    );
+    propagate_world_transforms(world);
+    Ok(())
+}
+
+/// Detach `child` keeping its world pose as its new local transform.
+pub fn detach_preserving_world(world: &mut World, child: Entity) -> bool {
+    propagate_world_transforms(world);
+    let Some(world_tf) = world_transform_of(world, child).or_else(|| {
+        world
+            .get::<BuiltinTransform>(child)
+            .filter(|_| parent_of(world, child).is_some())
+            .map(|t| t.0)
+    }) else {
+        return detach(world, child);
+    };
+    if !detach(world, child) {
+        return false;
+    }
+    world.insert(child, BuiltinTransform(world_tf));
+    propagate_world_transforms(world);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +289,73 @@ mod tests {
         assert_eq!(parent_of(&world, b), None);
         assert!(children_of(&world, c).is_empty());
         assert!(!detach(&mut world, b));
+    }
+
+    fn math_tf(x: f32, y: f32, z: f32) -> ferrum_math::Transform {
+        ferrum_math::Transform::from_translation(ferrum_math::Vec3::new(x, y, z))
+    }
+
+    #[test]
+    fn propagate_composes_parent_world_transforms() {
+        let mut world = World::new();
+        let a = world.spawn();
+        let b = world.spawn();
+        let c = world.spawn();
+        world.insert(a, BuiltinTransform(math_tf(1.0, 0.0, 0.0)));
+        world.insert(b, BuiltinTransform(math_tf(0.0, 2.0, 0.0)));
+        world.insert(c, BuiltinTransform(math_tf(0.0, 0.0, 3.0)));
+        attach(&mut world, a, b).unwrap();
+        attach(&mut world, b, c).unwrap();
+        assert_eq!(propagate_world_transforms(&mut world), 3);
+        assert_eq!(
+            world_transform_of(&world, b).unwrap().translation,
+            ferrum_math::Vec3::new(1.0, 2.0, 0.0)
+        );
+        assert_eq!(
+            world_transform_of(&world, c).unwrap().translation,
+            ferrum_math::Vec3::new(1.0, 2.0, 3.0)
+        );
+        // Local of b unchanged by propagation.
+        assert_eq!(
+            world.get::<BuiltinTransform>(b).unwrap().0.translation,
+            ferrum_math::Vec3::new(0.0, 2.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn attach_and_detach_preserving_world_pose() {
+        use ferrum_math::{EulerRot, Quat};
+        let mut world = World::new();
+        let parent = world.spawn();
+        let child = world.spawn();
+        world.insert(
+            parent,
+            BuiltinTransform(ferrum_math::Transform::from_trs(
+                ferrum_math::Vec3::new(0.0, 0.0, 5.0),
+                Quat::from_euler(EulerRot::YXZ, 0.0, std::f32::consts::FRAC_PI_2, 0.0),
+                ferrum_math::Vec3::ONE,
+            )),
+        );
+        world.insert(child, BuiltinTransform(math_tf(1.0, 0.0, 0.0)));
+        propagate_world_transforms(&mut world);
+        let before = world_transform_of(&world, child).unwrap();
+
+        attach_preserving_world(&mut world, parent, child).unwrap();
+        assert_eq!(parent_of(&world, child), Some(parent));
+        let after = world_transform_of(&world, child).unwrap();
+        assert!(
+            (after.translation - before.translation).length() < 1e-4,
+            "pose moved: {before:?} -> {after:?}"
+        );
+        assert!(
+            after.rotation.dot(before.rotation).abs() > 0.9999,
+            "rotation changed: {before:?} -> {after:?}"
+        );
+
+        assert!(detach_preserving_world(&mut world, child));
+        assert_eq!(parent_of(&world, child), None);
+        let detached = world_transform_of(&world, child).unwrap();
+        assert!((detached.translation - before.translation).length() < 1e-4);
+        assert!(!detach_preserving_world(&mut world, child));
     }
 }

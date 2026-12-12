@@ -454,6 +454,38 @@ pub fn illuminate(
     view_dir: Vec3,
     material: &Material,
 ) -> Vec3 {
+    illuminate_inner(scene, point, normal, view_dir, material, 1.0)
+}
+
+/// Like [`illuminate`], but the directional light's contribution is scaled
+/// by `directional_shadow` visibility in [0, 1] (1 = fully lit, 0 = umbra),
+/// as produced by [`pcf_visibility`] from a shadow map.
+pub fn illuminate_shadowed(
+    scene: &LightingScene,
+    point: Vec3,
+    normal: Vec3,
+    view_dir: Vec3,
+    material: &Material,
+    directional_shadow: f32,
+) -> Vec3 {
+    illuminate_inner(
+        scene,
+        point,
+        normal,
+        view_dir,
+        material,
+        directional_shadow.clamp(0.0, 1.0),
+    )
+}
+
+fn illuminate_inner(
+    scene: &LightingScene,
+    point: Vec3,
+    normal: Vec3,
+    view_dir: Vec3,
+    material: &Material,
+    directional_shadow: f32,
+) -> Vec3 {
     let n = normal.normalize();
     let v = view_dir.normalize();
     let mut color = scene.ambient * material.albedo + material.emissive;
@@ -465,7 +497,11 @@ pub fn illuminate(
                 color,
                 intensity,
                 direction,
-            } => (*direction * -1.0, *color * *intensity, 1.0),
+            } => (
+                *direction * -1.0,
+                *color * *intensity,
+                directional_shadow,
+            ),
             Light::Point {
                 color,
                 intensity,
@@ -592,6 +628,251 @@ impl PostProcessSettings {
                 aces_tonemap(exposed.y),
                 aces_tonemap(exposed.z),
             ),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Directional shadows: cascade planning, texel snapping, PCF (CPU model)
+// ---------------------------------------------------------------------------
+
+/// Cascaded-shadow split distances for a camera frustum: exponential
+/// (log) spacing blended with linear spacing by `lambda` (0 = linear,
+/// 1 = logarithmic). Returns exactly `count` splits, the last always
+/// `far`; splits are strictly increasing for valid inputs
+/// (`0 < near < far`, `count >= 1`). Invalid inputs collapse to `[far]`.
+pub fn cascade_splits(near: f32, far: f32, count: usize, lambda: f32) -> Vec<f32> {
+    if count == 0 || near <= 0.0 || far <= near {
+        return vec![far];
+    }
+    let lambda = lambda.clamp(0.0, 1.0);
+    (1..=count)
+        .map(|i| {
+            let t = i as f32 / count as f32;
+            let log = near * (far / near).powf(t);
+            let lin = near + (far - near) * t;
+            lambda * log + (1.0 - lambda) * lin
+        })
+        .collect()
+}
+
+/// One planned shadow cascade: camera-distance slice [prev_split, split]
+/// covered by an ortho shadow box centred at `center` with world
+/// `radius` (bounding sphere of the slice, snapped — see
+/// [`texel_snapped_center`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowCascade {
+    pub split_distance: f32,
+    pub center: Vec3,
+    pub radius: f32,
+}
+
+/// Bounding sphere (AABB centre + max corner distance + `padding`) of a
+/// set of frustum-slice corners. Empty input yields `(ZERO, 0)`.
+pub fn fit_shadow_bounds(corners: &[Vec3], padding: f32) -> (Vec3, f32) {
+    let Some(first) = corners.first() else {
+        return (Vec3::ZERO, 0.0);
+    };
+    let mut min = *first;
+    let mut max = *first;
+    for c in corners {
+        min = min.min(*c);
+        max = max.max(*c);
+    }
+    let center = (min + max) * 0.5;
+    let radius = corners
+        .iter()
+        .map(|c| (*c - center).length())
+        .fold(0.0f32, f32::max)
+        + padding.max(0.0);
+    (center, radius)
+}
+
+/// Snap a shadow-box centre to the shadow-map texel grid in light space
+/// (right/up axes of the light basis), so the box does not swim between
+/// frames. The along-light component is left untouched.
+pub fn texel_snapped_center(center: Vec3, light_dir: Vec3, radius: f32, map_size: u32) -> Vec3 {
+    let texel = 2.0 * radius / map_size.max(1) as f32;
+    if texel <= 0.0 {
+        return center;
+    }
+    let forward = light_dir.normalize();
+    let up_ref = if forward.y.abs() > 0.9 { Vec3::Z } else { Vec3::Y };
+    let right = up_ref.cross(forward).normalize();
+    let up = forward.cross(right).normalize();
+    let snap = |v: f32| (v / texel).floor() * texel;
+    let along_right = snap(center.dot(right));
+    let along_up = snap(center.dot(up));
+    let along_fwd = center.dot(forward);
+    right * along_right + up * along_up + forward * along_fwd
+}
+
+/// Plan all cascades for a directional light. `slice_corners(near, far)`
+/// supplies the frustum-slice corner points for a camera-distance band
+/// (the caller owns camera/frustum math). Each cascade is sphere-fitted
+/// and texel-snapped at `map_size` resolution.
+pub fn plan_cascades(
+    near: f32,
+    far: f32,
+    count: usize,
+    lambda: f32,
+    slice_corners: &dyn Fn(f32, f32) -> Vec<Vec3>,
+    light_dir: Vec3,
+    map_size: u32,
+    padding: f32,
+) -> Vec<ShadowCascade> {
+    let splits = cascade_splits(near, far, count, lambda);
+    let mut cascades = Vec::with_capacity(splits.len());
+    let mut band_near = near.max(0.0);
+    for split in splits {
+        let corners = slice_corners(band_near, split);
+        let (center, radius) = fit_shadow_bounds(&corners, padding);
+        let center = texel_snapped_center(center, light_dir, radius, map_size);
+        cascades.push(ShadowCascade {
+            split_distance: split,
+            center,
+            radius,
+        });
+        band_near = split;
+    }
+    cascades
+}
+
+/// Slope-scaled depth bias in world units: zero when the surface faces
+/// the light, growing towards grazing angles (classic normal-bias term,
+/// `scale * texel * (1 - N·L)`).
+pub fn shadow_bias(normal: Vec3, to_light: Vec3, scale: f32, texel_world_size: f32) -> f32 {
+    let ndl = normal.normalize().dot(to_light.normalize()).clamp(0.0, 1.0);
+    scale.max(0.0) * texel_world_size.max(0.0) * (1.0 - ndl)
+}
+
+/// Percentage-closer filtering over already-sampled shadow-map depths:
+/// fraction of samples whose depth is at least `receiver_depth - bias`
+/// (i.e. the receiver is not occluded by that sample). Empty sample set
+/// is fully lit (1.0).
+pub fn pcf_visibility(depth_samples: &[f32], receiver_depth: f32, bias: f32) -> f32 {
+    if depth_samples.is_empty() {
+        return 1.0;
+    }
+    let threshold = receiver_depth - bias;
+    let lit = depth_samples.iter().filter(|&&d| d >= threshold).count();
+    lit as f32 / depth_samples.len() as f32
+}
+
+// ---------------------------------------------------------------------------
+// Post-processing chain (CPU reference for the pass graph + per-pixel math)
+// ---------------------------------------------------------------------------
+
+/// Unreal-style bloom knobs for the CPU reference (real GPU bloom is a
+/// downsample/blur pyramid executed by the backend passes below).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BloomSettings {
+    pub threshold: f32,
+    pub strength: f32,
+}
+
+impl Default for BloomSettings {
+    fn default() -> Self {
+        Self {
+            threshold: 1.0,
+            strength: 0.5,
+        }
+    }
+}
+
+/// Full post chain applied per pixel in this order:
+/// bloom add (HDR) → saturation (HDR) → exposure/tonemap → vignette (LDR).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PostChain {
+    pub tonemap: PostProcessSettings,
+    pub bloom: BloomSettings,
+    /// 0 = off, 1 = corners fully black.
+    pub vignette: f32,
+    /// 1 = unchanged, 0 = grayscale.
+    pub saturation: f32,
+}
+
+impl Default for PostChain {
+    fn default() -> Self {
+        Self {
+            tonemap: PostProcessSettings::default(),
+            bloom: BloomSettings::default(),
+            vignette: 0.0,
+            saturation: 1.0,
+        }
+    }
+}
+
+/// Soft-threshold HDR excess added by bloom for one pixel.
+pub fn bloom_add(hdr: Vec3, settings: &BloomSettings) -> Vec3 {
+    let luminance = hdr.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    let soft = (luminance - settings.threshold).max(0.0);
+    if soft <= 0.0 || settings.strength <= 0.0 {
+        return Vec3::ZERO;
+    }
+    // Scale the whole pixel so bright pixels glow proportionally.
+    hdr.normalize_or_zero() * soft * settings.strength
+}
+
+/// Saturation adjustment preserving Rec.709 luma (saturation clamped [0, ..]).
+pub fn adjust_saturation(color: Vec3, saturation: f32) -> Vec3 {
+    let sat = saturation.max(0.0);
+    let luma = color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    Vec3::splat(luma).lerp(color, sat)
+}
+
+/// Vignette multiplier for a UV point: 1 at the centre, `1 - strength`
+/// at the corners, smooth falloff (`1 - strength * d^4`, d in [0, 1]
+/// from centre to corner after normalisation).
+pub fn vignette_factor(uv: (f32, f32), strength: f32) -> f32 {
+    let s = strength.clamp(0.0, 1.0);
+    if s <= 0.0 {
+        return 1.0;
+    }
+    let dx = uv.0 - 0.5;
+    let dy = uv.1 - 0.5;
+    // Centre->corner distance squared is 0.5; normalise into [0, 1].
+    let d = ((dx * dx + dy * dy) * 2.0).clamp(0.0, 1.0);
+    (1.0 - s * d * d).clamp(0.0, 1.0)
+}
+
+impl PostChain {
+    /// Per-pixel CPU reference application of the whole chain.
+    pub fn apply_pixel(&self, hdr: Vec3, uv: (f32, f32)) -> Vec3 {
+        let with_bloom = hdr + bloom_add(hdr, &self.bloom);
+        let saturated = adjust_saturation(with_bloom, self.saturation);
+        let tonemapped = self.tonemap.apply(saturated);
+        tonemapped * vignette_factor(uv, self.vignette)
+    }
+
+    /// Render-graph passes for this chain. Resource-name contract: the
+    /// caller registers `hdr` and `swap` always, plus `bloom_a`/`bloom_b`
+    /// when bloom is enabled (strength > 0).
+    pub fn pass_descs(&self) -> Vec<PassDesc> {
+        if self.bloom.strength > 0.0 {
+            vec![
+                PassDesc {
+                    name: "bloom_down".into(),
+                    reads: vec!["hdr".into()],
+                    writes: vec!["bloom_a".into()],
+                },
+                PassDesc {
+                    name: "bloom_blur".into(),
+                    reads: vec!["bloom_a".into()],
+                    writes: vec!["bloom_b".into()],
+                },
+                PassDesc {
+                    name: "composite".into(),
+                    reads: vec!["hdr".into(), "bloom_b".into()],
+                    writes: vec!["swap".into()],
+                },
+            ]
+        } else {
+            vec![PassDesc {
+                name: "composite".into(),
+                reads: vec!["hdr".into()],
+                writes: vec!["swap".into()],
+            }]
         }
     }
 }
@@ -945,5 +1226,137 @@ mod tests {
         assert_eq!(frame.draws[0].lod, 0);
         assert_eq!(frame.draws[1].entity, e2);
         assert_eq!(frame.draws[1].lod, 1);
+    }
+
+    #[test]
+    fn cascade_splits_are_monotonic_and_end_at_far() {
+        let splits = cascade_splits(1.0, 101.0, 4, 0.5);
+        assert_eq!(splits.len(), 4);
+        assert_eq!(*splits.last().unwrap(), 101.0);
+        assert!(splits.windows(2).all(|w| w[1] > w[0]), "{splits:?}");
+        assert!(splits[0] > 1.0);
+        // lambda=1 must be pure geometric spacing.
+        let log_splits = cascade_splits(1.0, 100.0, 2, 1.0);
+        assert!((log_splits[0] - 10.0).abs() < 1e-4, "{log_splits:?}");
+        assert_eq!(cascade_splits(0.0, 10.0, 3, 0.5), vec![10.0]);
+    }
+
+    #[test]
+    fn shadow_bounds_snap_and_pcf() {
+        let corners = vec![
+            Vec3::new(-1.0, -1.0, -2.0),
+            Vec3::new(1.0, 1.0, -2.0),
+            Vec3::new(-1.0, -1.0, -4.0),
+            Vec3::new(1.0, 1.0, -4.0),
+        ];
+        let (center, radius) = fit_shadow_bounds(&corners, 0.5);
+        assert_eq!(center, Vec3::new(0.0, 0.0, -3.0));
+        // Farthest corner distance sqrt(1+1+1)=1.732 + padding 0.5.
+        assert!((radius - 2.232).abs() < 1e-3, "radius={radius}");
+        assert_eq!(fit_shadow_bounds(&[], 1.0), (Vec3::ZERO, 0.0));
+
+        let light_dir = Vec3::new(0.0, -1.0, 0.0);
+        let snapped = texel_snapped_center(
+            Vec3::new(0.3, 5.0, -3.2),
+            light_dir,
+            2.0,
+            4, // texel = 1.0 world unit
+        );
+        // Snapping moves right/up components by < 1 texel, forward untouched.
+        assert!((snapped - Vec3::new(0.3, 5.0, -3.2)).length() <= 1.5);
+        assert_eq!(snapped.y, 5.0);
+
+        assert_eq!(shadow_bias(Vec3::Y, Vec3::Y, 2.0, 0.1), 0.0);
+        assert!((shadow_bias(Vec3::X, Vec3::Y, 2.0, 0.1) - 0.2).abs() < 1e-6);
+
+        let samples = [0.5, 0.5, 0.9];
+        assert!((pcf_visibility(&samples, 0.6, 0.05) - 1.0 / 3.0).abs() < 1e-6);
+        assert_eq!(pcf_visibility(&samples, 0.4, 0.05), 1.0);
+        assert_eq!(pcf_visibility(&[], 0.9, 0.0), 1.0);
+    }
+
+    #[test]
+    fn plan_cascades_fits_each_band() {
+        // Synthetic camera looking down -Z: slice corners span a box.
+        let slice = |near: f32, far: f32| {
+            vec![
+                Vec3::new(-near, -near, -far),
+                Vec3::new(near, near, -far),
+                Vec3::new(-near, -near, -near),
+                Vec3::new(near, near, -near),
+            ]
+        };
+        let cascades = plan_cascades(
+            1.0,
+            100.0,
+            3,
+            0.0,
+            &slice,
+            Vec3::new(0.0, -1.0, 0.0),
+            256,
+            0.0,
+        );
+        assert_eq!(cascades.len(), 3);
+        assert_eq!(cascades[2].split_distance, 100.0);
+        assert!(cascades.windows(2).all(|w| w[1].radius > w[0].radius));
+        assert!(cascades.iter().all(|c| c.radius > 0.0));
+    }
+
+    #[test]
+    fn shadowed_lighting_scales_directional_only() {
+        let mat = Material::new("m").with_albedo(Vec3::ONE);
+        let scene = LightingScene {
+            lights: vec![Light::Directional {
+                color: Vec3::ONE,
+                intensity: 1.0,
+                direction: Vec3::new(0.0, -1.0, 0.0),
+            }],
+            ambient: Vec3::splat(0.1),
+        };
+        let in_shadow = illuminate_shadowed(
+            &scene,
+            Vec3::ZERO,
+            Vec3::Y,
+            Vec3::Y,
+            &mat,
+            0.0,
+        );
+        assert!((in_shadow.x - 0.1).abs() < 1e-6, "только ambient: {in_shadow:?}");
+        let lit = illuminate_shadowed(&scene, Vec3::ZERO, Vec3::Y, Vec3::Y, &mat, 1.0);
+        assert!(lit.x > in_shadow.x);
+    }
+
+    #[test]
+    fn post_chain_bloom_vignette_saturation() {
+        assert_eq!(vignette_factor((0.5, 0.5), 0.8), 1.0);
+        assert!((vignette_factor((0.0, 0.0), 0.8) - 0.2).abs() < 1e-6);
+        assert_eq!(vignette_factor((0.0, 0.0), 0.0), 1.0);
+
+        let gray = adjust_saturation(Vec3::new(1.0, 0.0, 0.0), 0.0);
+        assert!((gray.x - gray.y).abs() < 1e-6 && (gray.y - gray.z).abs() < 1e-6);
+        assert!((gray.x - 0.2126).abs() < 1e-6);
+        assert_eq!(adjust_saturation(Vec3::X, 1.0), Vec3::X);
+
+        let bloom = BloomSettings {
+            threshold: 1.0,
+            strength: 0.5,
+        };
+        assert_eq!(bloom_add(Vec3::splat(0.5), &bloom), Vec3::ZERO);
+        let added = bloom_add(Vec3::splat(2.0), &bloom);
+        assert!(added.x > 0.0 && added.x < 2.0, "мягкий порог: {added:?}");
+
+        let chain = PostChain::default();
+        assert_eq!(chain.apply_pixel(Vec3::ZERO, (0.5, 0.5)), Vec3::ZERO);
+        let names: Vec<&str> = chain.pass_descs().iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["bloom_down", "bloom_blur", "composite"]);
+        let flat = PostChain {
+            bloom: BloomSettings {
+                threshold: 1.0,
+                strength: 0.0,
+            },
+            ..Default::default()
+        };
+        assert_eq!(flat.pass_descs().len(), 1);
+        assert_eq!(flat.pass_descs()[0].name, "composite");
     }
 }

@@ -7,9 +7,12 @@
 //! topmost context wins, global context 0 is the fallback), which enables
 //! UI/menu vs gameplay remapping without touching game logic.
 //!
-//! Gamepad *device* events are not provided by winit 0.30; pad axes are
-//! fed through the same deadzone/axis helpers by whatever platform layer
-//! the game uses (`apply_deadzone`, `InputState::axis` for digital pairs).
+//! Gamepad *device* events are not provided by winit 0.30; a platform
+//! layer (gilrs/XInput/winit-gamepad…) fills [`GamepadSnapshot`]s —
+//! directly via [`InputState::apply_gamepad`] or through the
+//! [`RawGamepadSource`] adapter trait — and this crate owns the part
+//! that must be identical everywhere: button→action mapping, deadzone
+//! scaling, analogue action values and digital crossing edges.
 
 use std::collections::{HashMap, HashSet};
 
@@ -23,6 +26,55 @@ pub struct ActionId(pub u32);
 /// Global (fallback) input context id.
 pub const GLOBAL_CONTEXT: u32 = 0;
 
+/// Standard gamepad button bits for [`GamepadSnapshot::buttons`].
+pub const PAD_A: u16 = 1 << 0;
+pub const PAD_B: u16 = 1 << 1;
+pub const PAD_X: u16 = 1 << 2;
+pub const PAD_Y: u16 = 1 << 3;
+pub const PAD_LB: u16 = 1 << 4;
+pub const PAD_RB: u16 = 1 << 5;
+pub const PAD_START: u16 = 1 << 6;
+pub const PAD_BACK: u16 = 1 << 7;
+pub const PAD_LEFT: u16 = 1 << 8;
+pub const PAD_RIGHT: u16 = 1 << 9;
+pub const PAD_UP: u16 = 1 << 10;
+pub const PAD_DOWN: u16 = 1 << 11;
+
+/// One raw gamepad poll: 8 analogue axes ([-1, 1] convention; triggers
+/// use [0, 1] in the same slots — the platform layer decides) and a
+/// button bitmask using the `PAD_*` constants above.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GamepadSnapshot {
+    pub axes: [f32; 8],
+    pub buttons: u16,
+}
+
+impl GamepadSnapshot {
+    pub fn button(&self, bit: u16) -> bool {
+        self.buttons & bit != 0
+    }
+
+    pub fn axis(&self, index: usize) -> f32 {
+        self.axes.get(index).copied().unwrap_or(0.0)
+    }
+}
+
+/// Platform-layer gamepad provider (gilrs, XInput, browser Gamepad API,
+/// …). Implementations poll hardware and hand snapshots to this crate;
+/// the engine never opens devices itself.
+pub trait RawGamepadSource {
+    fn poll_gamepads(&mut self) -> Vec<GamepadSnapshot>;
+}
+
+/// Binding of one analogue axis to a negative/positive action pair.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GamepadAxisBinding {
+    pub axis: usize,
+    pub negative: Option<ActionId>,
+    pub positive: Option<ActionId>,
+    pub invert: bool,
+}
+
 /// Key/button → action bindings, global and per-context.
 #[derive(Debug, Default)]
 pub struct InputMap {
@@ -30,6 +82,8 @@ pub struct InputMap {
     context_keys: HashMap<u32, HashMap<KeyCode, ActionId>>,
     buttons: HashMap<MouseButton, ActionId>,
     context_buttons: HashMap<u32, HashMap<MouseButton, ActionId>>,
+    pad_buttons: HashMap<u16, ActionId>,
+    pad_axes: Vec<GamepadAxisBinding>,
 }
 
 impl InputMap {
@@ -68,6 +122,20 @@ impl InputMap {
         self
     }
 
+    /// Bind a gamepad button bit (`PAD_*`) to an action.
+    pub fn bind_gamepad_button(mut self, bit: u16, action: ActionId) -> Self {
+        self.pad_buttons.insert(bit, action);
+        self
+    }
+
+    /// Bind one analogue axis: `negative` action gets the magnitude
+    /// below zero, `positive` above zero. Digital down-edges fire past
+    /// ±0.5; [`InputState::analog_axis`] returns the scaled magnitude.
+    pub fn bind_gamepad_axis(mut self, binding: GamepadAxisBinding) -> Self {
+        self.pad_axes.push(binding);
+        self
+    }
+
     fn resolve_key(&self, stack: &[u32], key: KeyCode) -> Option<ActionId> {
         for ctx in stack.iter().rev() {
             if let Some(action) = self.context_keys.get(ctx).and_then(|m| m.get(&key)) {
@@ -100,6 +168,7 @@ pub struct InputState {
     mouse_seen: bool,
     mouse_delta: (f32, f32),
     touches: HashMap<u64, (f32, f32)>,
+    analog: HashMap<ActionId, f32>,
 }
 
 impl InputState {
@@ -116,6 +185,7 @@ impl InputState {
             mouse_seen: false,
             mouse_delta: (0.0, 0.0),
             touches: HashMap::new(),
+            analog: HashMap::new(),
         }
     }
 
@@ -152,21 +222,25 @@ impl InputState {
         self.mouse_delta = (0.0, 0.0);
     }
 
+    /// Single edge bookkeeping shared by keyboard, mouse and gamepad.
+    fn set_action_down(&mut self, action: ActionId, down: bool) {
+        if down {
+            if self.down.insert(action) {
+                self.just_pressed.insert(action);
+            }
+        } else if self.down.remove(&action) {
+            self.just_released.insert(action);
+        }
+    }
+
     pub fn on_key_event(&mut self, code: KeyCode, pressed: bool) {
         if pressed {
             self.pressed_keys.insert(code);
         } else {
             self.pressed_keys.remove(&code);
         }
-        let Some(action) = self.map.resolve_key(&self.contexts, code) else {
-            return;
-        };
-        if pressed {
-            if self.down.insert(action) {
-                self.just_pressed.insert(action);
-            }
-        } else if self.down.remove(&action) {
-            self.just_released.insert(action);
+        if let Some(action) = self.map.resolve_key(&self.contexts, code) {
+            self.set_action_down(action, pressed);
         }
     }
 
@@ -176,16 +250,57 @@ impl InputState {
         } else {
             self.pressed_buttons.remove(&button);
         }
-        let Some(action) = self.map.resolve_button(&self.contexts, button) else {
-            return;
-        };
-        if pressed {
-            if self.down.insert(action) {
-                self.just_pressed.insert(action);
-            }
-        } else if self.down.remove(&action) {
-            self.just_released.insert(action);
+        if let Some(action) = self.map.resolve_button(&self.contexts, button) {
+            self.set_action_down(action, pressed);
         }
+    }
+
+    /// Apply one gamepad poll: bound buttons become digital actions,
+    /// bound axes become analogue action values (deadzone-scaled,
+    /// sign-split) with digital edges past ±0.5. Gamepad bindings are
+    /// context-independent (contexts scope keyboard/mouse only).
+    pub fn apply_gamepad(&mut self, pad: &GamepadSnapshot, deadzone: f32) {
+        // Snapshot bindings first: iterating self.map while mutating
+        // self's action state would be a double borrow.
+        let pad_buttons: Vec<(u16, ActionId)> =
+            self.map.pad_buttons.iter().map(|(b, a)| (*b, *a)).collect();
+        let pad_axes = self.map.pad_axes.clone();
+        for (bit, action) in &pad_buttons {
+            self.set_action_down(*action, pad.button(*bit));
+        }
+        for binding in &pad_axes {
+            let raw = pad.axis(binding.axis);
+            let value = apply_deadzone(if binding.invert { -raw } else { raw }, deadzone, 1.0);
+            if let Some(neg) = binding.negative {
+                self.analog.insert(neg, if value < 0.0 { -value } else { 0.0 });
+                self.set_action_down(neg, value < -0.5);
+            }
+            if let Some(pos) = binding.positive {
+                self.analog.insert(pos, if value > 0.0 { value } else { 0.0 });
+                self.set_action_down(pos, value > 0.5);
+            }
+        }
+    }
+
+    /// Poll a [`RawGamepadSource`] and apply its first pad (additional
+    /// pads are returned for multi-local games to apply themselves
+    /// through per-player maps/states).
+    pub fn poll_gamepad_source(
+        &mut self,
+        source: &mut dyn RawGamepadSource,
+        deadzone: f32,
+    ) -> Vec<GamepadSnapshot> {
+        let pads = source.poll_gamepads();
+        if let Some(first) = pads.first() {
+            self.apply_gamepad(first, deadzone);
+        }
+        pads
+    }
+
+    /// Analogue magnitude [0, 1-ish] of an axis-bound action from the
+    /// most recent [`InputState::apply_gamepad`] (0 when unbound/idle).
+    pub fn analog_axis(&self, action: ActionId) -> f32 {
+        self.analog.get(&action).copied().unwrap_or(0.0)
     }
 
     pub fn on_cursor_moved(&mut self, x: f32, y: f32) {
@@ -328,6 +443,75 @@ mod tests {
         assert_eq!(input.touch_position(2), Some((300.0, 400.0)));
         input.begin_frame();
         assert_eq!(input.mouse_delta(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn gamepad_buttons_axes_and_deadzone() {
+        const STRAFE_LEFT: ActionId = ActionId(10);
+        const STRAFE_RIGHT: ActionId = ActionId(11);
+        let map = InputMap::new()
+            .bind_gamepad_button(PAD_A, JUMP)
+            .bind_gamepad_axis(GamepadAxisBinding {
+                axis: 0,
+                negative: Some(STRAFE_LEFT),
+                positive: Some(STRAFE_RIGHT),
+                invert: false,
+            });
+        let mut input = InputState::new(map);
+
+        // Inside deadzone: nothing (button A is outside it and still works).
+        let pad = GamepadSnapshot {
+            axes: [0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            buttons: PAD_A,
+        };
+        input.apply_gamepad(&pad, 0.2);
+        assert!(input.is_down(JUMP));
+        assert!(input.just_pressed(JUMP));
+        assert_eq!(input.analog_axis(STRAFE_RIGHT), 0.0);
+        assert!(!input.is_down(STRAFE_RIGHT));
+
+        // Deflected right: analogue value scaled, digital edge past 0.5.
+        input.begin_frame();
+        let pad = GamepadSnapshot {
+            axes: [0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            buttons: 0,
+        };
+        input.apply_gamepad(&pad, 0.2);
+        assert!((input.analog_axis(STRAFE_RIGHT) - 0.75).abs() < 1e-6);
+        assert!(input.is_down(STRAFE_RIGHT));
+        assert!(input.just_pressed(STRAFE_RIGHT));
+        assert!(input.just_released(JUMP), "A released -> edge");
+
+        // Deflected left (inverted stick on the same axis slot):
+        // previous positive returns to zero, negative takes over.
+        input.begin_frame();
+        let pad = GamepadSnapshot {
+            axes: [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            buttons: 0,
+        };
+        input.apply_gamepad(&pad, 0.2);
+        assert_eq!(input.analog_axis(STRAFE_RIGHT), 0.0);
+        assert_eq!(input.analog_axis(STRAFE_LEFT), 1.0);
+        assert!(input.is_down(STRAFE_LEFT));
+        assert!(input.just_released(STRAFE_RIGHT));
+    }
+
+    #[test]
+    fn raw_gamepad_source_adapter_applies_first_pad() {
+        struct FakeSource;
+        impl RawGamepadSource for FakeSource {
+            fn poll_gamepads(&mut self) -> Vec<GamepadSnapshot> {
+                vec![GamepadSnapshot {
+                    axes: [0.0; 8],
+                    buttons: PAD_B,
+                }]
+            }
+        }
+        let map = InputMap::new().bind_gamepad_button(PAD_B, FIRE);
+        let mut input = InputState::new(map);
+        let pads = input.poll_gamepad_source(&mut FakeSource, 0.15);
+        assert_eq!(pads.len(), 1);
+        assert!(input.is_down(FIRE));
     }
 
     #[test]

@@ -36,6 +36,12 @@ crates/
   ferrum-core/       # meta-crate: ре-экспорт math/alloc/jobs/ecs (ADR-0005)
   ferrum-extension-api/ # публичные extension points Level 2 (ADR-0006)
   ferrum-test-utils/ # GlobalAlloc-счётчик для бенчмарков/тестов (только dev)
+  ferrum-assets/     # реестр/GUID, импортеры (PNG/TGA/BMP/PPM/SVG/WAV/OBJ/GLB), cooked FER1, streaming
+  ferrum-input/      # действия/контексты/deadzones, геймпад (снапшоты + RawGamepadSource)
+  ferrum-audio/      # клипы, микшер, бэкенды Null/WavSink/RingBuffer, очередь стриминга
+  ferrum-render/     # рендер-граф, PBR-материалы, свет/тени/пост (CPU-модель), LOD, сабмит
+  ferrum-serialization/ # бинарные сейвы/сцены/префабы, миграции компонентов
+  ferrum-build/      # build tools: конфиг проекта, cooking, планы desktop/wasm/android/ios
 backends/
   ferrum-backend-null/    # валидация/CI без GPU (cdylib+rlib+staticlib)
   ferrum-backend-vulkan/  # ash 0.38, Entry::load(), swapchain/pipeline/instancing
@@ -50,7 +56,11 @@ games/
   example-game/    # Level 3: standalone workspace, Core + 2 расширения, null backend
 examples/
   headless-demo/ # ferrum-example-headless: null-backend + debug-протокол end-to-end
-docs/adr/        # 0001..0006 — архитектурные решения (0006 — три уровня)
+                 # + ferrum-demo-2d / ferrum-demo-3d / ferrum-demo-net (§22, CI-gate)
+docs/GUIDE.md    # полное руководство по подсистемам Level 1
+docs/adr/        # 0001..0007 — архитектурные решения (0006 — три уровня, 0007 — редактор/netplay/кодеки)
+fuzz/            # cargo-fuzz таргеты (TGA/FER1/scene/OBJ), вне workspace
+platforms/wasm/  # wasm32: core-крейты в CI, web-оболочка — слой игры
 .github/workflows/build.yml  # матрица сборок + bench job (этап 9)
 scripts/compare_bench.py     # baseline-сравнение бенчмарков, порог 5%
 ```
@@ -113,8 +123,17 @@ DX9/DX10 отдельными crate'ами не делались: DX11-backend �
 Эталон Level 3: `games/example-game` (запуск: собрать null-backend в корне
 репозитория, затем `cargo run --manifest-path games/example-game/Cargo.toml`).
 
-Запланированные модули Level 1 (assets/audio/input/serialization/build-tools)
-пока не реализованы и не выдаются за существующие — см. ADR-0006.
+Модули Level 1 реализованы в коде: assets (реестр/GUID, PNG/TGA/BMP/PPM/SVG/WAV/OBJ/GLB,
+cooked FER1, streaming-загрузчик), input (+геймпад), audio (микшер,
+WavSink/RingBuffer-бэкенды), serialization (сейвы/сцены/префабы),
+render (граф/материалы/свет/тени-планирование/пост-цепочка),
+physics+animation API с IK, сеть (RPC/репликация/предсказание),
+editor-модель, build tools (`ferrum-build` + планы wasm/android/ios).
+Полное руководство — [docs/GUIDE.md](docs/GUIDE.md), живой статус фаз и
+честный список непроверенного на железе — в
+[DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md). Не импортируются только
+JPEG/WebP/FBX/OGG/FLAC (нужны кодек-крейты, ADR-0007); GPU-кадры и
+мобильные сборки верифицируются CI/железом, а не dev-хостом.
 
 ## Perf-бюджет (целевые цифры, проверка — на своих этапах)
 
@@ -138,6 +157,8 @@ GPU-цифры верифицируются только на labeled runner'а�
 - [ADR-0003](docs/adr/0003-component-id.md) — стабильные `ComponentId` (u32), гибрид явных и авто-ID
 - [ADR-0004](docs/adr/0004-allocator.md) — движок не ставит глобальный аллокатор; свои арены поверх системного
 - [ADR-0005](docs/adr/0005-math-crate.md) — отдельный `ferrum-math`, `ferrum-core` как meta-crate
+- [ADR-0006](docs/adr/0006-three-tier-architecture.md) — три уровня Core/Extensions/Games
+- [ADR-0007](docs/adr/0007-editor-networking-and-codec-policy.md) — редактор-модель без GUI, netplay-примитивы в Core, кодек-политика ассетов
 
 ## Сборка
 

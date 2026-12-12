@@ -36,6 +36,100 @@ pub enum CollisionShape {
     },
 }
 
+/// Continuous collision detection mode for a body.
+///
+/// `Off` (default) integrates the whole step at once — fast bodies can
+/// tunnel through thin geometry. `Swept` substeps the body so it moves
+/// at most ~half its smallest extent per substep (speculative-swept
+/// schemes can replace this in Level 2 engines behind the same API).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CcdMode {
+    #[default]
+    Off,
+    Swept,
+}
+
+/// Constraint kind connecting two bodies (anchors are body-local offsets;
+/// the reference implementation has no rotational dynamics, so anchors
+/// stay fixed relative to body positions).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum JointKind {
+    /// Rigid distance maintained between the two anchor points.
+    Distance {
+        rest_length: f32,
+        anchor_a: Vec3,
+        anchor_b: Vec3,
+    },
+    /// Spring-damper pulling the anchors towards `rest_length`:
+    /// `F = -stiffness * (len - rest) - damping * radial_velocity`.
+    Spring {
+        stiffness: f32,
+        damping: f32,
+        rest_length: f32,
+        anchor_a: Vec3,
+        anchor_b: Vec3,
+    },
+    /// Anchor points glued together (rest distance is captured from the
+    /// bodies when the joint is added).
+    Fixed { anchor_a: Vec3, anchor_b: Vec3 },
+}
+
+/// Joint creation descriptor. `break_force <= 0` means unbreakable.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JointDesc {
+    pub a: u32,
+    pub b: u32,
+    pub kind: JointKind,
+    pub break_force: f32,
+}
+
+impl JointDesc {
+    pub fn distance(a: u32, b: u32, rest_length: f32) -> Self {
+        Self {
+            a,
+            b,
+            kind: JointKind::Distance {
+                rest_length,
+                anchor_a: Vec3::ZERO,
+                anchor_b: Vec3::ZERO,
+            },
+            break_force: 0.0,
+        }
+    }
+
+    pub fn spring(a: u32, b: u32, stiffness: f32, damping: f32, rest_length: f32) -> Self {
+        Self {
+            a,
+            b,
+            kind: JointKind::Spring {
+                stiffness,
+                damping,
+                rest_length,
+                anchor_a: Vec3::ZERO,
+                anchor_b: Vec3::ZERO,
+            },
+            break_force: 0.0,
+        }
+    }
+
+    pub fn fixed(a: u32, b: u32) -> Self {
+        Self {
+            a,
+            b,
+            kind: JointKind::Fixed {
+                anchor_a: Vec3::ZERO,
+                anchor_b: Vec3::ZERO,
+            },
+            break_force: 0.0,
+        }
+    }
+
+    pub fn with_break_force(mut self, break_force: f32) -> Self {
+        self.break_force = break_force;
+        self
+    }
+}
+
 /// Body creation descriptor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BodyDesc {
@@ -47,6 +141,8 @@ pub struct BodyDesc {
     pub layer: u32,
     /// Bitmask of layers this body collides with.
     pub collide_mask: u32,
+    /// Continuous-collision mode (see [`CcdMode`]).
+    pub ccd: CcdMode,
 }
 
 impl BodyDesc {
@@ -58,11 +154,17 @@ impl BodyDesc {
             restitution: 0.0,
             layer: 1,
             collide_mask: u32::MAX,
+            ccd: CcdMode::Off,
         }
     }
 
     pub fn with_kind(mut self, kind: BodyKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    pub fn with_ccd(mut self, ccd: CcdMode) -> Self {
+        self.ccd = ccd;
         self
     }
 }
@@ -130,6 +232,26 @@ pub trait PhysicsWorld: Send + Sync {
 
     /// Drain contact events produced since the last call.
     fn drain_events(&mut self) -> Vec<CollisionEvent>;
+
+    /// Add a joint between two bodies. Default: unsupported
+    /// (`u32::MAX`); engines with constraint solvers override this.
+    fn add_joint(&mut self, _joint: JointDesc) -> u32 {
+        u32::MAX
+    }
+
+    /// Remove a joint by id. Default: unsupported (`false`).
+    fn remove_joint(&mut self, _id: u32) -> bool {
+        false
+    }
+
+    /// Number of live joints. Default: 0.
+    fn joint_count(&self) -> usize {
+        0
+    }
+
+    /// Enable/disable CCD on an existing body. Default: no-op
+    /// (bodies keep the mode from their [`BodyDesc`]).
+    fn set_ccd(&mut self, _id: u32, _mode: CcdMode) {}
 }
 
 #[cfg(test)]

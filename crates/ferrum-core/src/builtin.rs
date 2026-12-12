@@ -101,6 +101,29 @@ impl Component for Children {
     const ID: u32 = 5;
 }
 
+/// Cached world-space transform; written by
+/// `scene::propagate_world_transforms` from the local [`Transform`] and
+/// the parent's `WorldTransform` (reserved ID 6). Never edit by hand —
+/// run propagation after changing locals or the hierarchy.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct WorldTransform(pub ferrum_math::Transform);
+
+impl WorldTransform {
+    pub const IDENTITY: Self = Self(ferrum_math::Transform::IDENTITY);
+}
+
+impl std::ops::Deref for WorldTransform {
+    type Target = ferrum_math::Transform;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Component for WorldTransform {
+    const ID: u32 = 6;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +138,7 @@ mod tests {
         assert!(hid.is_reserved() && hid.is_serializable());
         assert!(world.register::<ChildOf>().is_reserved());
         assert!(world.register::<Children>().is_reserved());
+        assert!(world.register::<WorldTransform>().is_reserved());
     }
 
     #[test]

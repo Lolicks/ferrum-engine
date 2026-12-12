@@ -282,6 +282,151 @@ impl AnimationStateMachine {
     }
 }
 
+// ---------------------------------------------------------------------------
+// IK: analytic two-bone + FABRIK chains (position space, then pose write-back)
+// ---------------------------------------------------------------------------
+
+/// Analytic two-bone IK in world space. `root`, segment lengths `l1`
+/// (root→mid) and `l2` (mid→end), desired `target` and a `pole` point
+/// (any point off the root→target line defining the elbow plane/side).
+/// Unreachable targets are clamped to the maximum reach along the
+/// root→target direction. Returns `(mid, end)` world positions.
+pub fn two_bone_ik(root: Vec3, l1: f32, l2: f32, target: Vec3, pole: Vec3) -> (Vec3, Vec3) {
+    let to_target = target - root;
+    let dist_raw = to_target.length();
+    let max_reach = (l1 + l2) * 0.999_999;
+    let min_reach = (l1 - l2).abs() * 0.999_999 + 1e-6;
+    let dir = if dist_raw > 1e-8 {
+        to_target / dist_raw
+    } else {
+        Vec3::Y
+    };
+    let d = dist_raw.clamp(min_reach, max_reach.max(min_reach));
+    let effective_target = root + dir * d;
+    // Elbow plane direction: component of (pole-root) perpendicular to dir.
+    let pole_vec = pole - root;
+    let perp_raw = pole_vec - dir * pole_vec.dot(dir);
+    let perp = if perp_raw.length_squared() > 1e-12 {
+        perp_raw.normalize()
+    } else {
+        // Degenerate pole (collinear): any perpendicular works.
+        let arbitrary = if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+        dir.cross(arbitrary).normalize()
+    };
+    let a = ((l1 * l1 - l2 * l2 + d * d) / (2.0 * d)).clamp(-l1, l1);
+    let h = (l1 * l1 - a * a).max(0.0).sqrt();
+    let mid = root + dir * a + perp * h;
+    (mid, effective_target)
+}
+
+/// FABRIK iteration over joint world positions. Segment lengths are
+/// taken from the initial positions and preserved; the first joint is
+/// pinned to `root` after every backward→forward sweep. Returns true
+/// when the end effector ends within `tolerance` of `target`.
+pub fn fabrik(
+    positions: &mut [Vec3],
+    root: Vec3,
+    target: Vec3,
+    iterations: usize,
+    tolerance: f32,
+) -> bool {
+    if positions.len() < 2 {
+        return false;
+    }
+    let lengths: Vec<f32> = positions
+        .windows(2)
+        .map(|w| (w[1] - w[0]).length())
+        .collect();
+    for _ in 0..iterations.max(1) {
+        // Backward reaching: end pinned at target, walk to the root.
+        let last = positions.len() - 1;
+        positions[last] = target;
+        for i in (0..last).rev() {
+            let dir = positions[i] - positions[i + 1];
+            let len = dir.length();
+            if len > 1e-8 {
+                positions[i] = positions[i + 1] + dir / len * lengths[i];
+            }
+        }
+        // Forward reaching: root pinned, walk to the end.
+        positions[0] = root;
+        for i in 1..positions.len() {
+            let dir = positions[i] - positions[i - 1];
+            let len = dir.length();
+            if len > 1e-8 {
+                positions[i] = positions[i - 1] + dir / len * lengths[i - 1];
+            }
+        }
+        if (positions[last] - target).length() <= tolerance {
+            return true;
+        }
+    }
+    (positions[positions.len() - 1] - target).length() <= tolerance
+}
+
+/// Write desired world positions back into local pose translations for
+/// the given bones (rotations/scales untouched). Works top-down: each
+/// bone's local translation is solved against its parent's *current*
+/// world matrix, so it is exact for any hierarchy whose bone order
+/// respects parents-before-children (validated by [`Skeleton::new`]).
+pub fn apply_world_positions(
+    skeleton: &Skeleton,
+    locals: &mut [Transform],
+    bone_indices: &[usize],
+    positions: &[Vec3],
+) {
+    for (k, &bone_idx) in bone_indices.iter().enumerate() {
+        let Some(&desired) = positions.get(k) else { break };
+        // Parent world matrix first (immutable borrow of locals ends
+        // before the mutable write below).
+        let parent_matrix = match skeleton.bones.get(bone_idx).and_then(|b| b.parent) {
+            Some(parent) => {
+                let world = compute_world_poses(skeleton, locals);
+                world
+                    .get(parent)
+                    .map(|w| w.matrix())
+                    .unwrap_or(Mat4::IDENTITY)
+            }
+            None => Mat4::IDENTITY,
+        };
+        if let Some(local) = locals.get_mut(bone_idx) {
+            local.translation = parent_matrix.inverse().transform_point3(desired);
+        }
+    }
+}
+
+/// Solve FABRIK directly on a skeleton pose chain: extracts the chain's
+/// world positions, iterates FABRIK with the first bone pinned at its
+/// current world position, and writes the result back into `locals`.
+pub fn solve_chain_fabrik(
+    skeleton: &Skeleton,
+    locals: &mut [Transform],
+    chain: &[usize],
+    target: Vec3,
+    iterations: usize,
+    tolerance: f32,
+) -> bool {
+    if chain.len() < 2 {
+        return false;
+    }
+    let world = compute_world_poses(skeleton, locals);
+    let mut positions: Vec<Vec3> = chain
+        .iter()
+        .map(|&i| {
+            world
+                .get(i)
+                .map(|w| w.translation)
+                .unwrap_or(Vec3::ZERO)
+        })
+        .collect();
+    let Some(&root) = positions.first() else {
+        return false;
+    };
+    let reached = fabrik(&mut positions, root, target, iterations, tolerance);
+    apply_world_positions(skeleton, locals, chain, &positions);
+    reached
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,6 +551,90 @@ mod tests {
         assert!(sm.fire("land"));
         assert_eq!(sm.current_name(), "idle");
         assert!(AnimationStateMachine::new(vec!["x".into()], vec![], 5).is_err());
+    }
+
+    #[test]
+    fn two_bone_ik_reaches_target_and_clamps() {
+        let (mid, end) = two_bone_ik(
+            Vec3::ZERO,
+            1.0,
+            1.0,
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.0, 10.0, 0.0),
+        );
+        assert!((end - Vec3::new(1.0, 1.0, 0.0)).length() < 1e-4, "end={end:?}");
+        assert!((mid.length() - 1.0).abs() < 1e-4, "l1 broken: {mid:?}");
+        assert!((end - mid).length().sub(1.0).abs() < 1e-4, "l2 broken");
+        assert!(mid.y > 0.5, "elbow should bend toward pole: {mid:?}");
+
+        let (_, clamped_end) = two_bone_ik(
+            Vec3::ZERO,
+            1.0,
+            1.0,
+            Vec3::new(10.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        assert!((clamped_end.x - 2.0).abs() < 1e-3, "{clamped_end:?}");
+    }
+
+    #[test]
+    fn fabrik_preserves_lengths_and_pins_root() {
+        let mut positions = vec![Vec3::ZERO, Vec3::X, Vec3::new(2.0, 0.0, 0.0)];
+        let reached = fabrik(
+            &mut positions,
+            Vec3::ZERO,
+            Vec3::new(0.0, 1.0, 0.0),
+            32,
+            1e-3,
+        );
+        assert!(reached, "positions={positions:?}");
+        assert_eq!(positions[0], Vec3::ZERO);
+        for w in positions.windows(2) {
+            assert!(((w[1] - w[0]).length() - 1.0).abs() < 1e-4);
+        }
+        // Unreachable target: does not report success.
+        let mut positions = vec![Vec3::ZERO, Vec3::X];
+        assert!(!fabrik(&mut positions, Vec3::ZERO, Vec3::new(5.0, 0.0, 0.0), 8, 1e-3));
+    }
+
+    #[test]
+    fn fabrik_on_skeleton_chain_writes_back_pose() {
+        let skel = Skeleton::new(vec![
+            Bone {
+                name: "root".into(),
+                parent: None,
+                rest_local: Transform::IDENTITY,
+            },
+            Bone {
+                name: "mid".into(),
+                parent: Some(0),
+                rest_local: Transform::from_translation(Vec3::X),
+            },
+            Bone {
+                name: "tip".into(),
+                parent: Some(1),
+                rest_local: Transform::from_translation(Vec3::X),
+            },
+        ])
+        .unwrap();
+        let mut locals = skel.rest_locals();
+        let reached = solve_chain_fabrik(
+            &skel,
+            &mut locals,
+            &[0, 1, 2],
+            Vec3::new(0.0, 1.0, 0.0),
+            32,
+            1e-3,
+        );
+        assert!(reached);
+        let world = compute_world_poses(&skel, &locals);
+        assert_eq!(world[0].translation, Vec3::ZERO);
+        assert!(
+            (world[2].translation - Vec3::new(0.0, 1.0, 0.0)).length() < 1e-3,
+            "tip={:?}",
+            world[2].translation
+        );
+        assert!((world[1].translation.length() - 1.0).abs() < 1e-3);
     }
 
     #[test]

@@ -3,8 +3,12 @@
 //! - [`AssetRegistry`]: path ↔ [`AssetId`] (deterministic GUID from kind+path),
 //!   reference counting, dependency edges, loaded-cache eviction.
 //! - Importers: PNG (rgba8 via the `png` decoder), WAV (PCM16, hand parser),
-//!   OBJ (positions/uvs/normals/faces), GLB (container JSON header).
-//!   OGG/FLAC and FBX are explicitly **unsupported** in this MVP and return
+//!   OBJ (positions/uvs/normals/faces), GLB (container JSON header),
+//!   TGA (truecolor/colormapped/grayscale, uncompressed + RLE), BMP
+//!   (24/32 bpp uncompressed), PPM/PGM (binary P6/P5) and an SVG subset
+//!   (rect/circle/ellipse fills rasterized — see [`parse_svg_subset`]).
+//!   JPEG/WebP/FBX and OGG/FLAC audio decoding are explicitly **unsupported**
+//!   (they need dedicated codec crates) and return
 //!   [`AssetError::UnsupportedFormat`] instead of pretending to parse.
 //! - Cooked format `FER1`: versioned, kind-tagged, optionally zlib-compressed.
 //! - Loading: sync `load_sync`, or `request_load` on the job system
@@ -58,7 +62,9 @@ pub enum AssetKind {
 impl AssetKind {
     pub fn from_extension(ext: &str) -> Self {
         match ext.to_ascii_lowercase().as_str() {
-            "png" | "jpg" | "jpeg" | "webp" | "tga" | "svg" => Self::Texture2d,
+            "png" | "jpg" | "jpeg" | "webp" | "tga" | "bmp" | "ppm" | "pgm" | "svg" => {
+                Self::Texture2d
+            }
             "obj" | "fbx" | "gltf" | "glb" => Self::Mesh,
             "wav" | "ogg" | "flac" => Self::Audio,
             "ferscene" | "scene" => Self::Scene,
@@ -149,6 +155,8 @@ pub enum AssetError {
     Decode(String),
     Cooked(String),
     UnknownAsset(AssetId),
+    /// A streaming/background load was cancelled before completion.
+    Cancelled,
 }
 
 impl std::fmt::Display for AssetError {
@@ -159,6 +167,7 @@ impl std::fmt::Display for AssetError {
             Self::Decode(m) => write!(f, "asset decode error: {m}"),
             Self::Cooked(m) => write!(f, "cooked asset error: {m}"),
             Self::UnknownAsset(id) => write!(f, "unknown asset id {id:?}"),
+            Self::Cancelled => write!(f, "asset load cancelled"),
         }
     }
 }
@@ -448,8 +457,536 @@ pub fn import_glb(path: &Path) -> Result<GlbInfo, AssetError> {
     parse_glb(&bytes)
 }
 
+// ---------------------------------------------------------------------------
+// TGA / BMP / PPM importers (hand parsers, bounds-checked)
+// ---------------------------------------------------------------------------
+
+fn decode_pc_pixel(bytes: &[u8], bpp: u8) -> Result<[u8; 4], AssetError> {
+    // BGR(A)/ARGB1555/gray sample -> RGBA, per TGA/BMP conventions.
+    let err = |m: &str| AssetError::Decode(m.to_string());
+    match bpp {
+        32 => Ok([bytes[2], bytes[1], bytes[0], bytes[3]]),
+        24 => Ok([bytes[2], bytes[1], bytes[0], 255]),
+        16 => {
+            let v = u16::from_le_bytes([bytes[0], bytes[1]]);
+            let expand = |c: u16| -> u8 { ((c << 3) | (c >> 2)) as u8 };
+            Ok([
+                expand((v >> 10) & 0x1F),
+                expand((v >> 5) & 0x1F),
+                expand(v & 0x1F),
+                if v & 0x8000 != 0 { 255 } else { 0 },
+            ])
+        }
+        8 => Ok([bytes[0], bytes[0], bytes[0], 255]),
+        other => Err(err(&format!("unsupported bits-per-pixel {other}"))),
+    }
+}
+
+/// Parse a TGA image: types 1/2/3 (colormapped/truecolor/grayscale) and
+/// their RLE counterparts 9/10/11; 8/16/24/32 bpp; both vertical origins
+/// and right-origin flipping honoured. Output is always top-left RGBA8.
+pub fn parse_tga(bytes: &[u8]) -> Result<RawImage, AssetError> {
+    let err = |m: &str| AssetError::Decode(m.to_string());
+    if bytes.len() < 18 {
+        return Err(err("TGA too small"));
+    }
+    let id_len = bytes[0] as usize;
+    let cmap_type = bytes[1];
+    let img_type = bytes[2];
+    let cmap_start = u16::from_le_bytes([bytes[3], bytes[4]]) as usize;
+    let cmap_len = u16::from_le_bytes([bytes[5], bytes[6]]) as usize;
+    let cmap_depth = bytes[7];
+    let width = u16::from_le_bytes([bytes[12], bytes[13]]) as usize;
+    let height = u16::from_le_bytes([bytes[14], bytes[15]]) as usize;
+    let bpp = bytes[16];
+    let descriptor = bytes[17];
+    if width == 0 || height == 0 {
+        return Err(err("TGA has zero dimensions"));
+    }
+    if !matches!(img_type, 1 | 2 | 3 | 9 | 10 | 11) {
+        return Err(AssetError::UnsupportedFormat(format!(
+            "TGA image type {img_type} unsupported"
+        )));
+    }
+    if !matches!(bpp, 8 | 16 | 24 | 32) {
+        return Err(AssetError::UnsupportedFormat(format!(
+            "TGA bpp {bpp} unsupported (8/16/24/32)"
+        )));
+    }
+    let colormapped = matches!(img_type, 1 | 9);
+    let rle = img_type >= 9;
+    let mut pos = 18usize.checked_add(id_len).ok_or_else(|| err("TGA overflow"))?;
+    if pos > bytes.len() {
+        return Err(err("TGA id field extends past file"));
+    }
+    // Color map palette (decoded to RGBA entries).
+    let mut palette: Vec<[u8; 4]> = Vec::new();
+    if cmap_type != 0 {
+        if !matches!(cmap_depth, 15 | 16 | 24 | 32) {
+            return Err(AssetError::UnsupportedFormat(format!(
+                "TGA colormap depth {cmap_depth} unsupported"
+            )));
+        }
+        let entry_bytes = (cmap_depth as usize + 7) / 8;
+        let pal_bpp = if cmap_depth == 15 { 16 } else { cmap_depth };
+        for i in 0..cmap_len {
+            let s = pos + i * entry_bytes;
+            let e = s
+                .checked_add(entry_bytes)
+                .ok_or_else(|| err("TGA colormap overflow"))?;
+            if e > bytes.len() {
+                return Err(err("TGA colormap extends past file"));
+            }
+            let px = if pal_bpp == 15 || pal_bpp == 16 {
+                decode_pc_pixel(&bytes[s..e], 16)?
+            } else {
+                decode_pc_pixel(&bytes[s..e], pal_bpp)?
+            };
+            let _ = cmap_start;
+            palette.push(px);
+        }
+        // Entries before cmap_start are implicit transparent slots.
+        for _ in 0..cmap_start {
+            palette.insert(0, [0, 0, 0, 0]);
+        }
+        pos += cmap_len * entry_bytes;
+    }
+    let index_bytes = (bpp as usize + 7) / 8;
+    let total = width
+        .checked_mul(height)
+        .ok_or_else(|| err("TGA dimensions overflow"))?;
+    let read_pixel = |data: &[u8], at: usize| -> Result<[u8; 4], AssetError> {
+        let e = at
+            .checked_add(index_bytes)
+            .ok_or_else(|| err("TGA pixel overflow"))?;
+        if e > data.len() {
+            return Err(err("TGA pixel data extends past file"));
+        }
+        if colormapped {
+            let idx = match index_bytes {
+                1 => data[at] as usize,
+                2 => u16::from_le_bytes([data[at], data[at + 1]]) as usize,
+                _ => {
+                    return Err(AssetError::UnsupportedFormat(
+                        "TGA colormapped index wider than 16 bits".into(),
+                    ))
+                }
+            };
+            palette
+                .get(idx)
+                .copied()
+                .ok_or_else(|| err("TGA palette index out of range"))
+        } else {
+            decode_pc_pixel(&data[at..e], bpp)
+        }
+    };
+    let mut pixels: Vec<[u8; 4]> = Vec::with_capacity(total);
+    if rle {
+        while pixels.len() < total {
+            if pos >= bytes.len() {
+                return Err(err("TGA RLE data truncated"));
+            }
+            let header = bytes[pos];
+            pos += 1;
+            let count = (header & 0x7F) as usize + 1;
+            if header & 0x80 != 0 {
+                let px = read_pixel(bytes, pos)?;
+                pos += index_bytes;
+                for _ in 0..count {
+                    if pixels.len() >= total {
+                        return Err(err("TGA RLE packet overruns image"));
+                    }
+                    pixels.push(px);
+                }
+            } else {
+                for _ in 0..count {
+                    if pixels.len() >= total {
+                        return Err(err("TGA RLE packet overruns image"));
+                    }
+                    pixels.push(read_pixel(bytes, pos)?);
+                    pos += index_bytes;
+                }
+            }
+        }
+    } else {
+        for i in 0..total {
+            pixels.push(read_pixel(bytes, pos + i * index_bytes)?);
+        }
+    }
+    // File order is bottom-left unless descriptor bit 5 (top) / bit 4 (right).
+    let top_origin = descriptor & 0x20 != 0;
+    let right_origin = descriptor & 0x10 != 0;
+    let mut rgba = vec![0u8; total * 4];
+    for y in 0..height {
+        let src_y = if top_origin { y } else { height - 1 - y };
+        for x in 0..width {
+            let src_x = if right_origin { width - 1 - x } else { x };
+            let px = pixels[src_y * width + src_x];
+            let dst = (y * width + x) * 4;
+            rgba[dst..dst + 4].copy_from_slice(&px);
+        }
+    }
+    Ok(RawImage {
+        width: width as u32,
+        height: height as u32,
+        rgba,
+    })
+}
+
+pub fn import_tga(path: &Path) -> Result<RawImage, AssetError> {
+    let bytes = std::fs::read(path).map_err(io_err)?;
+    parse_tga(&bytes)
+}
+
+/// Parse an uncompressed 24/32 bpp BMP (BITMAPINFOHEADER family).
+/// Bottom-up and top-down (negative height) row orders are supported.
+pub fn parse_bmp(bytes: &[u8]) -> Result<RawImage, AssetError> {
+    let err = |m: &str| AssetError::Decode(m.to_string());
+    if bytes.len() < 54 || &bytes[0..2] != b"BM" {
+        return Err(err("not a BMP file"));
+    }
+    let data_offset = u32::from_le_bytes(bytes[10..14].try_into().unwrap()) as usize;
+    let header_size = u32::from_le_bytes(bytes[14..18].try_into().unwrap());
+    if header_size < 40 {
+        return Err(AssetError::UnsupportedFormat(format!(
+            "BMP header size {header_size} unsupported (need >= 40)"
+        )));
+    }
+    let width_i = i32::from_le_bytes(bytes[18..22].try_into().unwrap());
+    let height_i = i32::from_le_bytes(bytes[22..26].try_into().unwrap());
+    let bpp = u16::from_le_bytes(bytes[28..30].try_into().unwrap());
+    let compression = u32::from_le_bytes(bytes[30..34].try_into().unwrap());
+    if width_i <= 0 || height_i == 0 {
+        return Err(err("BMP has invalid dimensions"));
+    }
+    if compression != 0 || !matches!(bpp, 24 | 32) {
+        return Err(AssetError::UnsupportedFormat(format!(
+            "only uncompressed 24/32bpp BMP supported (bpp={bpp}, compression={compression})"
+        )));
+    }
+    let (width, height, top_down) = (
+        width_i as usize,
+        height_i.unsigned_abs() as usize,
+        height_i < 0,
+    );
+    let row_stride = ((width * bpp as usize / 8) + 3) & !3;
+    let bytes_per_px = (bpp / 8) as usize;
+    let mut rgba = vec![0u8; width * height * 4];
+    for row in 0..height {
+        let src_row = if top_down { row } else { height - 1 - row };
+        let row_start = data_offset
+            .checked_add(src_row * row_stride)
+            .ok_or_else(|| err("BMP offset overflow"))?;
+        for x in 0..width {
+            let s = row_start + x * bytes_per_px;
+            let e = s + bytes_per_px;
+            if e > bytes.len() {
+                return Err(err("BMP pixel data extends past file"));
+            }
+            let px = decode_pc_pixel(&bytes[s..e], bpp)?;
+            let d = (row * width + x) * 4;
+            rgba[d..d + 4].copy_from_slice(&px);
+        }
+    }
+    Ok(RawImage {
+        width: width as u32,
+        height: height as u32,
+        rgba,
+    })
+}
+
+pub fn import_bmp(path: &Path) -> Result<RawImage, AssetError> {
+    let bytes = std::fs::read(path).map_err(io_err)?;
+    parse_bmp(&bytes)
+}
+
+/// Parse binary PPM (P6) / PGM (P5). `maxval` below 255 is rescaled.
+pub fn parse_ppm(bytes: &[u8]) -> Result<RawImage, AssetError> {
+    let err = |m: &str| AssetError::Decode(m.to_string());
+    let mut tokens: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    // Header tokens are ASCII whitespace separated, '#' comments allowed.
+    while tokens.len() < 4 && i < bytes.len() {
+        let b = bytes[i];
+        if b == b'#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if b.is_ascii_whitespace() {
+            i += 1;
+        } else {
+            let start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'#' {
+                i += 1;
+            }
+            tokens.push(String::from_utf8_lossy(&bytes[start..i]).into_owned());
+        }
+    }
+    if tokens.len() < 4 {
+        return Err(err("PPM/PGM header truncated"));
+    }
+    // Exactly one whitespace byte separates header from raster.
+    if i < bytes.len() && (bytes[i] as char).is_whitespace() {
+        i += 1;
+    }
+    let magic = tokens[0].as_str();
+    let width: usize = tokens[1].parse().map_err(|_| err("bad PPM width"))?;
+    let height: usize = tokens[2].parse().map_err(|_| err("bad PPM height"))?;
+    let maxval: u32 = tokens[3].parse().map_err(|_| err("bad PPM maxval"))?;
+    if width == 0 || height == 0 || maxval == 0 || maxval > 65535 {
+        return Err(err("PPM/PGM header values out of range"));
+    }
+    let channels = match magic {
+        "P6" => 3usize,
+        "P5" => 1usize,
+        other => {
+            return Err(AssetError::UnsupportedFormat(format!(
+                "only binary P6/P5 supported, got {other}"
+            )))
+        }
+    };
+    let sample_bytes = if maxval > 255 { 2 } else { 1 };
+    let needed = width
+        .checked_mul(height)
+        .and_then(|n| n.checked_mul(channels * sample_bytes))
+        .ok_or_else(|| err("PPM size overflow"))?;
+    if i + needed > bytes.len() {
+        return Err(err("PPM/PGM raster truncated"));
+    }
+    let scale = |v: u32| -> u8 { ((v * 255 + maxval / 2) / maxval).min(255) as u8 };
+    let read_sample = |at: usize| -> u32 {
+        if sample_bytes == 1 {
+            bytes[at] as u32
+        } else {
+            u16::from_be_bytes([bytes[at], bytes[at + 1]]) as u32
+        }
+    };
+    let mut rgba = vec![0u8; width * height * 4];
+    for px in 0..width * height {
+        let s = i + px * channels * sample_bytes;
+        let d = px * 4;
+        if channels == 3 {
+            rgba[d] = scale(read_sample(s));
+            rgba[d + 1] = scale(read_sample(s + sample_bytes));
+            rgba[d + 2] = scale(read_sample(s + 2 * sample_bytes));
+        } else {
+            let g = scale(read_sample(s));
+            rgba[d] = g;
+            rgba[d + 1] = g;
+            rgba[d + 2] = g;
+        }
+        rgba[d + 3] = 255;
+    }
+    Ok(RawImage {
+        width: width as u32,
+        height: height as u32,
+        rgba,
+    })
+}
+
+pub fn import_ppm(path: &Path) -> Result<RawImage, AssetError> {
+    let bytes = std::fs::read(path).map_err(io_err)?;
+    parse_ppm(&bytes)
+}
+
+fn svg_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    // Naive `name="value"` / `name='value'` extraction inside one tag slice.
+    let bytes = tag.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if tag[i..].starts_with(name) {
+            let after = i + name.len();
+            let rest = tag[after..].trim_start();
+            if let Some(rest) = rest.strip_prefix('=') {
+                let rest = rest.trim_start();
+                let quote = rest.chars().next()?;
+                if quote == '"' || quote == '\'' {
+                    let inner = &rest[1..];
+                    let end = inner.find(quote)?;
+                    return Some(&inner[..end]);
+                }
+                return None;
+            }
+            i = after.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn svg_num(tag: &str, name: &str, default: f32) -> f32 {
+    svg_attr(tag, name)
+        .and_then(|v| {
+            let v = v.trim().trim_end_matches("px");
+            v.parse::<f32>().ok()
+        })
+        .unwrap_or(default)
+}
+
+fn svg_color(value: Option<&str>) -> [u8; 4] {
+    let Some(v) = value else {
+        return [0, 0, 0, 255];
+    };
+    let v = v.trim();
+    if let Some(hex) = v.strip_prefix('#') {
+        let parse2 = |s: &str| u8::from_str_radix(s, 16).unwrap_or(0);
+        return match hex.len() {
+            3 => [
+                parse2(&hex[0..1].repeat(2)),
+                parse2(&hex[1..2].repeat(2)),
+                parse2(&hex[2..3].repeat(2)),
+                255,
+            ],
+            6 => [parse2(&hex[0..2]), parse2(&hex[2..4]), parse2(&hex[4..6]), 255],
+            8 => [
+                parse2(&hex[0..2]),
+                parse2(&hex[2..4]),
+                parse2(&hex[4..6]),
+                parse2(&hex[6..8]),
+            ],
+            _ => [0, 0, 0, 255],
+        };
+    }
+    match v.to_ascii_lowercase().as_str() {
+        "white" => [255, 255, 255, 255],
+        "red" => [255, 0, 0, 255],
+        "green" => [0, 128, 0, 255],
+        "blue" => [0, 0, 255, 255],
+        "yellow" => [255, 255, 0, 255],
+        "cyan" => [0, 255, 255, 255],
+        "magenta" => [255, 0, 255, 255],
+        "orange" => [255, 165, 0, 255],
+        "gray" | "grey" => [128, 128, 128, 255],
+        "transparent" | "none" => [0, 0, 0, 0],
+        _ => [0, 0, 0, 255],
+    }
+}
+
+/// Rasterize the supported SVG subset: a root `width`/`height` (or
+/// `viewBox`) canvas plus `<rect>`/`<circle>`/`<ellipse>` elements with
+/// `fill` (hex or a small named-color set) and `opacity`/`fill-opacity`.
+/// Other elements (path/text/image/gradients/transforms/CSS) are ignored —
+/// convert those sources to PNG in an external tool. Shapes paint in
+/// document order with simple alpha compositing over a transparent canvas.
+pub fn parse_svg_subset(text: &str) -> Result<RawImage, AssetError> {
+    let err = |m: &str| AssetError::Decode(m.to_string());
+    let Some(svg_start) = text.find("<svg") else {
+        return Err(err("SVG: no <svg> root element"));
+    };
+    let root_end = text[svg_start..]
+        .find('>')
+        .map(|e| svg_start + e)
+        .ok_or_else(|| err("SVG: unterminated <svg> tag"))?;
+    let root = &text[svg_start..=root_end];
+    let (mut width, mut height) = (svg_num(root, "width", 0.0), svg_num(root, "height", 0.0));
+    if (width <= 0.0 || height <= 0.0) {
+        if let Some(view_box) = svg_attr(root, "viewBox") {
+            let parts: Vec<&str> = view_box.split_whitespace().collect();
+            if parts.len() == 4 {
+                width = parts[2].parse().unwrap_or(0.0);
+                height = parts[3].parse().unwrap_or(0.0);
+            }
+        }
+    }
+    if width <= 0.0 || height <= 0.0 || width > 16384.0 || height > 16384.0 {
+        return Err(err("SVG: positive width/height (or viewBox) <= 16384 required"));
+    }
+    // Canvas is ceil(width) x ceil(height); viewBox units map 1:1 onto
+    // pixels when width/height came from the viewBox itself.
+    let (w, h) = (width.ceil() as usize, height.ceil() as usize);
+    let mut rgba = vec![0u8; w * h * 4];
+    let blend = |rgba: &mut [u8], px: usize, py: usize, color: [u8; 4], alpha_scale: f32| {
+        let d = (py * w + px) * 4;
+        let a = (color[3] as f32 / 255.0 * alpha_scale).clamp(0.0, 1.0);
+        for c in 0..3 {
+            rgba[d + c] = (color[c] as f32 * a + rgba[d + c] as f32 * (1.0 - a)).round() as u8;
+        }
+        let dst_a = rgba[d + 3] as f32 / 255.0;
+        rgba[d + 3] = ((a + dst_a * (1.0 - a)) * 255.0).round() as u8;
+    };
+    let mut pos = root_end + 1;
+    while let Some(rel) = text[pos..].find('<') {
+        let start = pos + rel;
+        let Some(end_rel) = text[start..].find('>') else {
+            break;
+        };
+        let end = start + end_rel;
+        let tag = &text[start..=end];
+        let body = tag.trim_start_matches('<').trim_start_matches('/');
+        let elem = body
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/');
+        let fill = svg_color(svg_attr(tag, "fill"));
+        let alpha = svg_num(tag, "fill-opacity", svg_num(tag, "opacity", 1.0));
+        match elem {
+            "rect" => {
+                let (x, y) = (svg_num(tag, "x", 0.0), svg_num(tag, "y", 0.0));
+                let (rw, rh) = (svg_num(tag, "width", 0.0), svg_num(tag, "height", 0.0));
+                for py in 0..h {
+                    for px in 0..w {
+                        let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
+                        if fx >= x && fx < x + rw && fy >= y && fy < y + rh {
+                            blend(&mut rgba, px, py, fill, alpha);
+                        }
+                    }
+                }
+            }
+            "circle" => {
+                let (cx, cy, r) = (
+                    svg_num(tag, "cx", 0.0),
+                    svg_num(tag, "cy", 0.0),
+                    svg_num(tag, "r", 0.0),
+                );
+                for py in 0..h {
+                    for px in 0..w {
+                        let dx = px as f32 + 0.5 - cx;
+                        let dy = py as f32 + 0.5 - cy;
+                        if dx * dx + dy * dy <= r * r {
+                            blend(&mut rgba, px, py, fill, alpha);
+                        }
+                    }
+                }
+            }
+            "ellipse" => {
+                let (cx, cy, rx, ry) = (
+                    svg_num(tag, "cx", 0.0),
+                    svg_num(tag, "cy", 0.0),
+                    svg_num(tag, "rx", 0.0),
+                    svg_num(tag, "ry", 0.0),
+                );
+                if rx > 0.0 && ry > 0.0 {
+                    for py in 0..h {
+                        for px in 0..w {
+                            let dx = (px as f32 + 0.5 - cx) / rx;
+                            let dy = (py as f32 + 0.5 - cy) / ry;
+                            if dx * dx + dy * dy <= 1.0 {
+                                blend(&mut rgba, px, py, fill, alpha);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        pos = end + 1;
+    }
+    Ok(RawImage {
+        width: w as u32,
+        height: h as u32,
+        rgba,
+    })
+}
+
+pub fn import_svg(path: &Path) -> Result<RawImage, AssetError> {
+    let text = std::fs::read_to_string(path).map_err(io_err)?;
+    parse_svg_subset(&text)
+}
+
 /// Import by file extension. Formats not listed/decodable in this MVP
-/// (fbx, jpeg, webp, tga, svg, ogg, flac) return UnsupportedFormat honestly.
+/// (fbx, jpeg, webp, ogg, flac) return UnsupportedFormat honestly.
 pub fn import_asset(path: &Path) -> Result<LoadedAsset, AssetError> {
     let ext = path
         .extension()
@@ -458,12 +995,16 @@ pub fn import_asset(path: &Path) -> Result<LoadedAsset, AssetError> {
         .to_ascii_lowercase();
     match ext.as_str() {
         "png" => Ok(LoadedAsset::Texture(import_png(path)?)),
+        "tga" => Ok(LoadedAsset::Texture(import_tga(path)?)),
+        "bmp" => Ok(LoadedAsset::Texture(import_bmp(path)?)),
+        "ppm" | "pgm" => Ok(LoadedAsset::Texture(import_ppm(path)?)),
+        "svg" => Ok(LoadedAsset::Texture(import_svg(path)?)),
         "wav" => Ok(LoadedAsset::Audio(import_wav(path)?)),
         "obj" => Ok(LoadedAsset::Mesh(import_obj(path)?)),
         "glb" => Ok(LoadedAsset::Glb(import_glb(path)?)),
-        "fbx" | "gltf" | "jpg" | "jpeg" | "webp" | "tga" | "svg" | "ogg" | "flac" => {
+        "fbx" | "gltf" | "jpg" | "jpeg" | "webp" | "ogg" | "flac" => {
             Err(AssetError::UnsupportedFormat(format!(
-                "format .{ext} is not imported in this MVP (convert to png/wav/obj/glb)"
+                "format .{ext} needs a dedicated codec crate and is not imported (convert to png/tga/bmp/wav/obj/glb)"
             )))
         }
         _ => Ok(LoadedAsset::Data(std::fs::read(path).map_err(io_err)?)),
@@ -862,12 +1403,43 @@ impl AssetRegistry {
     /// Import on the job system. Ferrum jobs are scoped: the import runs
     /// before this call returns (possibly on a worker), after which the
     /// asset is immediately pollable via [`AssetRegistry::loaded`].
-    /// The parameter exists so loading work stays off the calling thread
-    /// preparation path and can grow into true async streaming later.
     pub fn request_load(
         &mut self,
         path: &str,
         jobs: &ferrum_jobs::JobSystem,
+    ) -> Result<AssetId, AssetError> {
+        self.request_load_inner(path, jobs, ferrum_jobs::JobPriority::Normal, None)
+    }
+
+    /// Like [`AssetRegistry::request_load`] but submitted at the given job
+    /// priority (High drains before Normal/Low on worker threads).
+    pub fn request_load_priority(
+        &mut self,
+        path: &str,
+        jobs: &ferrum_jobs::JobSystem,
+        priority: ferrum_jobs::JobPriority,
+    ) -> Result<AssetId, AssetError> {
+        self.request_load_inner(path, jobs, priority, None)
+    }
+
+    /// Like [`AssetRegistry::request_load`], cooperatively cancelled via
+    /// `token`: if the token is cancelled before the import starts, the
+    /// load fails with [`AssetError::Cancelled`] instead of importing.
+    pub fn request_load_cancellable(
+        &mut self,
+        path: &str,
+        jobs: &ferrum_jobs::JobSystem,
+        token: ferrum_jobs::CancellationToken,
+    ) -> Result<AssetId, AssetError> {
+        self.request_load_inner(path, jobs, ferrum_jobs::JobPriority::Normal, Some(token))
+    }
+
+    fn request_load_inner(
+        &mut self,
+        path: &str,
+        jobs: &ferrum_jobs::JobSystem,
+        priority: ferrum_jobs::JobPriority,
+        token: Option<ferrum_jobs::CancellationToken>,
     ) -> Result<AssetId, AssetError> {
         let id = self.register_path(path);
         let path_buf = Path::new(path).to_path_buf();
@@ -876,8 +1448,12 @@ impl AssetRegistry {
         {
             let slot = std::sync::Arc::clone(&slot);
             jobs.scope(|s| {
-                s.spawn(move || {
-                    *slot.lock().unwrap() = Some(import_asset(&path_buf));
+                s.spawn_priority(priority, move || {
+                    let result = match &token {
+                        Some(t) if t.is_cancelled() => Err(AssetError::Cancelled),
+                        _ => import_asset(&path_buf),
+                    };
+                    *slot.lock().unwrap() = Some(result);
                 });
             });
         }
@@ -923,6 +1499,258 @@ impl AssetRegistry {
             }
         }
         evicted
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Streaming (true background) loader
+// ---------------------------------------------------------------------------
+
+/// Ticket identifying one submitted streaming load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LoadTicket(pub u64);
+
+/// Lifecycle state of one streaming load.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoadState {
+    /// Submitted, waiting in the loader queue.
+    Queued,
+    /// Worker picked it up; import in progress.
+    Loading,
+    /// Import finished and payload stored in the registry.
+    Ready(AssetId),
+    /// Import failed (message is the importer's error display).
+    Failed(String),
+    /// Cancelled via [`StreamingAssetLoader::cancel`] before completion.
+    Cancelled,
+}
+
+impl LoadState {
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, LoadState::Ready(_) | LoadState::Failed(_) | LoadState::Cancelled)
+    }
+}
+
+enum WorkMsg {
+    Load {
+        ticket: LoadTicket,
+        path: String,
+        priority: ferrum_jobs::JobPriority,
+        token: ferrum_jobs::CancellationToken,
+    },
+}
+
+enum DoneMsg {
+    Started(LoadTicket),
+    Finished(LoadTicket, Result<LoadedAsset, AssetError>),
+    Cancelled(LoadTicket),
+}
+
+/// Background streaming loader: one worker thread imports assets off the
+/// game thread while the game keeps running. The registry stays on the
+/// calling thread — [`StreamingAssetLoader::poll`] applies finished imports
+/// into it. Queued loads are picked by priority (High first) whenever the
+/// worker becomes idle; individual loads can be cancelled cooperatively.
+///
+/// This is the streaming path to prefer for level/object streaming;
+/// `request_load*` (scoped jobs) remains the deterministic/testing path.
+pub struct StreamingAssetLoader {
+    registry: AssetRegistry,
+    work_tx: Option<std::sync::mpsc::Sender<WorkMsg>>,
+    done_rx: std::sync::mpsc::Receiver<DoneMsg>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    states: HashMap<LoadTicket, LoadState>,
+    tokens: HashMap<LoadTicket, ferrum_jobs::CancellationToken>,
+    ticket_asset: HashMap<LoadTicket, AssetId>,
+    next_ticket: u64,
+}
+
+impl StreamingAssetLoader {
+    pub fn new() -> Self {
+        let (work_tx, work_rx) = std::sync::mpsc::channel::<WorkMsg>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<DoneMsg>();
+        let worker = std::thread::spawn(move || {
+            loop {
+                let Ok(first) = work_rx.recv() else { break };
+                let mut queue = vec![first];
+                while let Ok(msg) = work_rx.try_recv() {
+                    queue.push(msg);
+                }
+                // Highest priority first (High < Normal < Low by Ord).
+                queue.sort_by_key(|m| match m {
+                    WorkMsg::Load { priority, .. } => *priority,
+                });
+                for msg in queue {
+                    let WorkMsg::Load {
+                        ticket,
+                        path,
+                        token,
+                        ..
+                    } = msg;
+                    if token.is_cancelled() {
+                        let _ = done_tx.send(DoneMsg::Cancelled(ticket));
+                        continue;
+                    }
+                    let _ = done_tx.send(DoneMsg::Started(ticket));
+                    let result = import_asset(Path::new(&path));
+                    let _ = done_tx.send(DoneMsg::Finished(ticket, result));
+                }
+            }
+        });
+        Self {
+            registry: AssetRegistry::new(),
+            work_tx: Some(work_tx),
+            done_rx,
+            worker: Some(worker),
+            states: HashMap::new(),
+            tokens: HashMap::new(),
+            ticket_asset: HashMap::new(),
+            next_ticket: 1,
+        }
+    }
+
+    pub fn registry(&self) -> &AssetRegistry {
+        &self.registry
+    }
+
+    pub fn registry_mut(&mut self) -> &mut AssetRegistry {
+        &mut self.registry
+    }
+
+    /// Queue a load at normal priority; call [`StreamingAssetLoader::submit_priority`] for High/Low.
+    pub fn submit(&mut self, path: &str) -> (LoadTicket, AssetId) {
+        self.submit_priority(path, ferrum_jobs::JobPriority::Normal)
+    }
+
+    /// Queue a background import. The path is registered immediately, so
+    /// the returned [`AssetId`] is stable before the import finishes.
+    pub fn submit_priority(
+        &mut self,
+        path: &str,
+        priority: ferrum_jobs::JobPriority,
+    ) -> (LoadTicket, AssetId) {
+        let asset = self.registry.register_path(path);
+        let ticket = LoadTicket(self.next_ticket);
+        self.next_ticket += 1;
+        let token = ferrum_jobs::CancellationToken::new();
+        self.tokens.insert(ticket, token.clone());
+        self.ticket_asset.insert(ticket, asset);
+        self.states.insert(ticket, LoadState::Queued);
+        if let Some(tx) = &self.work_tx {
+            let _ = tx.send(WorkMsg::Load {
+                ticket,
+                path: path.to_string(),
+                priority,
+                token,
+            });
+        }
+        (ticket, asset)
+    }
+
+    pub fn state(&self, ticket: LoadTicket) -> Option<LoadState> {
+        if let Some(token) = self.tokens.get(&ticket) {
+            if token.is_cancelled() {
+                return Some(LoadState::Cancelled);
+            }
+        }
+        self.states.get(&ticket).cloned()
+    }
+
+    /// Request cancellation of a queued/loading ticket. Returns false for
+    /// unknown or already-terminal tickets. The worker skips imports whose
+    /// token is cancelled before it starts them; an import already running
+    /// is reported as cancelled on completion instead of being stored if
+    /// cancellation arrived first.
+    pub fn cancel(&mut self, ticket: LoadTicket) -> bool {
+        let Some(token) = self.tokens.get(&ticket) else {
+            return false;
+        };
+        if self.states.get(&ticket).is_some_and(|s| s.is_terminal()) {
+            return false;
+        }
+        token.cancel();
+        true
+    }
+
+    /// Apply all completed imports to the registry. Returns how many loads
+    /// reached a terminal state during this poll.
+    pub fn poll(&mut self) -> usize {
+        let mut completed = 0usize;
+        while let Ok(msg) = self.done_rx.try_recv() {
+            match msg {
+                DoneMsg::Started(ticket) => {
+                    if matches!(self.states.get(&ticket), Some(LoadState::Queued)) {
+                        self.states.insert(ticket, LoadState::Loading);
+                    }
+                }
+                DoneMsg::Cancelled(ticket) => {
+                    self.states.insert(ticket, LoadState::Cancelled);
+                    completed += 1;
+                }
+                DoneMsg::Finished(ticket, result) => {
+                    let cancelled = self
+                        .tokens
+                        .get(&ticket)
+                        .is_some_and(|t| t.is_cancelled());
+                    if cancelled {
+                        self.states.insert(ticket, LoadState::Cancelled);
+                        completed += 1;
+                        continue;
+                    }
+                    match (result, self.ticket_asset.get(&ticket).copied()) {
+                        (Ok(asset), Some(asset_id)) => {
+                            if let Some(path) = self.registry.path_of(asset_id).map(str::to_string)
+                            {
+                                let stamp = file_stamp(Path::new(&path));
+                                if let Some(entry) = self.registry.entries.get_mut(&asset_id) {
+                                    entry.loaded = Some(asset);
+                                    entry.stamp = stamp;
+                                }
+                            }
+                            self.states.insert(ticket, LoadState::Ready(asset_id));
+                        }
+                        (Ok(_), None) => {
+                            self.states
+                                .insert(ticket, LoadState::Failed("unknown ticket".into()));
+                        }
+                        (Err(e), _) => {
+                            self.states.insert(ticket, LoadState::Failed(e.to_string()));
+                        }
+                    }
+                    completed += 1;
+                }
+            }
+        }
+        completed
+    }
+
+    /// Number of non-terminal tickets currently tracked.
+    pub fn pending_count(&self) -> usize {
+        self.states.values().filter(|s| !s.is_terminal()).count()
+    }
+
+    /// Stop the worker thread (queued unstarted loads are dropped; poll
+    /// states for them stay Queued — call this only at shutdown).
+    pub fn shutdown(mut self) {
+        self.work_tx.take();
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Default for StreamingAssetLoader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for StreamingAssetLoader {
+    fn drop(&mut self) {
+        self.work_tx.take();
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -1144,5 +1972,132 @@ mod tests {
         assert!(matches!(match_err, Err(AssetError::UnsupportedFormat(_))));
         let match_err = import_asset(Path::new("x.ogg"));
         assert!(matches!(match_err, Err(AssetError::UnsupportedFormat(_))));
+        let match_err = import_asset(Path::new("x.jpg"));
+        assert!(matches!(match_err, Err(AssetError::UnsupportedFormat(_))));
+    }
+
+    fn tga_header(w: u16, h: u16, bpp: u8, img_type: u8, descriptor: u8) -> Vec<u8> {
+        let mut v = vec![0u8; 18];
+        v[2] = img_type;
+        v[12..14].copy_from_slice(&w.to_le_bytes());
+        v[14..16].copy_from_slice(&h.to_le_bytes());
+        v[16] = bpp;
+        v[17] = descriptor;
+        v
+    }
+
+    #[test]
+    fn tga_truecolor_bottom_origin_flips_rows() {
+        // 1x2, 32bpp, descriptor 0 = bottom-left origin: bottom pixel first.
+        let mut bytes = tga_header(1, 2, 32, 2, 0);
+        bytes.extend_from_slice(&[255, 0, 0, 255]); // bottom: blue (BGRA)
+        bytes.extend_from_slice(&[0, 0, 255, 255]); // top: red
+        let img = parse_tga(&bytes).unwrap();
+        assert_eq!((img.width, img.height), (1, 2));
+        assert_eq!(&img.rgba[0..4], &[255u8, 0, 0, 255][..], "top row first");
+        assert_eq!(&img.rgba[4..8], &[0u8, 0, 255, 255][..]);
+    }
+
+    #[test]
+    fn tga_rle_run_packet_expands() {
+        // RLE truecolor 3x1: run packet of 3 red (BGR) pixels.
+        let mut bytes = tga_header(3, 1, 24, 10, 0);
+        bytes.push(0x82);
+        bytes.extend_from_slice(&[0, 0, 255]);
+        let img = parse_tga(&bytes).unwrap();
+        assert_eq!(img.rgba.len(), 12);
+        assert!(img.rgba.chunks_exact(4).all(|p| p == [255, 0, 0, 255]));
+        assert!(parse_tga(&bytes[..5]).is_err());
+    }
+
+    #[test]
+    fn bmp_24bpp_bottom_up_decodes() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"BM");
+        bytes.extend_from_slice(&[0u8; 8]); // file size (unused)
+        bytes.extend_from_slice(&[0u8; 4]); // reserved
+        bytes.extend_from_slice(&54u32.to_le_bytes()); // pixel offset
+        bytes.extend_from_slice(&40u32.to_le_bytes()); // info header size
+        bytes.extend_from_slice(&1i32.to_le_bytes());
+        bytes.extend_from_slice(&1i32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // planes
+        bytes.extend_from_slice(&24u16.to_le_bytes()); // bpp
+        bytes.extend_from_slice(&[0u8; 20]); // compression .. rest
+        assert_eq!(bytes.len(), 54);
+        bytes.extend_from_slice(&[10, 20, 30, 0]); // BGR + row padding
+        let img = parse_bmp(&bytes).unwrap();
+        assert_eq!(img.rgba, vec![30, 20, 10, 255]);
+        assert!(parse_bmp(b"NO" ).is_err());
+    }
+
+    #[test]
+    fn ppm_binary_p6_decodes_and_scales() {
+        let mut bytes = b"P6\n2 1\n255\n".to_vec();
+        bytes.extend_from_slice(&[255, 0, 0, 0, 255, 0]);
+        let img = parse_ppm(&bytes).unwrap();
+        assert_eq!(img.rgba, vec![255, 0, 0, 255, 0, 255, 0, 255]);
+        // maxval 15 rescale: 15 -> 255, 0 -> 0.
+        let mut bytes = b"P5 2 1 15\n".to_vec();
+        bytes.extend_from_slice(&[15, 0]);
+        let img = parse_ppm(&bytes).unwrap();
+        assert_eq!(img.rgba, vec![255, 255, 255, 255, 0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn svg_subset_rasterizes_rect_and_circle() {
+        let svg = r#"<svg width="5" height="2"><rect x="0" y="0" width="2" height="2" fill="#ff0000"/><circle cx="3" cy="1" r="1" fill="blue"/></svg>"#;
+        let img = parse_svg_subset(svg).unwrap();
+        assert_eq!((img.width, img.height), (5, 2));
+        let px = |x: usize, y: usize| &img.rgba[(y * 5 + x) * 4..(y * 5 + x) * 4 + 4];
+        assert_eq!(px(0, 0), &[255, 0, 0, 255]);
+        assert_eq!(px(3, 0), &[0, 0, 255, 255]);
+        assert_eq!(px(4, 1), &[0, 0, 0, 0], "outside shapes stays transparent");
+        assert!(parse_svg_subset("<svg></svg>").is_err());
+        assert!(parse_svg_subset("not svg").is_err());
+    }
+
+    #[test]
+    fn streaming_loader_completes_in_background() {
+        let path = write_temp("stream.mesh.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+        let mut loader = StreamingAssetLoader::new();
+        let (ticket, id) = loader.submit(path.to_str().unwrap());
+        assert!(matches!(
+            loader.state(ticket),
+            Some(LoadState::Queued) | Some(LoadState::Loading)
+        ));
+        assert!(!loader.cancel(LoadTicket(9999)));
+        let mut done = false;
+        for _ in 0..2000 {
+            loader.poll();
+            if matches!(loader.state(ticket), Some(LoadState::Ready(_))) {
+                done = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(done, "streaming load did not finish: {:?}", loader.state(ticket));
+        match loader.registry().loaded(id) {
+            Some(LoadedAsset::Mesh(m)) => assert_eq!(m.positions.len(), 3),
+            other => panic!("expected streamed mesh, got {other:?}"),
+        }
+        assert_eq!(loader.pending_count(), 0);
+        loader.shutdown();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn request_load_priority_and_cancellable() {
+        let path = write_temp("prio.mesh.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+        let jobs = ferrum_jobs::JobSystem::current_thread_only();
+        let mut reg = AssetRegistry::new();
+        let id = reg
+            .request_load_priority(path.to_str().unwrap(), &jobs, ferrum_jobs::JobPriority::High)
+            .unwrap();
+        assert!(reg.is_loaded(id));
+        let token = ferrum_jobs::CancellationToken::new();
+        token.cancel();
+        let err = reg.request_load_cancellable(path.to_str().unwrap(), &jobs, token);
+        assert!(matches!(err, Err(AssetError::Cancelled)), "got {err:?}");
+        let _ = std::fs::remove_file(&path);
     }
 }
