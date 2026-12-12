@@ -16,8 +16,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use winit::event::{MouseButton, TouchPhase};
-use winit::keyboard::KeyCode;
+pub use winit::event::MouseButton;
+use winit::event::TouchPhase;
+pub use winit::keyboard::KeyCode;
 
 /// Semantic gameplay action identifier (games define their own constants).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

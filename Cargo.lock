@@ -999,6 +999,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrum-text"
+version = "2.0.0"
+dependencies = [
+ "ttf-parser",
+]
+
+[[package]]
+name = "ferrum-ui"
+version = "2.0.0"
+dependencies = [
+ "ferrum-input",
+ "ferrum-text",
+]
+
+[[package]]
 name = "ferrum-window"
 version = "2.0.0"
 dependencies = [

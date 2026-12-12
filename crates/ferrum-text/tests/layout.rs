@@ -51,7 +51,9 @@ fn family() -> FontFamily {
 #[test]
 fn loads_real_ttf_and_reports_metrics() {
     let family = family();
-    let face = family.face_for(FontWeight::Regular, ferrum_text::FontStyle::Regular).unwrap();
+    let face = family
+        .face_for(FontWeight::Regular, ferrum_text::FontStyle::Regular)
+        .unwrap();
     let m = face.metrics();
     assert!(m.units_per_em > 0);
     assert!(m.ascender > 0);
@@ -62,7 +64,9 @@ fn loads_real_ttf_and_reports_metrics() {
 #[test]
 fn covers_latin_cyrillic_and_unicode() {
     let family = family();
-    let face = family.face_for(FontWeight::Regular, ferrum_text::FontStyle::Regular).unwrap();
+    let face = family
+        .face_for(FontWeight::Regular, ferrum_text::FontStyle::Regular)
+        .unwrap();
     for ch in ['A', 'z', '0', 'Ж', 'я', 'Ё', '😀'] {
         println!("{ch}: {}", face.has_glyph(ch));
     }
@@ -87,7 +91,10 @@ fn layouts_latin_and_cyrillic_text() {
     let cyrillic = layout_text(&family, "Привет, мир!", &TextFormat::default());
     assert_eq!(cyrillic.glyphs.len(), "Привет, мир!".chars().count());
     assert!(cyrillic.width > 0.0);
-    assert!(cyrillic.glyphs.iter().all(|g| g.glyph_id != 0), "all Cyrillic glyphs resolve");
+    assert!(
+        cyrillic.glyphs.iter().all(|g| g.glyph_id != 0),
+        "all Cyrillic glyphs resolve"
+    );
 }
 
 #[test]
@@ -104,7 +111,10 @@ fn wraps_long_lines_at_spaces() {
         assert!(line.width <= 80.5, "line exceeds max width: {}", line.width);
     }
     // No glyph was lost in wrapping.
-    assert_eq!(layout.glyphs.len(), "the quick brown fox jumps".chars().count());
+    assert_eq!(
+        layout.glyphs.len(),
+        "the quick brown fox jumps".chars().count()
+    );
 }
 
 #[test]
@@ -119,7 +129,22 @@ fn explicit_newlines_and_line_height() {
     assert_eq!(layout.lines.len(), 3);
     let y: Vec<f32> = layout.lines.iter().map(|l| l.baseline).collect();
     assert!(y[0] < y[1] && y[1] < y[2]);
-    assert!((y[1] - y[0] - 40.0).abs() < 0.5, "line height applied: {y:?}");
+    // line_height scales the font's natural line spacing.
+    let natural = layout_text(
+        &family,
+        "one\ntwo\nthree",
+        &TextFormat {
+            line_height: 1.0,
+            ..format.clone()
+        },
+    );
+    let ny: Vec<f32> = natural.lines.iter().map(|l| l.baseline).collect();
+    let step = y[1] - y[0];
+    let natural_step = ny[1] - ny[0];
+    assert!(
+        (step - natural_step * 2.0).abs() < 0.5,
+        "line height applied: {y:?} vs {ny:?}"
+    );
 }
 
 #[test]
@@ -134,7 +159,10 @@ fn alignment_center_right_and_rtl() {
             ..TextFormat::default()
         },
     );
-    assert!(centered.glyphs[3].x > left.glyphs[0].x, "second line centered");
+    assert!(
+        centered.glyphs[3].x > left.glyphs[0].x,
+        "second line centered"
+    );
     let right = layout_text(
         &family,
         "abc\na",
@@ -215,7 +243,10 @@ fn glyph_atlas_packs_and_grows_dirty() {
         .flat_map(|row| (0..entry.width).map(move |col| (row, col)))
         .filter(|&(row, col)| atlas.pixels[((entry.y + row) * 128 + entry.x + col) as usize] > 0)
         .count();
-    assert!(covered > 10, "rasterized 'A' should have coverage, got {covered}");
+    assert!(
+        covered > 10,
+        "rasterized 'A' should have coverage, got {covered}"
+    );
     // A tiny atlas reports full instead of silently dropping the glyph.
     let mut tiny = GlyphAtlas::new(4, 4);
     assert!(tiny.glyph(&family, face_idx, g, 24.0).is_none());

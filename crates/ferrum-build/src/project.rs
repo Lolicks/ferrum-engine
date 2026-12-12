@@ -40,7 +40,9 @@ impl GraphicsBackend {
     pub fn valid_for(self, platform: TargetPlatform) -> bool {
         match platform {
             TargetPlatform::Windows => matches!(self, Self::Dx12 | Self::Dx11 | Self::Null),
-            TargetPlatform::Ios | TargetPlatform::IpadOs => matches!(self, Self::Metal | Self::Null),
+            TargetPlatform::Ios | TargetPlatform::IpadOs => {
+                matches!(self, Self::Metal | Self::Null)
+            }
             TargetPlatform::Headless => self == Self::Null,
         }
     }
@@ -161,14 +163,14 @@ impl ProjectFile {
                 ("build", "profile") => cfg.profile = BuildProfile::parse(value)?,
                 ("build", "entry_scene") => cfg.entry_scene = PathBuf::from(value),
                 ("app", "width") => {
-                    cfg.width = value
-                        .parse()
-                        .map_err(|_| BuildError::Config(format!("line {}: bad width", lineno + 1)))?
+                    cfg.width = value.parse().map_err(|_| {
+                        BuildError::Config(format!("line {}: bad width", lineno + 1))
+                    })?
                 }
                 ("app", "height") => {
-                    cfg.height = value
-                        .parse()
-                        .map_err(|_| BuildError::Config(format!("line {}: bad height", lineno + 1)))?
+                    cfg.height = value.parse().map_err(|_| {
+                        BuildError::Config(format!("line {}: bad height", lineno + 1))
+                    })?
                 }
                 _ => {}
             }
@@ -400,7 +402,10 @@ pub fn run_local_ci(root: &Path) -> Result<Vec<String>, BuildError> {
     let mut failed = Vec::new();
     for (program, args) in [
         ("cargo", vec!["fmt", "--check"]),
-        ("cargo", vec!["clippy", "--all-targets", "--", "-D", "warnings"]),
+        (
+            "cargo",
+            vec!["clippy", "--all-targets", "--", "-D", "warnings"],
+        ),
         ("cargo", vec!["test"]),
     ] {
         let status = std::process::Command::new(program)
@@ -445,8 +450,10 @@ profile = "debug"
 
     #[test]
     fn auto_backend_follows_platform_and_rejects_invalid() {
-        let mut cfg = ProjectFile::default();
-        cfg.target = TargetPlatform::Windows;
+        let mut cfg = ProjectFile {
+            target: TargetPlatform::Windows,
+            ..ProjectFile::default()
+        };
         assert_eq!(cfg.resolve_backend().unwrap(), GraphicsBackend::Dx12);
         cfg.target = TargetPlatform::Ios;
         assert_eq!(cfg.resolve_backend().unwrap(), GraphicsBackend::Metal);
@@ -487,10 +494,18 @@ profile = "debug"
         let dir = std::env::temp_dir().join(format!("ferrum-ci-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(validate_ci_project(&dir).iter().any(|p| p.contains("ferrum.toml")));
+        assert!(
+            validate_ci_project(&dir)
+                .iter()
+                .any(|p| p.contains("ferrum.toml"))
+        );
         std::fs::write(dir.join("ferrum.toml"), "[project]\nname = \"x\"\n").unwrap();
         std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
-        assert!(validate_ci_project(&dir).iter().any(|p| p.contains("workflows")));
+        assert!(
+            validate_ci_project(&dir)
+                .iter()
+                .any(|p| p.contains("workflows"))
+        );
         let path = init_ci(&dir).unwrap();
         assert!(path.exists());
         assert!(init_ci(&dir).is_err(), "must not overwrite existing CI");

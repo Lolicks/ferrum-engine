@@ -198,7 +198,8 @@ impl FontFace {
     /// Horizontal advance of a glyph in font units.
     pub fn advance(&self, glyph: u16) -> u16 {
         let face = self.face();
-        face.glyph_hor_advance(ttf_parser::GlyphId(glyph)).unwrap_or(0)
+        face.glyph_hor_advance(ttf_parser::GlyphId(glyph))
+            .unwrap_or(0)
     }
 
     /// Kerning between two glyphs in font units (legacy `kern` table).
@@ -222,7 +223,14 @@ impl FontFace {
     pub fn glyph_bounds(&self, glyph: u16) -> Option<(f32, f32, f32, f32)> {
         let face = self.face();
         face.glyph_bounding_box(ttf_parser::GlyphId(glyph))
-            .map(|b| (b.x_min as f32, b.y_min as f32, b.x_max as f32, b.y_max as f32))
+            .map(|b| {
+                (
+                    b.x_min as f32,
+                    b.y_min as f32,
+                    b.x_max as f32,
+                    b.y_max as f32,
+                )
+            })
     }
 }
 
@@ -270,7 +278,12 @@ impl FontFamily {
     }
 
     /// First face (primary or fallback) that covers `ch`.
-    pub fn face_covering(&self, ch: char, weight: FontWeight, style: FontStyle) -> Option<&FontFace> {
+    pub fn face_covering(
+        &self,
+        ch: char,
+        weight: FontWeight,
+        style: FontStyle,
+    ) -> Option<&FontFace> {
         let primary = self.face_for(weight, style);
         if let Some(p) = primary {
             if p.has_glyph(ch) {
@@ -359,38 +372,52 @@ pub fn parse_rich_text(input: &str) -> Vec<RichSpan> {
         };
         let tag = &after[..close];
         let consumed = open + 1 + close + 1;
-        let mut recognized = true;
-        match tag {
-            "b" => style.weight = FontWeight::Bold,
-            "/b" => style.weight = FontWeight::Regular,
-            "i" => style.italic = true,
-            "/i" => style.italic = false,
-            _ if tag.starts_with("color=") => {
-                if let Some(c) = Rgba::parse_hex(&tag["color=".len()..]) {
-                    style.color = c;
-                } else {
-                    recognized = false;
-                }
-            }
-            "/color" => style.color = Rgba::WHITE,
-            _ if tag.starts_with("size=") => match tag["size=".len()..].parse::<f32>() {
-                Ok(s) if s > 0.0 => style.size = s,
-                _ => recognized = false,
-            },
-            _ => recognized = false,
+        // Resolve the tag to a style change first: the text before the
+        // tag belongs to the *old* style, so it is flushed before the
+        // change is applied.
+        enum Tag {
+            Weight(FontWeight),
+            Italic(bool),
+            Color(Rgba),
+            Size(f32),
         }
-        if recognized {
-            if !current.is_empty() {
-                spans.push(RichSpan {
-                    text: std::mem::take(&mut current),
-                    style: style.clone(),
-                });
+        let action = match tag {
+            "b" => Some(Tag::Weight(FontWeight::Bold)),
+            "/b" => Some(Tag::Weight(FontWeight::Regular)),
+            "i" => Some(Tag::Italic(true)),
+            "/i" => Some(Tag::Italic(false)),
+            "/color" => Some(Tag::Color(Rgba::WHITE)),
+            _ if tag.starts_with("color=") => {
+                Rgba::parse_hex(&tag["color=".len()..]).map(Tag::Color)
             }
-            rest = &rest[consumed..];
-        } else {
-            // Unknown tag: literal text.
-            current.push('[');
-            rest = &rest[open + 1..];
+            _ if tag.starts_with("size=") => tag["size=".len()..]
+                .parse::<f32>()
+                .ok()
+                .filter(|s| *s > 0.0)
+                .map(Tag::Size),
+            _ => None,
+        };
+        match action {
+            Some(action) => {
+                if !current.is_empty() {
+                    spans.push(RichSpan {
+                        text: std::mem::take(&mut current),
+                        style: style.clone(),
+                    });
+                }
+                match action {
+                    Tag::Weight(w) => style.weight = w,
+                    Tag::Italic(i) => style.italic = i,
+                    Tag::Color(c) => style.color = c,
+                    Tag::Size(s) => style.size = s,
+                }
+                rest = &rest[consumed..];
+            }
+            None => {
+                // Unknown tag: literal text.
+                current.push('[');
+                rest = &rest[open + 1..];
+            }
         }
     }
     current.push_str(rest);
@@ -508,7 +535,14 @@ pub fn layout_rich(family: &FontFamily, spans: &[RichSpan], format: &TextFormat)
     let mut baseline = 0.0f32;
     let mut line_start_glyph = 0usize;
 
-    let default_face = family.face_for(format.weight, if format.italic { FontStyle::Italic } else { FontStyle::Regular });
+    let default_face = family.face_for(
+        format.weight,
+        if format.italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Regular
+        },
+    );
     let scale_units = |face: &FontFace, size: f32| -> f32 {
         let upem = face.metrics().units_per_em.max(1) as f32;
         size / upem
@@ -517,7 +551,8 @@ pub fn layout_rich(family: &FontFamily, spans: &[RichSpan], format: &TextFormat)
         match face {
             Some(f) => {
                 let m = f.metrics();
-                (m.ascender as f32 - m.descender as f32 + m.line_gap as f32) * scale_units(f, size)
+                (m.ascender as f32 - m.descender as f32 + m.line_gap as f32)
+                    * scale_units(f, size)
                     * format.line_height
             }
             None => size * format.line_height,
@@ -549,8 +584,14 @@ pub fn layout_rich(family: &FontFamily, spans: &[RichSpan], format: &TextFormat)
             continue;
         }
         let style = &span.style;
-        let style_font = if style.italic { FontStyle::Italic } else { FontStyle::Regular };
-        let face = family.face_covering(ch, style.weight, style_font).or(default_face);
+        let style_font = if style.italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Regular
+        };
+        let face = family
+            .face_covering(ch, style.weight, style_font)
+            .or(default_face);
         let Some(face) = face else {
             continue;
         };
@@ -581,9 +622,8 @@ pub fn layout_rich(family: &FontFamily, spans: &[RichSpan], format: &TextFormat)
                         y: baseline,
                         baseline,
                     });
-                    let line_height = line_advance(face, style.size);
+                    let line_height = line_advance(Some(face), style.size);
                     baseline += line_height;
-                    pen_x = 0.0;
                     line_start_glyph = glyphs.len();
                     let mut x = 0.0;
                     for mut g in moved {
@@ -718,7 +758,13 @@ impl GlyphAtlas {
     /// via a simple scanline coverage of the outline bounding box, with
     /// shelf packing and dynamic growth is *not* silent: when full, the
     /// caller gets `None` and must recreate a bigger atlas.
-    pub fn glyph(&mut self, family: &FontFamily, face_idx: usize, glyph_id: u16, px_size: f32) -> Option<AtlasEntry> {
+    pub fn glyph(
+        &mut self,
+        family: &FontFamily,
+        face_idx: usize,
+        glyph_id: u16,
+        px_size: f32,
+    ) -> Option<AtlasEntry> {
         let key = (face_idx, glyph_id, px_size.round() as u32);
         if let Some(e) = self.entries.get(&key) {
             return Some(*e);
@@ -810,15 +856,22 @@ fn rasterize_glyph(
             for i in 1..=8 {
                 let t = i as f32 / 8.0;
                 let mt = 1.0 - t;
-                let px = mt * mt * mt * x0 + 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t * x;
-                let py = mt * mt * mt * y0 + 3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t * y;
+                let px = mt * mt * mt * x0
+                    + 3.0 * mt * mt * t * x1
+                    + 3.0 * mt * t * t * x2
+                    + t * t * t * x;
+                let py = mt * mt * mt * y0
+                    + 3.0 * mt * mt * t * y1
+                    + 3.0 * mt * t * t * y2
+                    + t * t * t * y;
                 self.edges.push((self.current.0, self.current.1, px, py));
                 self.current = (px, py);
             }
         }
         fn close(&mut self) {
             if self.current != self.start {
-                self.edges.push((self.current.0, self.current.1, self.start.0, self.start.1));
+                self.edges
+                    .push((self.current.0, self.current.1, self.start.0, self.start.1));
             }
             self.current = self.start;
         }

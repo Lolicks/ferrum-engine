@@ -96,9 +96,13 @@ fn project_command(command: &str, args: &[String]) -> ExitCode {
                 })
                 .map_err(|e| e.to_string())
         }
-        "init" => init_ci(&dir).map(|p| println!("wrote {}", p.display())).map_err(|e| e.to_string()),
+        "init" => init_ci(&dir)
+            .map(|p| println!("wrote {}", p.display()))
+            .map_err(|e| e.to_string()),
         "ci" => match sub.as_str() {
-            "init" => init_ci(&dir).map(|p| println!("wrote {}", p.display())).map_err(|e| e.to_string()),
+            "init" => init_ci(&dir)
+                .map(|p| println!("wrote {}", p.display()))
+                .map_err(|e| e.to_string()),
             "validate" => {
                 let problems = validate_ci_project(&dir);
                 if problems.is_empty() {
@@ -174,10 +178,21 @@ fn project_command(command: &str, args: &[String]) -> ExitCode {
             Ok(cfg) => {
                 println!("ferrum.toml: OK ({})", cfg.name);
                 match cfg.resolve_backend() {
-                    Ok(b) => println!("backend:      {} (valid for {})", b.as_str(), cfg.target.as_str()),
+                    Ok(b) => println!(
+                        "backend:      {} (valid for {})",
+                        b.as_str(),
+                        cfg.target.as_str()
+                    ),
                     Err(e) => eprintln!("backend:      {e}"),
                 }
-                println!("cargo:        {}", std::process::Command::new("cargo").arg("--version").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_else(|_| "not found".into()));
+                println!(
+                    "cargo:        {}",
+                    std::process::Command::new("cargo")
+                        .arg("--version")
+                        .output()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                        .unwrap_or_else(|_| "not found".into())
+                );
                 let problems = validate_ci_project(&dir);
                 for p in &problems {
                     eprintln!("  warning: {p}");
@@ -204,9 +219,7 @@ fn main() -> ExitCode {
         return project_command(command, &args[2..]);
     }
     if !matches!(command, "build" | "cook" | "plan") {
-        eprintln!(
-            "usage: ferrum-build <build|cook|plan|new|init|ci|engine|doctor> [options]"
-        );
+        eprintln!("usage: ferrum-build <build|cook|plan|new|init|ci|engine|doctor> [options]");
         return ExitCode::from(2);
     }
     let mut manifest = PathBuf::from("Cargo.toml");

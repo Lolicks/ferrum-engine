@@ -11,6 +11,7 @@
 //! - Compression extensions (Draco, Meshopt, KTX2) are rejected loudly
 //!   with `UnsupportedFormat` instead of silently producing wrong data.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use crate::AssetError;
@@ -381,8 +382,8 @@ impl Doc {
                 std::str::from_utf8(bytes).map_err(|_| decode_err("glTF JSON is not UTF-8"))?,
             )
         };
-        let root: serde_json::Value = serde_json::from_str(&json_text)
-            .map_err(|e| decode_err(format!("glTF JSON: {e}")))?;
+        let root: serde_json::Value =
+            serde_json::from_str(&json_text).map_err(|e| decode_err(format!("glTF JSON: {e}")))?;
         if let Some(v) = root.pointer("/asset/version").and_then(|v| v.as_str()) {
             if !v.starts_with("2.") {
                 return Err(unsupported(format!("glTF asset version {v} (only 2.x)")));
@@ -525,7 +526,12 @@ impl Doc {
 
         // -- samplers / textures -------------------------------------------
         for s in array(root, "samplers") {
-            let u = |k: &str, d: u32| s.get(k).and_then(|v| v.as_u64()).map(|v| v as u32).unwrap_or(d);
+            let u = |k: &str, d: u32| {
+                s.get(k)
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32)
+                    .unwrap_or(d)
+            };
             model.samplers.push(GlbSampler {
                 mag_filter: u("magFilter", 0),
                 min_filter: u("minFilter", 0),
@@ -536,7 +542,10 @@ impl Doc {
         for t in array(root, "textures") {
             model.textures.push(GlbTexture {
                 name: name_of(t),
-                sampler: t.get("sampler").and_then(|v| v.as_u64()).map(|v| v as usize),
+                sampler: t
+                    .get("sampler")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize),
                 source: t.get("source").and_then(|v| v.as_u64()).map(|v| v as usize),
             });
         }
@@ -573,7 +582,10 @@ impl Doc {
             let mut skin = GlbSkin {
                 name: name_of(s),
                 joints: usize_array(s, "joints"),
-                skeleton: s.get("skeleton").and_then(|v| v.as_u64()).map(|v| v as usize),
+                skeleton: s
+                    .get("skeleton")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize),
                 ..GlbSkin::default()
             };
             if let Some(idx) = s.get("inverseBindMatrices").and_then(|v| v.as_u64()) {
@@ -581,11 +593,14 @@ impl Doc {
                 if flat.len() % 16 != 0 {
                     return Err(decode_err("skin inverse bind matrices not MAT4"));
                 }
-                skin.inverse_bind_matrices = flat.chunks_exact(16).map(|c| {
-                    let mut m = [0.0f32; 16];
-                    m.copy_from_slice(c);
-                    m
-                }).collect();
+                skin.inverse_bind_matrices = flat
+                    .chunks_exact(16)
+                    .map(|c| {
+                        let mut m = [0.0f32; 16];
+                        m.copy_from_slice(c);
+                        m
+                    })
+                    .collect();
             }
             model.skins.push(skin);
         }
@@ -652,7 +667,10 @@ impl Doc {
                     }
                 };
                 anim.channels.push(GlbAnimationChannel {
-                    node: target.get("node").and_then(|v| v.as_u64()).map(|v| v as usize),
+                    node: target
+                        .get("node")
+                        .and_then(|v| v.as_u64())
+                        .map(|v| v as usize),
                     path,
                     interpolation,
                     times,
@@ -701,7 +719,7 @@ fn numbers(v: &serde_json::Value, key: &str) -> Vec<f32> {
 
 fn check_extensions(root: &serde_json::Value) -> Result<(), AssetError> {
     const SUPPORTED: &[&str] = &["KHR_materials_emissive_strength"];
-    let mut check = |obj: &serde_json::Value| -> Result<(), AssetError> {
+    let check = |obj: &serde_json::Value| -> Result<(), AssetError> {
         for ext in obj
             .get("extensions")
             .and_then(|e| e.as_object())
@@ -840,7 +858,10 @@ impl AccessorReader<'_> {
             .ok_or_else(|| unsupported(format!("accessor componentType {component_type}")))?;
         let ncomp = type_components(acc.get("type").and_then(|v| v.as_str()).unwrap_or(""))
             .ok_or_else(|| unsupported("accessor type"))?;
-        let normalized = acc.get("normalized").and_then(|v| v.as_bool()).unwrap_or(false);
+        let normalized = acc
+            .get("normalized")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
         let mut out = vec![0.0f32; count * ncomp];
         if let Some(view) = acc.get("bufferView").and_then(|v| v.as_u64()) {
@@ -891,7 +912,10 @@ impl AccessorReader<'_> {
                 .and_then(|v| v.as_u64())
                 .ok_or_else(|| decode_err("sparse indices without bufferView"))?
                 as usize;
-            let i_off = indices.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let i_off = indices
+                .get("byteOffset")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
             let i_type = indices
                 .get("componentType")
                 .and_then(|v| v.as_u64())
@@ -903,7 +927,10 @@ impl AccessorReader<'_> {
                 .and_then(|v| v.as_u64())
                 .ok_or_else(|| decode_err("sparse values without bufferView"))?
                 as usize;
-            let v_off = values.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let v_off = values
+                .get("byteOffset")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
             let i_data = view_bytes(self.buffers, self.views, i_view)?;
             let v_data = view_bytes(self.buffers, self.views, v_view)?;
             for s in 0..s_count {
@@ -956,9 +983,7 @@ impl AccessorReader<'_> {
 // ---------------------------------------------------------------------------
 
 fn vec3s(flat: &[f32]) -> Vec<[f32; 3]> {
-    flat.chunks_exact(3)
-        .map(|c| [c[0], c[1], c[2]])
-        .collect()
+    flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()
 }
 
 fn parse_primitive(
@@ -978,7 +1003,10 @@ fn parse_primitive(
     let attr = |k: &str| attrs.get(k).and_then(|v| v.as_u64()).map(|v| v as usize);
     let pos_idx = attr("POSITION").ok_or_else(|| decode_err("primitive without POSITION"))?;
     let mut out = GlbPrimitive {
-        material: prim.get("material").and_then(|v| v.as_u64()).map(|v| v as usize),
+        material: prim
+            .get("material")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize),
         mode,
         positions: vec3s(&r.read_f32(pos_idx)?),
         bounds_min: [f32::INFINITY; 3],
@@ -1157,6 +1185,37 @@ fn percent_decode_str(s: &str) -> String {
     String::from_utf8_lossy(&percent_decode(s)).into_owned()
 }
 
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a') as u32 + 26,
+            b'0'..=b'9' => (c - b'0') as u32 + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        })
+    }
+    let mut out = Vec::new();
+    let mut acc: u32 = 0;
+    let mut bits = 0;
+    for &c in s.as_bytes() {
+        if c == b'=' {
+            break;
+        }
+        if c.is_ascii_whitespace() {
+            continue;
+        }
+        acc = (acc << 6) | val(c)?;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1190,7 +1249,7 @@ mod tests {
     #[test]
     fn full_scene_imports_skin_material_and_animation() {
         let mut bin = Vec::new();
-        let mut push_f32 = |bin: &mut Vec<u8>, vals: &[f32]| {
+        let push_f32 = |bin: &mut Vec<u8>, vals: &[f32]| {
             for v in vals {
                 bin.extend_from_slice(&v.to_le_bytes());
             }
@@ -1255,9 +1314,9 @@ mod tests {
                {{\"bufferView\":3,\"componentType\":5121,\"count\":3,\"type\":\"VEC4\"}},\
                {{\"bufferView\":4,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"}},\
                {{\"bufferView\":5,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}},\
-               {{\"bufferView\":6,\"componentType\":5126,\"count\":32,\"type\":\"MAT4\"}},\
+               {{\"bufferView\":6,\"componentType\":5126,\"count\":2,\"type\":\"MAT4\"}},\
                {{\"bufferView\":7,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"}},\
-               {{\"bufferView\":8,\"componentType\":5126,\"count\":6,\"type\":\"VEC3\"}}],\
+               {{\"bufferView\":8,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}}],\
              \"meshes\":[{{\"name\":\"Tri\",\"primitives\":[{{\"attributes\":{{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2,\"JOINTS_0\":3,\"WEIGHTS_0\":4}},\"indices\":5,\"material\":0,\"mode\":4}}]}}],\
              \"materials\":[{{\"name\":\"Gold\",\"pbrMetallicRoughness\":{{\"baseColorFactor\":[1,0.8,0.2,1],\"metallicFactor\":0.9,\"roughnessFactor\":0.3,\"baseColorTexture\":{{\"index\":0}}}},\"alphaMode\":\"MASK\",\"alphaCutoff\":0.25,\"doubleSided\":true,\"emissiveFactor\":[0.1,0.2,0.3]}}],\
              \"textures\":[{{\"source\":0,\"sampler\":0}}],\
@@ -1373,7 +1432,11 @@ mod tests {
             const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
             let mut s = String::new();
             for chunk in data.chunks(3) {
-                let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+                let b = [
+                    chunk[0],
+                    *chunk.get(1).unwrap_or(&0),
+                    *chunk.get(2).unwrap_or(&0),
+                ];
                 let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
                 s.push(T[(n >> 18) as usize & 63] as char);
                 s.push(T[(n >> 12) as usize & 63] as char);
@@ -1439,33 +1502,3 @@ mod tests {
     }
 }
 
-fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    fn val(c: u8) -> Option<u32> {
-        Some(match c {
-            b'A'..=b'Z' => (c - b'A') as u32,
-            b'a'..=b'z' => (c - b'a') as u32 + 26,
-            b'0'..=b'9' => (c - b'0') as u32 + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        })
-    }
-    let mut out = Vec::new();
-    let mut acc: u32 = 0;
-    let mut bits = 0;
-    for &c in s.as_bytes() {
-        if c == b'=' {
-            break;
-        }
-        if c.is_ascii_whitespace() {
-            continue;
-        }
-        acc = (acc << 6) | val(c)?;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
-    }
-    Some(out)
-}

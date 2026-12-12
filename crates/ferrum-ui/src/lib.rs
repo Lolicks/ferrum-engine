@@ -171,8 +171,16 @@ impl LayoutNode {
             .children
             .iter()
             .map(|c| {
-                let fixed = if is_row { c.style.width } else { c.style.height };
-                fixed.unwrap_or(if is_row { c.content_size.0 } else { c.content_size.1 })
+                let fixed = if is_row {
+                    c.style.width
+                } else {
+                    c.style.height
+                };
+                fixed.unwrap_or(if is_row {
+                    c.content_size.0
+                } else {
+                    c.content_size.1
+                })
             })
             .collect();
         let fixed_total: f32 = self
@@ -192,10 +200,7 @@ impl LayoutNode {
         let spare = (main_avail - used).max(0.0);
         let (mut cursor, extra_gap) = match self.style.justify_content {
             JustifyContent::Start => (if is_row { inner.x } else { inner.y }, 0.0),
-            JustifyContent::Center => (
-                if is_row { inner.x } else { inner.y } + spare / 2.0,
-                0.0,
-            ),
+            JustifyContent::Center => (if is_row { inner.x } else { inner.y } + spare / 2.0, 0.0),
             JustifyContent::End => (if is_row { inner.x } else { inner.y } + spare, 0.0),
             JustifyContent::SpaceBetween => (
                 if is_row { inner.x } else { inner.y },
@@ -212,9 +217,17 @@ impl LayoutNode {
                 child_main[i]
             };
             let cross_avail = if is_row { inner.height } else { inner.width };
-            let cross_fixed = if is_row { child.style.height } else { child.style.width };
+            let cross_fixed = if is_row {
+                child.style.height
+            } else {
+                child.style.width
+            };
             let cross_size = cross_fixed.unwrap_or_else(|| {
-                let intrinsic = if is_row { child.content_size.1 } else { child.content_size.0 };
+                let intrinsic = if is_row {
+                    child.content_size.1
+                } else {
+                    child.content_size.0
+                };
                 match self.style.align_items {
                     AlignItems::Stretch => cross_avail.max(intrinsic),
                     _ => intrinsic,
@@ -274,11 +287,24 @@ pub enum UiDrawCommand {
         texture: u32,
     },
     /// Nine-slice panel.
-    NineSlice { rect: Rect, slice: NineSlice, tint: Color },
+    NineSlice {
+        rect: Rect,
+        slice: NineSlice,
+        tint: Color,
+    },
     /// Shaped text run.
-    Text { layout: TextLayout, origin: (f32, f32), color: Color },
+    Text {
+        layout: TextLayout,
+        origin: (f32, f32),
+        color: Color,
+    },
     /// Image (texture id, uv rect).
-    Image { rect: Rect, texture: u32, uv: Rect, tint: Color },
+    Image {
+        rect: Rect,
+        texture: u32,
+        uv: Rect,
+        tint: Color,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -321,7 +347,10 @@ pub enum Widget {
 impl Widget {
     /// Interaction result of a widget during one frame.
     pub fn is_focusable(&self) -> bool {
-        matches!(self, Widget::Button { enabled: true, .. } | Widget::Checkbox { .. } | Widget::Slider { .. })
+        matches!(
+            self,
+            Widget::Button { enabled: true, .. } | Widget::Checkbox { .. } | Widget::Slider { .. }
+        )
     }
 
     fn content_size(&self, style: &UiStyle) -> (f32, f32) {
@@ -329,7 +358,9 @@ impl Widget {
         match self {
             Widget::Label { text } => (text_w(text), style.font_size * 1.2),
             Widget::Button { text, .. } => (text_w(text) + 24.0, style.font_size + 16.0),
-            Widget::Checkbox { label, .. } => (style.font_size + 8.0 + text_w(label), style.font_size + 8.0),
+            Widget::Checkbox { label, .. } => {
+                (style.font_size + 8.0 + text_w(label), style.font_size + 8.0)
+            }
             Widget::Slider { .. } | Widget::Progress { .. } => (160.0, 20.0),
             Widget::Panel { .. } => (0.0, 0.0),
             Widget::Image { .. } => (64.0, 64.0),
@@ -369,18 +400,17 @@ impl UiContext {
     /// Process input edges for focus navigation (Tab/Shift-Tab, arrows,
     /// gamepad d-pad/left stick, Enter/Space activation) and pointer
     /// hover/clicks over the resolved widget rects.
-    pub fn begin_frame(
-        &mut self,
-        input: &InputState,
-        widget_rects: &[Rect],
-        focusable: &[usize],
-    ) {
+    pub fn begin_frame(&mut self, input: &InputState, widget_rects: &[Rect], focusable: &[usize]) {
         self.events = UiEvents::default();
         self.focusable = focusable.to_vec();
         if self.focusable.is_empty() {
             return;
         }
-        let pos = self.focusable.iter().position(|&w| w == self.focus).unwrap_or(0);
+        let pos = self
+            .focusable
+            .iter()
+            .position(|&w| w == self.focus)
+            .unwrap_or(0);
         let mut next = pos;
         let forward = key_edge(input, KeyCode::Tab);
         let backward = key_edge(input, KeyCode::Tab); // reversed below by shift check
@@ -437,13 +467,16 @@ impl UiContext {
         for (i, w) in widgets.iter().enumerate() {
             flat.push(i);
             let (cw, ch) = w.content_size(&self.style);
-            nodes.push(LayoutNode::new(LayoutStyle {
-                direction: FlexDirection::Column,
-                padding: self.style.padding,
-                gap: 4.0,
-                align_items: AlignItems::Stretch,
-                ..LayoutStyle::default()
-            }).with_content_size(cw, ch));
+            nodes.push(
+                LayoutNode::new(LayoutStyle {
+                    direction: FlexDirection::Column,
+                    padding: self.style.padding,
+                    gap: 4.0,
+                    align_items: AlignItems::Stretch,
+                    ..LayoutStyle::default()
+                })
+                .with_content_size(cw, ch),
+            );
         }
         let root = LayoutNode {
             style: LayoutStyle {
@@ -511,7 +544,11 @@ impl UiContext {
                 out.push(UiDrawCommand::Text {
                     layout,
                     origin: (ox, oy),
-                    color: if *enabled { s.text } else { s.text.with_alpha(0.4) },
+                    color: if *enabled {
+                        s.text
+                    } else {
+                        s.text.with_alpha(0.4)
+                    },
                 });
             }
             Widget::Checkbox { label, checked } => {
@@ -547,10 +584,19 @@ impl UiContext {
                 let filled = Rect::new(track.x, track.y, track.width * t, track.height);
                 out.push(UiDrawCommand::Rect {
                     rect: filled,
-                    color: if focused { s.accent } else { s.accent.with_alpha(0.7) },
+                    color: if focused {
+                        s.accent
+                    } else {
+                        s.accent.with_alpha(0.7)
+                    },
                     texture: 0,
                 });
-                let knob = Rect::new(track.x + track.width * t - 6.0, rect.y + rect.height / 2.0 - 6.0, 12.0, 12.0);
+                let knob = Rect::new(
+                    track.x + track.width * t - 6.0,
+                    rect.y + rect.height / 2.0 - 6.0,
+                    12.0,
+                    12.0,
+                );
                 out.push(UiDrawCommand::Rect {
                     rect: knob,
                     color: s.text,
@@ -623,8 +669,16 @@ mod tests {
     #[test]
     fn flex_row_places_children_with_gap_and_padding() {
         let root = LayoutNode::new(style_row())
-            .child(LayoutNode::new(LayoutStyle { width: Some(30.0), height: Some(20.0), ..LayoutStyle::default() }))
-            .child(LayoutNode::new(LayoutStyle { width: Some(50.0), height: Some(20.0), ..LayoutStyle::default() }));
+            .child(LayoutNode::new(LayoutStyle {
+                width: Some(30.0),
+                height: Some(20.0),
+                ..LayoutStyle::default()
+            }))
+            .child(LayoutNode::new(LayoutStyle {
+                width: Some(50.0),
+                height: Some(20.0),
+                ..LayoutStyle::default()
+            }));
         let rects = root.layout(Rect::new(0.0, 0.0, 200.0, 100.0));
         assert_eq!(rects[0].1, Rect::new(0.0, 0.0, 200.0, 100.0));
         let first = rects[1].1;
@@ -638,8 +692,16 @@ mod tests {
     #[test]
     fn flex_grow_shares_leftover_space() {
         let root = LayoutNode::new(style_row())
-            .child(LayoutNode::new(LayoutStyle { grow: 1.0, height: Some(10.0), ..LayoutStyle::default() }))
-            .child(LayoutNode::new(LayoutStyle { grow: 3.0, height: Some(10.0), ..LayoutStyle::default() }));
+            .child(LayoutNode::new(LayoutStyle {
+                grow: 1.0,
+                height: Some(10.0),
+                ..LayoutStyle::default()
+            }))
+            .child(LayoutNode::new(LayoutStyle {
+                grow: 3.0,
+                height: Some(10.0),
+                ..LayoutStyle::default()
+            }));
         let rects = root.layout(Rect::new(0.0, 0.0, 210.0, 50.0));
         // Inner width 200, gap 10 -> leftover 190 split 1:3.
         let a = rects[1].1.width;
@@ -655,8 +717,16 @@ mod tests {
             justify_content: JustifyContent::SpaceBetween,
             ..style_row()
         })
-        .child(LayoutNode::new(LayoutStyle { width: Some(10.0), height: Some(10.0), ..LayoutStyle::default() }))
-        .child(LayoutNode::new(LayoutStyle { width: Some(10.0), height: Some(10.0), ..LayoutStyle::default() }));
+        .child(LayoutNode::new(LayoutStyle {
+            width: Some(10.0),
+            height: Some(10.0),
+            ..LayoutStyle::default()
+        }))
+        .child(LayoutNode::new(LayoutStyle {
+            width: Some(10.0),
+            height: Some(10.0),
+            ..LayoutStyle::default()
+        }));
         let rects = root.layout(Rect::new(0.0, 0.0, 200.0, 50.0));
         assert_eq!(rects[1].1.x, 5.0);
         // Last child ends at the right inner edge.
@@ -666,7 +736,11 @@ mod tests {
             justify_content: JustifyContent::Center,
             ..style_row()
         })
-        .child(LayoutNode::new(LayoutStyle { width: Some(20.0), height: Some(10.0), ..LayoutStyle::default() }));
+        .child(LayoutNode::new(LayoutStyle {
+            width: Some(20.0),
+            height: Some(10.0),
+            ..LayoutStyle::default()
+        }));
         let rects = centered.layout(Rect::new(0.0, 0.0, 200.0, 50.0));
         // Inner width 190, child 20 -> offset (190-20)/2 = 85 + padding 5.
         assert!((rects[1].1.x - 90.0).abs() < 0.01);
@@ -680,8 +754,16 @@ mod tests {
             gap: 4.0,
             ..LayoutStyle::default()
         })
-        .child(LayoutNode::new(LayoutStyle { width: Some(20.0), height: Some(10.0), ..LayoutStyle::default() }))
-        .child(LayoutNode::new(LayoutStyle { width: Some(20.0), height: Some(10.0), ..LayoutStyle::default() }));
+        .child(LayoutNode::new(LayoutStyle {
+            width: Some(20.0),
+            height: Some(10.0),
+            ..LayoutStyle::default()
+        }))
+        .child(LayoutNode::new(LayoutStyle {
+            width: Some(20.0),
+            height: Some(10.0),
+            ..LayoutStyle::default()
+        }));
         let rects = root.layout(Rect::new(0.0, 0.0, 100.0, 100.0));
         assert_eq!(rects[1].1.y, 0.0);
         assert_eq!(rects[2].1.y, 14.0);
@@ -693,7 +775,10 @@ mod tests {
         // Tiny synthetic font is overkill: reuse Arial from the text
         // crate's fixture when present, else an empty family still lays
         // out widgets (text runs are empty but commands are emitted).
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../ferrum-text/tests/fixtures/arial.ttf.b64");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ferrum-text/tests/fixtures/arial.ttf.b64"
+        );
         match std::fs::read_to_string(path) {
             Ok(b64) => {
                 let table: Vec<i8> = (0..128)
@@ -738,15 +823,33 @@ mod tests {
         let fonts = test_font();
         let mut ctx = UiContext::new();
         let widgets = vec![
-            Widget::Label { text: "Score".into() },
-            Widget::Button { text: "Play".into(), enabled: true },
-            Widget::Checkbox { label: "Sound".into(), checked: true },
-            Widget::Slider { value: 0.5, min: 0.0, max: 1.0 },
+            Widget::Label {
+                text: "Score".into(),
+            },
+            Widget::Button {
+                text: "Play".into(),
+                enabled: true,
+            },
+            Widget::Checkbox {
+                label: "Sound".into(),
+                checked: true,
+            },
+            Widget::Slider {
+                value: 0.5,
+                min: 0.0,
+                max: 1.0,
+            },
             Widget::Progress { value: 0.25 },
         ];
         let cmds = ctx.build(&widgets, Rect::new(0.0, 0.0, 320.0, 480.0), &fonts);
-        let rects = cmds.iter().filter(|c| matches!(c, UiDrawCommand::Rect { .. })).count();
-        let texts = cmds.iter().filter(|c| matches!(c, UiDrawCommand::Text { .. })).count();
+        let rects = cmds
+            .iter()
+            .filter(|c| matches!(c, UiDrawCommand::Rect { .. }))
+            .count();
+        let texts = cmds
+            .iter()
+            .filter(|c| matches!(c, UiDrawCommand::Text { .. }))
+            .count();
         assert!(rects >= 4, "rect commands: {rects}");
         assert_eq!(texts, 3, "label + button + checkbox texts");
         // Widgets stack vertically.
@@ -780,11 +883,14 @@ mod tests {
         input.on_key_event(KeyCode::ArrowDown, true);
         ctx.begin_frame(&input, &rects, &focusable);
         assert_eq!(ctx.focus, 2);
+        // A key edge requires a release first: holding does not re-fire.
         input.begin_frame();
+        input.on_key_event(KeyCode::ArrowDown, false);
         input.on_key_event(KeyCode::ArrowDown, true);
         ctx.begin_frame(&input, &rects, &focusable);
         assert_eq!(ctx.focus, 0, "wraps around");
         input.begin_frame();
+        input.on_key_event(KeyCode::ArrowDown, false);
         input.on_key_event(KeyCode::Enter, true);
         ctx.begin_frame(&input, &rects, &focusable);
         assert_eq!(ctx.events.activated, Some(0));
@@ -800,8 +906,20 @@ mod tests {
 
     #[test]
     fn disabled_button_is_not_focusable() {
-        assert!(!Widget::Button { text: "x".into(), enabled: false }.is_focusable());
-        assert!(Widget::Button { text: "x".into(), enabled: true }.is_focusable());
+        assert!(
+            !Widget::Button {
+                text: "x".into(),
+                enabled: false
+            }
+            .is_focusable()
+        );
+        assert!(
+            Widget::Button {
+                text: "x".into(),
+                enabled: true
+            }
+            .is_focusable()
+        );
         assert!(!Widget::Label { text: "x".into() }.is_focusable());
     }
 
