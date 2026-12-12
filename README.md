@@ -37,6 +37,103 @@ cargo run --manifest-path games/simple-3d/Cargo.toml
 
 Управление игрой: **WASD** — движение, **Space** — прыжок, **Shift** — спринт, **правая кнопка мыши** — обзор камеры, **Esc** — выход.
 
+## Для разработчиков
+
+### Подключение
+
+Крейты на crates.io пока не опубликованы — зависимость подключается по path к клону движка:
+
+```toml
+[dependencies]
+ferrum-core = { path = "../ferrum-engine/crates/ferrum-core" }
+# Для оконного рендера через сменные backend'ы:
+ferrum-facade = { path = "../ferrum-engine/crates/ferrum-facade" }
+ferrum-runtime = { path = "../ferrum-engine/crates/ferrum-runtime" }
+ferrum-window = { path = "../ferrum-engine/crates/ferrum-window" }
+winit = "0.30"
+```
+
+### Минимум: ECS-сущность
+
+```rust
+use ferrum_core::ecs::{Component, World};
+use ferrum_core::math::Vec3;
+
+#[derive(Clone, Copy)]
+struct Position(Vec3);
+
+impl Component for Position {
+    const ID: u32 = 1001; // стабильный ID: также есть derive(Component)
+}
+
+fn main() {
+    let mut world = World::new();
+    let player = world.spawn();
+    world.insert(player, Position(Vec3::new(0.0, 1.0, 0.0)));
+
+    if let Some(pos) = world.get::<Position>(player) {
+        println!("player at {:?}", pos.0);
+    }
+}
+```
+
+### Расширение (Level 2)
+
+Расширение регистрирует компоненты, системы и ресурсы — ядро при этом не меняется:
+
+```rust
+use ferrum_extension_api::{
+    Extension, ExtensionContext, ExtensionError, ExtensionInfo, RunContext,
+};
+
+fn integrate(ctx: &mut RunContext, dt: f32) {
+    let _world = ctx.world_mut(); // &mut World: spawn/insert/get_mut
+    let _ = dt;
+}
+
+struct MyExtension;
+
+impl Extension for MyExtension {
+    fn info(&self) -> ExtensionInfo {
+        ExtensionInfo::new("my-extension", "0.1.0")
+    }
+
+    fn register(&self, ctx: &mut ExtensionContext) -> Result<(), ExtensionError> {
+        ctx.register_system("my_system", integrate);
+        Ok(())
+    }
+}
+```
+
+### Оконный рендер: готовые шаблоны
+
+Не пишите цикл с нуля — копируйте ближайший шаблон:
+
+- [`games/simple-3d/src/main.rs`](games/simple-3d/src/main.rs) — полноценная оконная игра: окно → `select_backend` → surface → пайплайны → draw calls.
+- [`examples/headless-demo/src/bin/ferrum-demo-gpu.rs`](examples/headless-demo/src/bin/ferrum-demo-gpu.rs) — минимальный GPU-цикл на N кадров.
+- [`examples/headless-demo/src/main.rs`](examples/headless-demo/src/main.rs) — headless-режим: null-backend, debug-протокол и MCP для ИИ-агентов.
+
+### Сборка и проверка
+
+```sh
+cargo test --workspace                                      # все тесты (нужно для пуша)
+cargo clippy --workspace --all-targets -- -D warnings       # линты как в CI
+cargo fmt --all                                             # форматирование
+cargo run -p ferrum-example-headless --bin ferrum-demo-2d   # демо; также demo-3d и demo-net
+cargo test --manifest-path games/simple-3d/Cargo.toml       # тесты игры
+cargo test -p ferrum-audio --features device                # опционально: реальное аудиоустройство
+python scripts/check_tiers.py                               # правила зависимостей уровней
+```
+
+Требуется стабильный Rust не ниже MSRV 1.85 (nightly запрещён, см. ADR-0001); тулчейн локально не пинится, MSRV проверяет отдельный CI-job.
+
+### Правила разработки
+
+- Семантическое версионирование Core: breaking — только в major; правки фиксируются в `CHANGELOG.md` (Keep a Changelog).
+- Архитектурные решения оформляются ADR в [`docs/adr/`](docs/adr/) до реализации.
+- Зависимости уровней (Core ↛ Extensions/Games) проверяются `scripts/check_tiers.py` в CI.
+- Фиктивных API нет: отсутствующее не изображается готовым — ограничения честно перечислены в `DEVELOPMENT_STATUS.md`.
+
 ## Архитектура
 
 Три уровня с жёсткими правилами зависимостей (проверяются в CI):
