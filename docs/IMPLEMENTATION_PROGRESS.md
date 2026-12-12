@@ -48,7 +48,7 @@ VERIFIED ON HARDWARE / BLOCKED.
 | P26 Profiling | PARTIAL | docs/PERFORMANCE.md (CPU/Facade); GPU-тайминги — где доступны |
 | P27 Diagnostics | PARTIAL | Типизированные ошибки с контекстом; единый код ошибок — по остаточному времени |
 | P28 Testing | IN PROGRESS | Новые тесты по этапам; workflow-валидация — локально (actionlint нет) |
-| P29 Demo games | PARTIAL | simple-3d есть; 2D-демо — после textured pipeline |
+| P29 Demo games | TESTED | simple-2d/simple-3d + headless-демо 2d/3d/net; новое `ferrum-demo-2d-particles` на собственном стеке (sprite batching + частицы) |
 | P30 Benchmarks | TESTED | docs/PERFORMANCE.md обновлён по факту прогонов |
 | P31 Documentation | IN PROGRESS | Все перечисленные документы создаются в этом цикле |
 | P32 Final Release | PLANNED | Версия 2.1.0 (additive facade) после зелёных гейтов |
