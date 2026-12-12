@@ -44,7 +44,7 @@ jobs:
         run: cargo test --workspace --target ${{ matrix.target }}
       - name: Test example game (Level 3 standalone workspace)
         run: cargo test --manifest-path games/example-game/Cargo.toml --target ${{ matrix.target }}
-      - name: Run headless demos (§22: 2D / 3D / netplay, assertion-gated)
+      - name: "Run headless demos (§22: 2D / 3D / netplay, assertion-gated)"
         run: |
           cargo run -p ferrum-example-headless --bin ferrum-demo-2d --target ${{ matrix.target }}
           cargo run -p ferrum-example-headless --bin ferrum-demo-3d --target ${{ matrix.target }}
