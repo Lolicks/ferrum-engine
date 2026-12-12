@@ -1147,6 +1147,14 @@ fn fbx_read_array(cur: &mut FbxCursor, elem_size: usize) -> Result<Vec<u8>, Asse
     let raw_len = count
         .checked_mul(elem_size)
         .ok_or_else(|| decode("FBX array size overflow"))?;
+    // Attacker-controlled count must not drive a preallocation or an
+    // unbounded decompression: cap per-array raw size (256 MiB) and
+    // stop the zlib reader one byte past the expected length — the
+    // exact-length check below rejects anything else.
+    const MAX_FBX_ARRAY_BYTES: usize = 256 * 1024 * 1024;
+    if raw_len > MAX_FBX_ARRAY_BYTES {
+        return Err(decode("FBX array too large"));
+    }
     match encoding {
         0 => {
             if stored.len() != raw_len {
@@ -1158,6 +1166,7 @@ fn fbx_read_array(cur: &mut FbxCursor, elem_size: usize) -> Result<Vec<u8>, Asse
             let mut decoder = flate2::read::ZlibDecoder::new(&stored[..]);
             let mut out = Vec::with_capacity(raw_len);
             decoder
+                .take((raw_len as u64).saturating_add(1))
                 .read_to_end(&mut out)
                 .map_err(|e| decode(&format!("FBX zlib array: {e}")))?;
             if out.len() != raw_len {
@@ -1169,7 +1178,15 @@ fn fbx_read_array(cur: &mut FbxCursor, elem_size: usize) -> Result<Vec<u8>, Asse
     }
 }
 
-fn fbx_parse_node(cur: &mut FbxCursor) -> Result<Option<FbxNode>, AssetError> {
+/// Maximum FBX node nesting depth. Real files nest <20 deep; the cap
+/// turns a crafted deeply-nested file (stack overflow via recursion)
+/// into a controlled Decode error.
+const MAX_FBX_NODE_DEPTH: usize = 64;
+
+fn fbx_parse_node(cur: &mut FbxCursor, depth: usize) -> Result<Option<FbxNode>, AssetError> {
+    if depth > MAX_FBX_NODE_DEPTH {
+        return Err(AssetError::Decode("FBX node nesting too deep".into()));
+    }
     let start = cur.pos;
     let end_offset = cur.u32()? as usize;
     let num_props = cur.u32()? as usize;
@@ -1248,7 +1265,7 @@ fn fbx_parse_node(cur: &mut FbxCursor) -> Result<Option<FbxNode>, AssetError> {
     }
     let mut children = Vec::new();
     while cur.pos < end_offset {
-        match fbx_parse_node(cur)? {
+        match fbx_parse_node(cur, depth + 1)? {
             Some(child) => children.push(child),
             None => break,
         }
@@ -1337,7 +1354,7 @@ fn parse_fbx_binary(bytes: &[u8]) -> Result<MeshData, AssetError> {
     };
     let mut roots = Vec::new();
     while cur.pos < bytes.len() {
-        match fbx_parse_node(&mut cur)? {
+        match fbx_parse_node(&mut cur, 0)? {
             Some(node) => roots.push(node),
             None => break,
         }
@@ -1853,16 +1870,26 @@ pub fn decode_cooked(bytes: &[u8]) -> Result<(AssetKind, LoadedAsset), AssetErro
     let kind = AssetKind::from_u8(bytes[8]).ok_or_else(|| err("unknown cooked kind"))?;
     let compressed = bytes[9] & 1 != 0;
     let payload_len = u32::from_le_bytes(bytes[10..14].try_into().unwrap()) as usize;
-    if bytes.len() < 14 + payload_len {
+    let end = 14usize
+        .checked_add(payload_len)
+        .ok_or_else(|| err("cooked payload size overflow"))?;
+    if bytes.len() < end {
         return Err(err("cooked payload truncated"));
     }
-    let stored = &bytes[14..14 + payload_len];
+    let stored = &bytes[14..end];
     let payload: Vec<u8> = if compressed {
+        // Zip-bomb guard: decompressed payload is capped (512 MiB);
+        // read one byte past the cap to detect overflow definitively.
+        const MAX_COOKED_DECOMPRESSED: usize = 512 * 1024 * 1024;
         let mut decoder = flate2::read::ZlibDecoder::new(stored);
         let mut out = Vec::new();
         decoder
+            .take((MAX_COOKED_DECOMPRESSED + 1) as u64)
             .read_to_end(&mut out)
             .map_err(|e| AssetError::Cooked(format!("zlib decode: {e}")))?;
+        if out.len() > MAX_COOKED_DECOMPRESSED {
+            return Err(err("cooked payload decompressed size exceeds limit"));
+        }
         out
     } else {
         stored.to_vec()
@@ -2752,6 +2779,43 @@ mod tests {
         assert_eq!(mesh.bounds_max, [1.0, 1.0, 0.0]);
         // Truncated binary is a Decode error, not a panic.
         assert!(parse_fbx(&bytes[..bytes.len() - 5]).is_err());
+    }
+
+    #[test]
+    fn fbx_deeply_nested_nodes_are_rejected() {
+        // Аудит-регрессия: рекурсия парсера обязана иметь кап глубины —
+        // crafted-вложенность не должна давать stack overflow (abort).
+        fn level_size(depth: u32) -> usize {
+            // header(13) + name(1) + children + null terminator(13)
+            if depth <= 1 {
+                27
+            } else {
+                14 + level_size(depth - 1) + 13
+            }
+        }
+        fn emit_level(out: &mut Vec<u8>, depth: u32) {
+            let start = out.len();
+            let end = (start + level_size(depth)) as u32;
+            out.extend_from_slice(&end.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes()); // num props
+            out.extend_from_slice(&0u32.to_le_bytes()); // prop bytes
+            out.push(1); // name len
+            out.extend_from_slice(b"X");
+            if depth > 1 {
+                emit_level(out, depth - 1);
+            }
+            out.extend_from_slice(&[0u8; 13]);
+        }
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"Kaydara FBX Binary  \x00\x1a\x00");
+        bytes.extend_from_slice(&7500u32.to_le_bytes());
+        emit_level(&mut bytes, 100);
+        match parse_fbx(&bytes) {
+            Err(AssetError::Decode(msg)) => {
+                assert!(msg.contains("too deep"), "expected depth error, got: {msg}");
+            }
+            other => panic!("expected depth Decode error, got {other:?}"),
+        }
     }
 
     fn tga_header(w: u16, h: u16, bpp: u8, img_type: u8, descriptor: u8) -> Vec<u8> {

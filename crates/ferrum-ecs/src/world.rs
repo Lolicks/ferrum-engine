@@ -243,6 +243,11 @@ pub struct World {
     change_tick: u64,
 }
 
+/// Hard cap on entity slots (records vector length). Bounds memory
+/// that a single crafted id from an untrusted save/scene file can
+/// force the world to allocate: dense records at 4M slots ≈ 64 MiB.
+pub const MAX_ENTITY_SLOTS: usize = 1 << 22;
+
 impl Default for World {
     fn default() -> Self {
         Self::new()
@@ -642,9 +647,18 @@ impl World {
 
     /// Restore an entity with an explicit id/generation (save loading into
     /// a fresh world). Gaps below `id` become permanently reserved dead
-    /// records. Returns None if that id is currently alive.
+    /// records. Returns None if that id is currently alive or at/above
+    /// [`MAX_ENTITY_SLOTS`] (resource-exhaustion guard for untrusted ids).
     pub fn spawn_with_id(&mut self, id: u32, generation: u32) -> Option<Entity> {
         let idx = id as usize;
+        // Records storage is dense by slot id: an attacker-controlled
+        // id (e.g. from a crafted save file) must not force allocation
+        // of billions of records. 4M slots (~64 MiB of records) is far
+        // beyond any realistic live world (spawn() reuses free slots,
+        // so this bounds peak simultaneous entities, not churn).
+        if idx >= MAX_ENTITY_SLOTS {
+            return None;
+        }
         if idx < self.records.len() && self.records[idx].alive {
             return None;
         }

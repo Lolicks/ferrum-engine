@@ -376,6 +376,9 @@ pub enum LoadError {
         current: u32,
     },
     DuplicateEntity(u32),
+    /// Entity id at/above the world's slot cap — crafted files must
+    /// not force dense records allocation proportional to the id.
+    EntityIdOutOfRange(u32),
     TrailingBytes {
         component: Option<ComponentId>,
         remaining: usize,
@@ -404,6 +407,9 @@ impl std::fmt::Display for LoadError {
                 "missing migration for component {component:?}: v{from} -> v{current}"
             ),
             Self::DuplicateEntity(id) => write!(f, "duplicate entity id {id} in save"),
+            Self::EntityIdOutOfRange(id) => {
+                write!(f, "entity id {id} exceeds slot limit in save")
+            }
             Self::TrailingBytes {
                 component,
                 remaining,
@@ -542,6 +548,9 @@ pub fn load_world(bytes: &[u8], registry: &ComponentRegistry) -> Result<World, L
     registry.register_all_in_world(&mut world);
     for _ in 0..entity_count {
         let id = r.read_u32()?;
+        if (id as usize) >= ferrum_core::ecs::MAX_ENTITY_SLOTS {
+            return Err(LoadError::EntityIdOutOfRange(id));
+        }
         let generation = r.read_u32()?;
         let entity = world
             .spawn_with_id(id, generation)
@@ -841,6 +850,24 @@ mod tests {
         assert_eq!(target.get::<PosS>(instance).map(|p| p.x), Some(1.0));
         target.get_mut::<PosS>(instance).unwrap().x = 99.0;
         assert_eq!(loaded.get::<PosS>(child).map(|p| p.x), Some(1.0));
+    }
+
+    #[test]
+    fn load_world_rejects_out_of_range_entity_id() {
+        // Аудит-регрессия: id = u32::MAX в 20-байтном заголовке не
+        // должен заставлять load раздувать плотный слот-массив мира.
+        let mut w = BinWriter::new();
+        w.write_raw(SAVE_MAGIC);
+        w.write_u32(SAVE_VERSION);
+        w.write_u32(1);
+        w.write_u32(u32::MAX);
+        w.write_u32(0);
+        let bytes = w.into_bytes();
+        let reg = registry_v2();
+        assert!(matches!(
+            load_world(&bytes, &reg),
+            Err(LoadError::EntityIdOutOfRange(u32::MAX))
+        ));
     }
 
     #[test]
