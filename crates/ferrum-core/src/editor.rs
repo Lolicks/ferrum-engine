@@ -262,6 +262,7 @@ impl SceneDocument {
             nodes: self.nodes.len(),
             roots: self.roots().len(),
             max_depth: 0,
+            ..DocumentStats::default()
         };
         for node in &self.nodes {
             let depth = self.ancestors(node.id).len();
