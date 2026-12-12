@@ -364,7 +364,9 @@ impl<'a> ParWorld<'a> {
     pub fn for_each<T: Component>(&self, mut f: impl FnMut(&T)) {
         self.check_read::<T>();
         // SAFETY: as `with`; iteration is sequential on this thread.
-        unsafe { &*self.ptr }.iter_component::<T>().for_each(|v| f(v));
+        unsafe { &*self.ptr }
+            .iter_component::<T>()
+            .for_each(|v| f(v));
     }
 
     /// Mutating iteration over all components of one type (sequential
@@ -893,6 +895,13 @@ impl ExtensionHost {
         }
     }
 
+    /// Raw pointer to the lazily created job system.
+    // SAFETY: the pointer is only re-acquired as a shared `&JobSystem`
+    // for `scope` submission; `JobSystem` is internally synchronized
+    // (shared injectors/state behind atomics and channels). The
+    // `jobs` field itself is never mutated while the pointer is used:
+    // lazy init happens here, before any batch runs, and parallel
+    // batches only submit scoped jobs through it.
     fn jobs_ptr(&mut self) -> *mut ferrum_core::jobs::JobSystem {
         if self.jobs.is_none() {
             self.jobs = Some(ferrum_core::jobs::JobSystem::new());

@@ -387,6 +387,10 @@ Resize окна в демо не пересоздаёт surface (фиксиро�
 - `RenderGraphBuilder` — пассы по имени и зависимостям, топологическая
   сортировка, барьеры ресурсов по состояниям. Контракт имён для
   пост-цепочки: `PostChain::pass_descs` (`hdr`, `bloom_a/b`, `swap`).
+  Финальные переходы в `Present` считаются по завершённым состояниям
+  ресурсов (`final_states()`/`present_barriers()`), а не копированием
+  внутрикадровых барьеров; swapchain-ресурсы помечаются
+  `RenderTargetDesc.present = true`.
 - Материалы: `MaterialRegistry` + инстанции с оверрайдами; кэш
   пермутаций по (материал, defines).
 - Свет: `illuminate(scene, N, V, M, material)` (directional/point/spot,
@@ -437,9 +441,14 @@ TGA (truecolor/colormap/gray, uncompressed+RLE, 8/16/24/32 bpp; палитра
 (`<rect>/<circle>/<ellipse>`, `fill`/`opacity`), JPEG/WebP (крейт
 `image`), WAV (PCM16), FLAC/OGG-Vorbis (`symphonia`), OBJ, FBX (бинарный
 v7500+ и ASCII: вершины/полигоны/нормали per-vertex, без UV/материалов),
-GLB (контейнер + JSON). Текстовый glTF — честный `UnsupportedFormat`
-(конвертируйте в GLB). Размеры картинок ограничены капом 512 МиБ RGBA —
-crafted-заголовки дают `Decode`, а не OOM.
+GLB: `parse_glb` — информация о контейнере, `parse_glb_mesh` —
+настоящая геометрия всех примитивов (positions/normals/uv/indices
+u8/u16/u32, страйды, треугольники и strip) в `MeshData` из встроенного
+BIN-буфера; материалы/текстуры/трансформы узлов/скины не импортируются,
+внешние буферы — `UnsupportedFormat`. Текстовый glTF — честный
+`UnsupportedFormat` (конвертируйте в GLB). Размеры картинок ограничены
+капом 512 МиБ RGBA — crafted-заголовки дают `Decode`, а не OOM;
+распаковка cooked/FBX-массивов также ограничена (см. RELEASE_AUDIT).
 
 Cooked-формат `FER1`: `cook(&LoadedAsset, compress)` /
 `decode_cooked(bytes) -> (AssetKind, LoadedAsset)` — версионированный,
