@@ -1049,6 +1049,384 @@ impl Renderer {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 2D sprites (facade ABI 3 textured path)
+// ---------------------------------------------------------------------------
+//
+// CPU-batched textured quads on the stride-32 vertex layout
+// (`POSITION f32x2, TEXCOORD f32x2, COLOR f32x4`, see
+// `ferrum_facade::PipelineDesc::vertex_stride`). Sprites are grouped by
+// texture handle, so each used texture costs exactly one bind + one
+// indexed draw per frame. Coordinates are pixels with the origin at the
+// viewport's top-left corner, y growing downward; `prepare` maps them to
+// NDC (y flipped), optionally rotating each sprite around its center.
+
+use ferrum_facade::{ADDR_CLAMP, BUFFER_INDEX, BUFFER_VERTEX, FILTER_LINEAR, MEMORY_CPU};
+
+/// Byte stride of [`SpriteVertex`] — the textured layout backends expect.
+pub const SPRITE_VERTEX_STRIDE: u32 = 32;
+
+/// One textured quad corner (8 × f32 = 32 bytes, little-endian on upload).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpriteVertex {
+    pub position: [f32; 2],
+    pub uv: [f32; 2],
+    pub color: [f32; 4],
+}
+
+impl SpriteVertex {
+    pub const fn new(position: [f32; 2], uv: [f32; 2], color: [f32; 4]) -> Self {
+        Self {
+            position,
+            uv,
+            color,
+        }
+    }
+}
+
+/// Serialize vertices to the tightly packed little-endian byte layout the
+/// facade buffers expect.
+pub fn sprite_vertices_to_bytes(vertices: &[SpriteVertex]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(vertices.len() * SPRITE_VERTEX_STRIDE as usize);
+    for v in vertices {
+        for component in v.position.iter().chain(v.uv.iter()).chain(v.color.iter()) {
+            out.extend_from_slice(&component.to_le_bytes());
+        }
+    }
+    out
+}
+
+fn indices_to_bytes(indices: &[u32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(indices.len() * 4);
+    for index in indices {
+        out.extend_from_slice(&index.to_le_bytes());
+    }
+    out
+}
+
+/// A single textured quad in pixel coordinates (origin top-left, y down).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sprite {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// UV rectangle: `[u0, v0, u1, v1]`; `(0,0)` is the texture's first
+    /// texel row (top of the uploaded image).
+    pub uv: [f32; 4],
+    pub color: [f32; 4],
+    /// Rotation in radians around the sprite center (positive = clockwise
+    /// in screen space, since y grows downward).
+    pub rotation: f32,
+}
+
+impl Sprite {
+    pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            color: [1.0, 1.0, 1.0, 1.0],
+            rotation: 0.0,
+        }
+    }
+
+    pub const fn with_uv(mut self, u0: f32, v0: f32, u1: f32, v1: f32) -> Self {
+        self.uv = [u0, v0, u1, v1];
+        self
+    }
+
+    pub const fn with_color(mut self, color: [f32; 4]) -> Self {
+        self.color = color;
+        self
+    }
+
+    pub const fn with_rotation(mut self, rotation: f32) -> Self {
+        self.rotation = rotation;
+        self
+    }
+}
+
+/// One contiguous indexed draw: `index_count` indices starting at
+/// `first_index` in [`PreparedSprites::indices`], sampling `texture`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchRun {
+    pub texture: u64,
+    pub first_index: u32,
+    pub index_count: u32,
+}
+
+/// CPU-side geometry produced by [`SpriteBatch::prepare`].
+#[derive(Debug, Default)]
+pub struct PreparedSprites {
+    pub vertices: Vec<SpriteVertex>,
+    pub indices: Vec<u32>,
+    pub runs: Vec<BatchRun>,
+}
+
+/// Accumulates sprites tagged with facade texture handles. `prepare`
+/// groups them by texture (first-appearance order, insertion order kept
+/// within a group) so submission needs one bind per texture.
+#[derive(Debug, Default)]
+pub struct SpriteBatch {
+    items: Vec<(u64, Sprite)>,
+}
+
+impl SpriteBatch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, texture: u64, sprite: Sprite) {
+        self.items.push((texture, sprite));
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Build vertex/index geometry for a viewport of the given pixel size.
+    /// A non-positive or non-finite viewport yields an empty result.
+    pub fn prepare(&self, viewport_width: f32, viewport_height: f32) -> PreparedSprites {
+        let mut out = PreparedSprites::default();
+        if !(viewport_width > 0.0 && viewport_height > 0.0)
+            || !viewport_width.is_finite()
+            || !viewport_height.is_finite()
+        {
+            return out;
+        }
+        // Group by texture, first appearance wins the run order.
+        let mut groups: Vec<(u64, Vec<Sprite>)> = Vec::new();
+        for &(texture, sprite) in &self.items {
+            match groups.iter_mut().find(|(t, _)| *t == texture) {
+                Some((_, sprites)) => sprites.push(sprite),
+                None => groups.push((texture, vec![sprite])),
+            }
+        }
+        for (texture, sprites) in groups {
+            let first_index = out.indices.len() as u32;
+            for sprite in &sprites {
+                let base = out.vertices.len() as u32;
+                let center_x = sprite.x + sprite.width * 0.5;
+                let center_y = sprite.y + sprite.height * 0.5;
+                let (sin, cos) = sprite.rotation.sin_cos();
+                let hw = sprite.width * 0.5;
+                let hh = sprite.height * 0.5;
+                // TL, TR, BR, BL in pixel space (y down), rotated about center.
+                let corners = [
+                    (-hw, -hh, sprite.uv[0], sprite.uv[1]),
+                    (hw, -hh, sprite.uv[2], sprite.uv[1]),
+                    (hw, hh, sprite.uv[2], sprite.uv[3]),
+                    (-hw, hh, sprite.uv[0], sprite.uv[3]),
+                ];
+                for (dx, dy, u, v) in corners {
+                    let px = center_x + dx * cos - dy * sin;
+                    let py = center_y + dx * sin + dy * cos;
+                    out.vertices.push(SpriteVertex::new(
+                        [
+                            px / viewport_width * 2.0 - 1.0,
+                            1.0 - py / viewport_height * 2.0,
+                        ],
+                        [u, v],
+                        sprite.color,
+                    ));
+                }
+                out.indices.extend_from_slice(&[
+                    base,
+                    base + 1,
+                    base + 2,
+                    base,
+                    base + 2,
+                    base + 3,
+                ]);
+            }
+            out.runs.push(BatchRun {
+                texture,
+                first_index,
+                index_count: out.indices.len() as u32 - first_index,
+            });
+        }
+        out
+    }
+}
+
+/// GPU-side sprite submission over a loaded backend: owns the textured
+/// pipeline, a linear-clamp sampler and growable vertex/index buffers.
+/// Call [`SpriteRenderer::draw`] between `begin_frame`/`end_frame`, and
+/// [`SpriteRenderer::destroy`] (with the same backend) before unloading it.
+pub struct SpriteRenderer {
+    pipeline: u64,
+    sampler: u64,
+    vertex_buffer: u64,
+    index_buffer: u64,
+    capacity_vertices: usize,
+    capacity_indices: usize,
+}
+
+impl SpriteRenderer {
+    pub fn new(
+        backend: &ferrum_runtime::LoadedBackend,
+        capacity_sprites: usize,
+    ) -> Result<Self, FacadeError> {
+        let pipeline = backend.create_pipeline(&ferrum_facade::PipelineDesc {
+            vertex_stride: SPRITE_VERTEX_STRIDE,
+            ..Default::default()
+        })?;
+        let sampler = match backend.create_sampler(&ferrum_facade::SamplerDesc {
+            filter: FILTER_LINEAR,
+            address: ADDR_CLAMP,
+            reserved: [0; 2],
+        }) {
+            Ok(sampler) => sampler,
+            Err(e) => {
+                let _ = backend.destroy_pipeline(pipeline);
+                return Err(e);
+            }
+        };
+        let mut renderer = Self {
+            pipeline,
+            sampler,
+            vertex_buffer: 0,
+            index_buffer: 0,
+            capacity_vertices: 0,
+            capacity_indices: 0,
+        };
+        if let Err(e) = renderer.ensure_capacity(
+            backend,
+            capacity_sprites.saturating_mul(4),
+            capacity_sprites.saturating_mul(6),
+        ) {
+            renderer.destroy_resources(backend);
+            return Err(e);
+        }
+        Ok(renderer)
+    }
+
+    fn create_buffers(
+        &mut self,
+        backend: &ferrum_runtime::LoadedBackend,
+        vertices: usize,
+        indices: usize,
+    ) -> Result<(), FacadeError> {
+        let vertex_buffer = backend.create_buffer(&ferrum_facade::BufferDesc {
+            size: (vertices.max(4) as u64) * SPRITE_VERTEX_STRIDE as u64,
+            usage: BUFFER_VERTEX,
+            memory: MEMORY_CPU,
+        })?;
+        let index_buffer = match backend.create_buffer(&ferrum_facade::BufferDesc {
+            size: (indices.max(6) as u64) * 4,
+            usage: BUFFER_INDEX,
+            memory: MEMORY_CPU,
+        }) {
+            Ok(buffer) => buffer,
+            Err(e) => {
+                let _ = backend.destroy_buffer(vertex_buffer);
+                return Err(e);
+            }
+        };
+        self.vertex_buffer = vertex_buffer;
+        self.index_buffer = index_buffer;
+        self.capacity_vertices = vertices.max(4);
+        self.capacity_indices = indices.max(6);
+        Ok(())
+    }
+
+    fn ensure_capacity(
+        &mut self,
+        backend: &ferrum_runtime::LoadedBackend,
+        vertices: usize,
+        indices: usize,
+    ) -> Result<(), FacadeError> {
+        if vertices <= self.capacity_vertices && indices <= self.capacity_indices {
+            return Ok(());
+        }
+        let needed_vertices = vertices.max(self.capacity_vertices.saturating_mul(2));
+        let needed_indices = indices.max(self.capacity_indices.saturating_mul(2));
+        if self.vertex_buffer != 0 {
+            let _ = backend.destroy_buffer(self.vertex_buffer);
+            self.vertex_buffer = 0;
+        }
+        if self.index_buffer != 0 {
+            let _ = backend.destroy_buffer(self.index_buffer);
+            self.index_buffer = 0;
+        }
+        self.capacity_vertices = 0;
+        self.capacity_indices = 0;
+        self.create_buffers(backend, needed_vertices, needed_indices)
+    }
+
+    /// Upload and draw the batch (one indexed draw per texture run).
+    /// Returns the number of runs drawn. Must be called inside a frame.
+    pub fn draw(
+        &mut self,
+        backend: &ferrum_runtime::LoadedBackend,
+        surface: u64,
+        viewport_width: f32,
+        viewport_height: f32,
+        batch: &SpriteBatch,
+    ) -> Result<usize, FacadeError> {
+        let prepared = batch.prepare(viewport_width, viewport_height);
+        if prepared.runs.is_empty() {
+            return Ok(0);
+        }
+        self.ensure_capacity(
+            backend,
+            prepared.vertices.len(),
+            prepared.indices.len(),
+        )?;
+        let vertex_bytes = sprite_vertices_to_bytes(&prepared.vertices);
+        backend.buffer_upload(self.vertex_buffer, &vertex_bytes, 0)?;
+        let index_bytes = indices_to_bytes(&prepared.indices);
+        backend.buffer_upload(self.index_buffer, &index_bytes, 0)?;
+        backend.bind_pipeline(self.pipeline)?;
+        backend.bind_vertex_buffer(self.vertex_buffer)?;
+        backend.bind_index_buffer(self.index_buffer)?;
+        let mut calls = 0usize;
+        for run in &prepared.runs {
+            backend.bind_texture(run.texture, self.sampler)?;
+            backend.draw_indexed(surface, run.index_count, run.first_index)?;
+            calls += 1;
+        }
+        Ok(calls)
+    }
+
+    fn destroy_resources(&mut self, backend: &ferrum_runtime::LoadedBackend) {
+        if self.vertex_buffer != 0 {
+            let _ = backend.destroy_buffer(self.vertex_buffer);
+            self.vertex_buffer = 0;
+        }
+        if self.index_buffer != 0 {
+            let _ = backend.destroy_buffer(self.index_buffer);
+            self.index_buffer = 0;
+        }
+        if self.pipeline != 0 {
+            let _ = backend.destroy_pipeline(self.pipeline);
+            self.pipeline = 0;
+        }
+        if self.sampler != 0 {
+            let _ = backend.destroy_sampler(self.sampler);
+            self.sampler = 0;
+        }
+    }
+
+    /// Release GPU resources (call before unloading the backend; the
+    /// backend's own shutdown also drops them, this is the clean path).
+    pub fn destroy(&mut self, backend: &ferrum_runtime::LoadedBackend) {
+        self.destroy_resources(backend);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1476,5 +1854,111 @@ mod tests {
         };
         assert_eq!(flat.pass_descs().len(), 1);
         assert_eq!(flat.pass_descs()[0].name, "composite");
+    }
+
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-5
+    }
+
+    #[test]
+    fn sprite_prepare_empty_and_bad_viewport() {
+        let batch = SpriteBatch::new();
+        let prepared = batch.prepare(800.0, 600.0);
+        assert!(prepared.vertices.is_empty() && prepared.runs.is_empty());
+        let mut batch = SpriteBatch::new();
+        batch.push(7, Sprite::new(0.0, 0.0, 10.0, 10.0));
+        assert!(batch.prepare(0.0, 100.0).vertices.is_empty());
+        assert!(batch.prepare(100.0, f32::NAN).vertices.is_empty());
+        assert_eq!(batch.len(), 1);
+        batch.clear();
+        assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn sprite_prepare_fullscreen_quad_ndc() {
+        let mut batch = SpriteBatch::new();
+        batch.push(
+            7,
+            Sprite::new(0.0, 0.0, 200.0, 100.0).with_uv(0.25, 0.5, 0.75, 1.0),
+        );
+        let prepared = batch.prepare(200.0, 100.0);
+        assert_eq!(prepared.vertices.len(), 4);
+        assert_eq!(prepared.indices, vec![0, 1, 2, 0, 2, 3]);
+        assert_eq!(
+            prepared.runs,
+            vec![BatchRun {
+                texture: 7,
+                first_index: 0,
+                index_count: 6
+            }]
+        );
+        // TL, TR, BR, BL — y flipped from pixel space, uv preserved.
+        let expected_pos = [[-1.0, 1.0], [1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]];
+        let expected_uv = [[0.25, 0.5], [0.75, 0.5], [0.75, 1.0], [0.25, 1.0]];
+        for ((vertex, pos), uv) in prepared
+            .vertices
+            .iter()
+            .zip(expected_pos.iter())
+            .zip(expected_uv.iter())
+        {
+            assert!(approx(vertex.position[0], pos[0]) && approx(vertex.position[1], pos[1]));
+            assert_eq!(vertex.uv, *uv);
+            assert_eq!(vertex.color, [1.0, 1.0, 1.0, 1.0]);
+        }
+    }
+
+    #[test]
+    fn sprite_prepare_rotation_quarter_turn() {
+        let mut batch = SpriteBatch::new();
+        batch.push(
+            3,
+            Sprite::new(40.0, 40.0, 20.0, 10.0).with_rotation(std::f32::consts::FRAC_PI_2),
+        );
+        let prepared = batch.prepare(100.0, 100.0);
+        // TL local (-10,-5) rotated +90° -> (5,-10); center pixel (50,45)
+        // -> pixel (55,35) -> NDC (0.1, 0.3).
+        let tl = prepared.vertices[0].position;
+        assert!(approx(tl[0], 0.1) && approx(tl[1], 0.3), "tl={tl:?}");
+    }
+
+    #[test]
+    fn sprite_prepare_groups_by_texture() {
+        let mut batch = SpriteBatch::new();
+        batch.push(10, Sprite::new(0.0, 0.0, 8.0, 8.0));
+        batch.push(20, Sprite::new(8.0, 0.0, 8.0, 8.0));
+        batch.push(10, Sprite::new(16.0, 0.0, 8.0, 8.0));
+        let prepared = batch.prepare(64.0, 64.0);
+        assert_eq!(prepared.vertices.len(), 12);
+        assert_eq!(prepared.indices.len(), 18);
+        assert_eq!(
+            prepared.runs,
+            vec![
+                BatchRun {
+                    texture: 10,
+                    first_index: 0,
+                    index_count: 12
+                },
+                BatchRun {
+                    texture: 20,
+                    first_index: 12,
+                    index_count: 6
+                },
+            ]
+        );
+        // Texture 10's second sprite follows its first in the vertex buffer.
+        assert_eq!(prepared.indices[6], 4);
+    }
+
+    #[test]
+    fn sprite_vertex_bytes_layout() {
+        let bytes = sprite_vertices_to_bytes(&[SpriteVertex::new(
+            [1.0, -2.0],
+            [0.5, 0.25],
+            [1.0, 0.0, 0.0, 1.0],
+        )]);
+        assert_eq!(bytes.len(), SPRITE_VERTEX_STRIDE as usize);
+        let first = f32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        let second = f32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        assert_eq!((first, second), (1.0, -2.0));
     }
 }

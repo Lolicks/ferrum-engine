@@ -16,6 +16,13 @@
 //!   (scoped jobs complete before the call returns — poll afterwards).
 //! - Hot reload: `reload_if_changed` compares file stamp (len+mtime).
 
+pub mod gltf;
+pub use gltf::{
+    GlbAlphaMode, GlbAnimation, GlbAnimationChannel, GlbAnimationPath, GlbImage, GlbMaterial,
+    GlbMesh, GlbModel, GlbMorphTarget, GlbNode, GlbPrimitive, GlbSampler, GlbScene, GlbSkin,
+    GlbTexture, GlbTextureRef, import_glb_scene, parse_glb_scene,
+};
+
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::Path;

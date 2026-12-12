@@ -1,0 +1,30 @@
+# Ferrum game CI: calls the reusable workflow from the engine repository.
+# Pin `@v2` to a tag, or a commit SHA for maximum reproducibility.
+name: Ferrum Game Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+# `contents: read` is enough for builds. For tag-triggered GitHub Releases
+# (create_release: true) the caller must grant `contents: write` here.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: Lolicks/ferrum-engine/.github/workflows/ferrum-build.yml@v2
+    with:
+      project_path: "."
+      build_windows: true
+      build_ios: true
+      build_dx12: true
+      build_dx11: true
+      build_profile: release
+      run_tests: true
+      validate_assets: true
+      compile_shaders: true
+    secrets: inherit

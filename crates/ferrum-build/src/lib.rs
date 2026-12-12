@@ -9,6 +9,12 @@
 //!   unsupported formats are reported as skipped, not silently dropped.
 //! - [`run_build`]: cook, then execute the planned cargo command.
 
+pub mod project;
+pub use project::{
+    GraphicsBackend, ProjectFile, TargetPlatform, Template, create_project, init_ci, run_local_ci,
+    validate_ci_project,
+};
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

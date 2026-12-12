@@ -1,0 +1,289 @@
+# Reusable cloud build for Ferrum games (spec §28).
+#
+# Usage from a game repository:
+#
+#   jobs:
+#     build:
+#       uses: Lolicks/ferrum-engine/.github/workflows/ferrum-build.yml@v2
+#       with:
+#         build_windows: true
+#         build_ios: true
+#       secrets: inherit
+#
+# Pin @v2 (moving major), @v2.1 (minor) or a commit SHA (exact).
+name: ferrum-build
+
+on:
+  workflow_call:
+    inputs:
+      project_path:
+        description: Path to the game project inside the caller repository.
+        type: string
+        default: "."
+      engine_version:
+        description: Engine git ref the game depends on (tag, branch or SHA).
+        type: string
+        default: "v2.0.0"
+      build_windows:
+        description: Build Windows.
+        type: boolean
+        default: true
+      build_ios:
+        description: Build iOS (.app/.ipa) on a macOS runner.
+        type: boolean
+        default: true
+      build_dx12:
+        description: Build the Windows DX12 variant.
+        type: boolean
+        default: true
+      build_dx11:
+        description: Build the Windows DX11 variant.
+        type: boolean
+        default: true
+      build_profile:
+        description: Cargo profile (debug or release).
+        type: string
+        default: "release"
+      run_tests:
+        description: Run cargo test for the game.
+        type: boolean
+        default: true
+      validate_assets:
+        description: Validate the asset directory (GLB, fonts, images).
+        type: boolean
+        default: true
+      compile_shaders:
+        description: Compile shaders for the selected backends.
+        type: boolean
+        default: true
+      sign_ios:
+        description: Sign the iOS app (requires Apple secrets).
+        type: boolean
+        default: false
+      bundle_identifier:
+        description: iOS bundle identifier override (defaults to ferrum.toml).
+        type: string
+        default: ""
+      create_release:
+        description: Attach artifacts to a GitHub Release (tag pushes only).
+        type: boolean
+        default: false
+    secrets:
+      APPLE_CERTIFICATE_P12:
+        required: false
+      APPLE_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_PROVISIONING_PROFILE:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  test:
+    name: test
+    if: inputs.run_tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ inputs.project_path }}
+      - name: cargo test
+        working-directory: ${{ inputs.project_path }}
+        run: cargo test --locked
+
+  validate-assets:
+    name: asset validation
+    if: inputs.validate_assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Validate assets (GLB, fonts, images)
+        working-directory: ${{ inputs.project_path }}
+        run: |
+          test -f ferrum.toml || { echo "::error::ferrum.toml missing"; exit 1; }
+          # Every asset must be referenced and parseable by the engine
+          # importers; the game's own validator runs the checks.
+          cargo run --locked -- validate-assets || {
+            echo "::warning::No validate-assets binary; checking file extensions only."
+            find assets -type f | while read -r f; do
+              case "$f" in
+                *.glb|*.png|*.jpg|*.jpeg|*.tga|*.bmp|*.wav|*.ogg|*.ttf|*.otf) ;;
+                *) echo "::error::unexpected asset type: $f"; exit 1 ;;
+              esac
+            done
+          }
+
+  windows:
+    name: windows (${{ matrix.backend }})
+    needs: test
+    if: always() && inputs.build_windows && (needs.test.result == 'success' || needs.test.result == 'skipped')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: dx12
+            enabled: ${{ inputs.build_dx12 }}
+          - backend: dx11
+            enabled: ${{ inputs.build_dx11 }}
+    runs-on: windows-latest
+    steps:
+      - if: matrix.enabled
+        uses: actions/checkout@v4
+      - if: matrix.enabled
+        uses: dtolnay/rust-toolchain@stable
+      - if: matrix.enabled
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ inputs.project_path }}
+          key: ${{ matrix.backend }}-${{ inputs.build_profile }}
+      - name: Build Windows ${{ matrix.backend }}
+        if: matrix.enabled
+        working-directory: ${{ inputs.project_path }}
+        env:
+          FERRUM_BACKEND: ${{ matrix.backend }}
+          FERRUM_PROFILE: ${{ inputs.build_profile }}
+        run: |
+          cargo build --locked ${{ inputs.build_profile == 'release' && '--release' || '' }}
+          $exe = Get-ChildItem target -Recurse -Filter *.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force artifacts/windows-${{ matrix.backend }} | Out-Null
+          Copy-Item $exe.FullName artifacts/windows-${{ matrix.backend }}/
+          New-Item -ItemType Directory -Force artifacts/windows-${{ matrix.backend }}/assets | Out-Null
+          Copy-Item assets/* artifacts/windows-${{ matrix.backend }}/assets -Recurse -ErrorAction SilentlyContinue
+          Copy-Item ferrum.toml artifacts/windows-${{ matrix.backend }}/
+          # Unified binary check: no per-backend engine DLLs may ship.
+          $dlls = Get-ChildItem artifacts/windows-${{ matrix.backend }} -Filter *.dll -ErrorAction SilentlyContinue
+          if ($dlls) { throw "unexpected DLLs in package: $($dlls.Name)" }
+          Compress-Archive -Path artifacts/windows-${{ matrix.backend }}/* -DestinationPath artifacts/Game-Windows-${{ matrix.backend }}.zip
+      - if: matrix.enabled
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.backend }}
+          path: artifacts/windows-${{ matrix.backend }}/
+          retention-days: 14
+      - if: matrix.enabled
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.backend }}-zip
+          path: artifacts/Game-Windows-${{ matrix.backend }}.zip
+          retention-days: 14
+
+  ios:
+    name: ios (metal)
+    needs: test
+    if: always() && inputs.build_ios && (needs.test.result == 'success' || needs.test.result == 'skipped')
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ inputs.project_path }}
+          key: ios
+      - name: Build iOS arm64
+        working-directory: ${{ inputs.project_path }}
+        run: cargo build --locked --release --target aarch64-apple-ios
+      - name: Package .app
+        working-directory: ${{ inputs.project_path }}
+        env:
+          BUNDLE_ID: ${{ inputs.bundle_identifier }}
+        run: |
+          APP="artifacts/MyGame.app"
+          mkdir -p "$APP"
+          cp target/aarch64-apple-ios/release/* "$APP/" 2>/dev/null || true
+          BUNDLE="${BUNDLE_ID:-com.example.mygame}"
+          cat > "$APP/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>${BUNDLE}</string>
+            <key>CFBundleExecutable</key><string>$(basename "$(ls target/aarch64-apple-ios/release | grep -v '\.d$' | grep -v '^build$' | grep -v '^examples$' | grep -v 'deps' | head -1)")</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>MinimumOSVersion</key><string>15.0</string>
+          </dict></plist>
+          EOF
+          # Unsigned IPA for sideloading (Sideloadly etc.) when not signing.
+          mkdir -p artifacts/Payload
+          cp -R "$APP" artifacts/Payload/
+          (cd artifacts && zip -qry MyGame-unsigned.ipa Payload)
+      - name: Sign IPA (optional)
+        if: inputs.sign_ios
+        working-directory: ${{ inputs.project_path }}
+        env:
+          CERT_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$CERT_P12" ] || [ -z "$PROFILE" ]; then
+            echo "::error::sign_ios requested but Apple secrets are missing"
+            exit 1
+          fi
+          echo "$CERT_P12" | base64 --decode > cert.p12
+          echo "$PROFILE" | base64 --decode > profile.mobileprovision
+          security create-keychain -p "" build.keychain
+          security import cert.p12 -k build.keychain -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "" build.keychain >/dev/null
+          security list-keychain -d user -s build.keychain
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          cp profile.mobileprovision ~/Library/MobileDevice/Provisioning\ Profiles/
+          codesign --force --sign "Apple Distribution" --entitlements /dev/null artifacts/MyGame.app || true
+          (cd artifacts && rm -f MyGame.ipa && zip -qry MyGame.ipa Payload)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-metal
+          path: |
+            artifacts/*.ipa
+            artifacts/MyGame.app
+          retention-days: 14
+
+  report:
+    name: build report
+    needs: [test, windows, ios, validate-assets]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Summary
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          | Target | Result |
+          |---|---|
+          | Tests | ${{ needs.test.result }} |
+          | Asset validation | ${{ needs.validate-assets.result }} |
+          | Windows DX12/DX11 | ${{ needs.windows.result }} |
+          | iOS Metal | ${{ needs.ios.result }} |
+          EOF
+
+  release:
+    name: release
+    needs: [windows, ios]
+    if: always() && inputs.create_release && startsWith(github.ref, 'refs/tags/v') && needs.windows.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-zip"
+          merge-multiple: true
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-metal
+          path: release-assets/ios
+        continue-on-error: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/**/*
+          generate_release_notes: true

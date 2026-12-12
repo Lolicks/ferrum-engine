@@ -134,6 +134,35 @@ impl LoadedBackend {
         self.call(code, handle)
     }
 
+    pub fn destroy_buffer(&self, buffer: u64) -> Result<(), FacadeError> {
+        self.call(unsafe { (self.vtable().destroy_buffer)(buffer) }, ())
+    }
+
+    /// Upload `data` into `buffer` at byte `offset` (facade contract:
+    /// `offset + data.len()` must fit the buffer).
+    pub fn buffer_upload(&self, buffer: u64, data: &[u8], offset: u64) -> Result<(), FacadeError> {
+        self.call(
+            unsafe {
+                (self.vtable().buffer_upload)(buffer, data.as_ptr(), offset, data.len() as u64)
+            },
+            (),
+        )
+    }
+
+    pub fn create_pipeline(&self, desc: &PipelineDesc) -> Result<u64, FacadeError> {
+        let mut handle = 0u64;
+        let code = unsafe { (self.vtable().create_pipeline)(desc, &mut handle) };
+        self.call(code, handle)
+    }
+
+    pub fn destroy_pipeline(&self, pipeline: u64) -> Result<(), FacadeError> {
+        self.call(unsafe { (self.vtable().destroy_pipeline)(pipeline) }, ())
+    }
+
+    pub fn destroy_surface(&self, surface: u64) -> Result<(), FacadeError> {
+        self.call(unsafe { (self.vtable().destroy_surface)(surface) }, ())
+    }
+
     pub fn bind_pipeline(&self, pipeline: u64) -> Result<(), FacadeError> {
         self.call(unsafe { (self.vtable().bind_pipeline)(pipeline) }, ())
     }
