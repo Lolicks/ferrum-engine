@@ -294,6 +294,20 @@ impl RenderGraph {
 // Materials & shader permutations
 // ---------------------------------------------------------------------------
 
+/// Alpha handling of a material (mirrors glTF `alphaMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlphaMode {
+    #[default]
+    Opaque,
+    /// Alpha-tested: fragments below `alpha_cutoff` are discarded.
+    Mask,
+    /// Alpha-blended.
+    Blend,
+}
+
+/// Full PBR material description. Texture slots are asset ids resolved
+/// through the asset system; the CPU reference shader uses the scalar
+/// factors, the GPU pipelines sample the bound textures.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Material {
     pub name: String,
@@ -302,8 +316,14 @@ pub struct Material {
     pub roughness: f32,
     pub emissive: Vec3,
     pub alpha: f32,
+    pub alpha_mode: AlphaMode,
+    pub alpha_cutoff: f32,
+    pub double_sided: bool,
     pub albedo_texture: Option<AssetId>,
     pub normal_texture: Option<AssetId>,
+    pub metallic_roughness_texture: Option<AssetId>,
+    pub occlusion_texture: Option<AssetId>,
+    pub emissive_texture: Option<AssetId>,
 }
 
 impl Material {
@@ -315,8 +335,14 @@ impl Material {
             roughness: 1.0,
             emissive: Vec3::ZERO,
             alpha: 1.0,
+            alpha_mode: AlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            double_sided: false,
             albedo_texture: None,
             normal_texture: None,
+            metallic_roughness_texture: None,
+            occlusion_texture: None,
+            emissive_texture: None,
         }
     }
 
@@ -329,6 +355,64 @@ impl Material {
         self.metallic = metallic.clamp(0.0, 1.0);
         self.roughness = roughness.clamp(0.0, 1.0);
         self
+    }
+
+    pub fn with_alpha(mut self, alpha: f32, mode: AlphaMode) -> Self {
+        self.alpha = alpha.clamp(0.0, 1.0);
+        self.alpha_mode = mode;
+        self
+    }
+
+    pub fn with_emissive(mut self, emissive: Vec3) -> Self {
+        self.emissive = emissive;
+        self
+    }
+
+    /// Whether a fragment with `alpha` survives this material's mode.
+    pub fn alpha_passes(&self, alpha: f32) -> bool {
+        match self.alpha_mode {
+            AlphaMode::Opaque => true,
+            AlphaMode::Mask => alpha >= self.alpha_cutoff,
+            AlphaMode::Blend => true,
+        }
+    }
+
+    /// Convert an imported glTF material. Texture references stay `None`
+    /// when the caller cannot map glTF texture indices to asset ids;
+    /// `resolve_texture` supplies that mapping (index -> AssetId).
+    pub fn from_gltf(
+        glb: &ferrum_assets::GlbMaterial,
+        mut resolve_texture: impl FnMut(usize) -> Option<AssetId>,
+    ) -> Self {
+        let mut tex = |r: &Option<ferrum_assets::GlbTextureRef>| {
+            r.as_ref().and_then(|t| resolve_texture(t.texture))
+        };
+        let mut mat = Self::new(glb.name.clone())
+            .with_albedo(Vec3::new(
+                glb.base_color[0],
+                glb.base_color[1],
+                glb.base_color[2],
+            ))
+            .with_pbr(glb.metallic, glb.roughness)
+            .with_emissive(Vec3::new(
+                glb.emissive[0],
+                glb.emissive[1],
+                glb.emissive[2],
+            ));
+        mat.alpha = glb.base_color[3].clamp(0.0, 1.0);
+        mat.alpha_mode = match glb.alpha_mode {
+            ferrum_assets::GlbAlphaMode::Opaque => AlphaMode::Opaque,
+            ferrum_assets::GlbAlphaMode::Mask => AlphaMode::Mask,
+            ferrum_assets::GlbAlphaMode::Blend => AlphaMode::Blend,
+        };
+        mat.alpha_cutoff = glb.alpha_cutoff;
+        mat.double_sided = glb.double_sided;
+        mat.albedo_texture = tex(&glb.base_color_texture);
+        mat.normal_texture = tex(&glb.normal_texture);
+        mat.metallic_roughness_texture = tex(&glb.metallic_roughness_texture);
+        mat.occlusion_texture = tex(&glb.occlusion_texture);
+        mat.emissive_texture = tex(&glb.emissive_texture);
+        mat
     }
 }
 
@@ -1441,6 +1525,54 @@ mod tests {
             initial_state: initial,
             present: false,
         }
+    }
+
+    #[test]
+    fn material_alpha_modes_and_mask_cutoff() {
+        let opaque = Material::new("opaque");
+        assert!(opaque.alpha_passes(0.0));
+        let mask = Material::new("mask").with_alpha(0.4, AlphaMode::Mask);
+        assert!(!mask.alpha_passes(0.4), "0.4 < cutoff 0.5");
+        assert!(mask.alpha_passes(0.6));
+        let blend = Material::new("blend").with_alpha(0.1, AlphaMode::Blend);
+        assert!(blend.alpha_passes(0.1));
+        assert_eq!(blend.alpha, 0.1);
+        // Clamping.
+        assert_eq!(Material::new("x").with_alpha(2.0, AlphaMode::Blend).alpha, 1.0);
+    }
+
+    #[test]
+    fn material_from_gltf_maps_pbr_fields_and_textures() {
+        let glb = ferrum_assets::GlbMaterial {
+            name: "Gold".into(),
+            base_color: [1.0, 0.8, 0.2, 0.75],
+            base_color_texture: Some(ferrum_assets::GlbTextureRef {
+                texture: 2,
+                tex_coord: 0,
+            }),
+            metallic: 0.9,
+            roughness: 0.3,
+            normal_texture: None,
+            metallic_roughness_texture: None,
+            occlusion_texture: None,
+            emissive_texture: None,
+            emissive: [0.1, 0.2, 0.3],
+            alpha_mode: ferrum_assets::GlbAlphaMode::Mask,
+            alpha_cutoff: 0.25,
+            double_sided: true,
+        };
+        let mat = Material::from_gltf(&glb, |tex| (tex == 2).then_some(AssetId(7)));
+        assert_eq!(mat.name, "Gold");
+        assert_eq!(mat.albedo, Vec3::new(1.0, 0.8, 0.2));
+        assert!((mat.metallic - 0.9).abs() < 1e-6);
+        assert!((mat.roughness - 0.3).abs() < 1e-6);
+        assert_eq!(mat.emissive, Vec3::new(0.1, 0.2, 0.3));
+        assert_eq!(mat.alpha, 0.75);
+        assert_eq!(mat.alpha_mode, AlphaMode::Mask);
+        assert!((mat.alpha_cutoff - 0.25).abs() < 1e-6);
+        assert!(mat.double_sided);
+        assert_eq!(mat.albedo_texture, Some(AssetId(7)));
+        assert_eq!(mat.normal_texture, None);
     }
 
     #[test]
