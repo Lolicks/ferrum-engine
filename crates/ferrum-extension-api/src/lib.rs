@@ -228,7 +228,10 @@ pub type SystemFn = fn(&mut RunContext, f32);
 /// Parallel system function: restricted to declared component access
 /// through [`ParWorld`] (in-place reads/writes only, no structural
 /// world mutation), safe to run concurrently with non-conflicting peers.
-pub type ParSystemFn = fn(&ParWorld, f32);
+/// The view is passed by value: each invocation owns its view, and
+/// mutable access goes through `&mut ParWorld`, which the borrow
+/// checker makes exclusive for the duration of every access closure.
+pub type ParSystemFn = fn(ParWorld, f32);
 
 /// Kind of a registered system.
 #[derive(Debug, Clone, Copy)]
@@ -267,25 +270,34 @@ pub struct SystemProfile {
 
 /// Restricted world view for parallel systems.
 ///
-/// Only in-place component access is exposed (get/get_mut/iterate/resources
-/// read), and only for component types declared in the system's [`Access`]
-/// — undeclared access panics (a programming error caught in tests/CI).
-/// Structural changes (spawn/despawn/insert/remove) are deliberately NOT
-/// available here: they mutate shared world topology and belong to
-/// sequential systems (deferred commands remain the bridge).
+/// Only in-place component access is exposed, and only for component
+/// types declared in the system's [`Access`] — undeclared access panics
+/// (a programming error caught in tests/CI). Structural changes
+/// (spawn/despawn/insert/remove) are deliberately NOT available here:
+/// they mutate shared world topology and belong to sequential systems
+/// (deferred commands remain the bridge).
 ///
-/// Safety contract for implementors of parallel systems: do not hold two
-/// `&mut T` references obtained from this view simultaneously (same
-/// entity/component) — use them sequentially, as with any `&mut` API.
+/// Aliasing safety is structural, not contractual: references into the
+/// world never escape an access closure. Reads go through
+/// [`ParWorld::with`] (`&self`, shared references may coexist), writes
+/// through [`ParWorld::with_mut`] (`&mut self`, so the borrow checker
+/// forbids overlapping or nested mutable access), and iteration
+/// through `for_each`/`for_each_mut1` closures. There is deliberately
+/// no `get_mut(&self) -> &mut T` API: handing out `&mut` from a shared
+/// view would let safe code create two simultaneous `&mut` to the
+/// same component — instant UB.
 pub struct ParWorld<'a> {
     ptr: *mut World,
     reads: &'a [TypeId],
     writes: &'a [TypeId],
 }
 
-// SAFETY: ParWorld is only handed to systems the scheduler proved
-// non-conflicting (disjoint declared access), and every access is
-// re-checked against the declaration before touching the world.
+// SAFETY: a ParWorld view is handed by value to exactly one system
+// invocation; the scheduler only runs views concurrently when their
+// declared accesses are disjoint (proved in plan()), and every access
+// is re-checked against the declaration before touching the world.
+// `&ParWorld` is not Sync (raw pointer field), so a view cannot be
+// shared across threads; moving it is the only cross-thread transfer.
 unsafe impl Send for ParWorld<'_> {}
 
 /// Send-обёртка над указателем на профили: каждый job пишет только свой
@@ -320,31 +332,46 @@ impl<'a> ParWorld<'a> {
         );
     }
 
-    pub fn get<T: Component>(&self, entity: Entity) -> Option<&T> {
+    /// Read one component inside a closure. The `&T` cannot escape the
+    /// closure (higher-ranked binder), so shared reads may nest freely.
+    pub fn with<T: Component, R>(&self, entity: Entity, f: impl FnOnce(&T) -> R) -> Option<R> {
         self.check_read::<T>();
-        // SAFETY: scheduler guarantees no concurrent system touches this
-        // component type (disjoint access) while this call's reference lives
-        // inside the parallel system body.
-        unsafe { &*self.ptr }.get::<T>(entity)
+        // SAFETY: scheduler guarantees no concurrent system writes this
+        // component type while this closure runs (disjoint declared
+        // access); `&T` is confined to the closure call.
+        unsafe { &*self.ptr }.get::<T>(entity).map(f)
     }
 
-    // mut_from_ref — по дизайну ParWorld (interior-mutable view с disjoint-доступом планировщика).
-    #[allow(clippy::mut_from_ref)]
-    pub fn get_mut<T: Component>(&self, entity: Entity) -> Option<&mut T> {
+    /// Mutate one component inside a closure. `&mut self` makes this
+    /// access exclusive for the whole closure call: overlapping or
+    /// nested `with_mut` on the same view is a borrow-checker error,
+    /// and an outer closure cannot capture `&self` to re-enter.
+    pub fn with_mut<T: Component, R>(
+        &mut self,
+        entity: Entity,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Option<R> {
         self.check_write::<T>();
-        // SAFETY: как в get; вызывающий обязан не держать две &mut одного компонента.
-        unsafe { &mut *self.ptr }.get_mut::<T>(entity)
+        // SAFETY: as `with`, plus exclusivity from `&mut self` above.
+        let world = unsafe { &mut *self.ptr };
+        match world.get_mut::<T>(entity) {
+            Some(component) => Some(f(component)),
+            None => None,
+        }
     }
 
-    pub fn iter_component<T: Component>(&self) -> impl Iterator<Item = &T> {
+    /// Read-only iteration; each `&T` is confined to its closure call.
+    pub fn for_each<T: Component>(&self, mut f: impl FnMut(&T)) {
         self.check_read::<T>();
-        // SAFETY: см. get.
-        unsafe { &*self.ptr }.iter_component::<T>()
+        // SAFETY: as `with`; iteration is sequential on this thread.
+        unsafe { &*self.ptr }.iter_component::<T>().for_each(|v| f(v));
     }
 
-    pub fn for_each_mut1<T: Component>(&self, f: impl FnMut(&mut T)) {
+    /// Mutating iteration over all components of one type (sequential
+    /// on this thread; `&mut self` excludes concurrent view access).
+    pub fn for_each_mut1<T: Component>(&mut self, f: impl FnMut(&mut T)) {
         self.check_write::<T>();
-        // SAFETY: см. get_mut.
+        // SAFETY: as `with_mut`.
         unsafe { &mut *self.ptr }.for_each_mut1::<T>(f)
     }
 
@@ -898,7 +925,7 @@ impl ExtensionHost {
                             reads: &access.reads,
                             writes: &access.writes,
                         };
-                        f(&pw, dt);
+                        f(pw, dt);
                     }
                     let elapsed = start.elapsed().as_nanos() as u64;
                     self.record_profile(idx, elapsed);
@@ -932,7 +959,7 @@ impl ExtensionHost {
                 };
                 scope.spawn(move || {
                     let start = Instant::now();
-                    f(&pw, dt);
+                    f(pw, dt);
                     if profiling && !profiles_ptr.ptr().is_null() {
                         let elapsed = start.elapsed().as_nanos() as u64;
                         // SAFETY: каждый индекс профиля принадлежит ровно одной
@@ -1009,16 +1036,56 @@ mod tests {
         ctx.world_mut().for_each_mut1::<Inc>(|v| v.0 += 1);
     }
 
-    fn par_inc(pw: &ParWorld, _dt: f32) {
+    fn par_inc(mut pw: ParWorld, _dt: f32) {
         pw.for_each_mut1::<Inc>(|v| v.0 += 1);
     }
 
-    fn par_other(pw: &ParWorld, _dt: f32) {
+    fn par_other(mut pw: ParWorld, _dt: f32) {
         pw.for_each_mut1::<Other>(|v| v.0 += 10);
     }
 
-    fn par_inc_again(pw: &ParWorld, _dt: f32) {
+    fn par_inc_again(mut pw: ParWorld, _dt: f32) {
         pw.for_each_mut1::<Inc>(|v| v.0 += 100);
+    }
+
+    #[test]
+    fn par_world_closure_access_reads_and_mutates() {
+        // Аудит-регрессия: алиасинг через возвращаемые из &self
+        // ссылки больше невозможен — доступ только замыканиями,
+        // мутация — через &mut self на время вызова.
+        let mut world = World::new();
+        let e = world.spawn();
+        let empty = world.spawn();
+        world.insert(e, Inc(1));
+        world.insert(e, Other(5));
+        let access = Access::new()
+            .read::<Inc>()
+            .write::<Inc>()
+            .read::<Other>()
+            .write::<Other>();
+        {
+            let mut pw = ParWorld {
+                ptr: &mut world as *mut World,
+                reads: &access.reads,
+                writes: &access.writes,
+            };
+            assert_eq!(pw.with::<Inc, u32>(e, |v| v.0), Some(1));
+            assert_eq!(
+                pw.with_mut::<Inc, u32>(e, |v| {
+                    v.0 += 41;
+                    v.0
+                }),
+                Some(42)
+            );
+            assert_eq!(pw.with::<Inc, u32>(empty, |v| v.0), None);
+            let mut sum = 0u32;
+            pw.for_each::<Inc>(|v| sum += v.0);
+            assert_eq!(sum, 42);
+            pw.for_each_mut1::<Other>(|v| v.0 += 1);
+            assert_eq!(pw.with::<Other, u32>(e, |v| v.0), Some(6));
+        }
+        assert_eq!(world.get::<Inc>(e).unwrap().0, 42);
+        assert_eq!(world.get::<Other>(e).unwrap().0, 6);
     }
 
     struct TestExt;
@@ -1162,7 +1229,7 @@ mod tests {
         fn upd(_ctx: &mut RunContext, _dt: f32) {
             ORDER.lock().unwrap().push("update");
         }
-        fn pre(_pw: &ParWorld, _dt: f32) {
+        fn pre(_pw: ParWorld, _dt: f32) {
             ORDER.lock().unwrap().push("pre");
         }
         let mut host = ExtensionHost::new();

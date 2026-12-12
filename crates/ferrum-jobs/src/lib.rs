@@ -147,7 +147,10 @@ impl<'env> Scope<'env> {
                 }
                 Err(payload) => {
                     state.counters.panicked.fetch_add(1, Ordering::Relaxed);
-                    let mut slot = state.panic.lock().unwrap();
+                    let mut slot = state
+                        .panic
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     if slot.is_none() {
                         *slot = Some(payload);
                     }
@@ -378,7 +381,11 @@ impl JobSystem {
             state: Arc::clone(&state),
             _env: std::marker::PhantomData,
         };
-        let result = f(&scope);
+        // Аудит-фикс (P0): паника замыкания scope обязана перехватываться
+        // здесь, а не разматывать стек мимо ожидания: задачи scope с
+        // transmute-стёртым lifetime'ом заимствуют данные кадра 'env и
+        // обязаны завершиться ДО того, как кадр будет отпущен.
+        let result = panic::catch_unwind(AssertUnwindSafe(|| f(&scope)));
         // Помогаем выполнять задачи, пока счётчик не упадёт до нуля,
         // включая вложенные и зависимые задачи, порождённые во время ожидания.
         let helper = Worker::new_fifo();
@@ -396,10 +403,22 @@ impl JobSystem {
             }
         }
         drop(scope);
-        if let Some(payload) = state.panic.lock().unwrap().take() {
-            panic::resume_unwind(payload);
+        // Все задачи завершены — теперь безопасно возобновлять паники:
+        // сначала панику самого замыкания, иначе первую панику задачи.
+        match result {
+            Err(payload) => panic::resume_unwind(payload),
+            Ok(value) => {
+                if let Some(payload) = state
+                    .panic
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                {
+                    panic::resume_unwind(payload);
+                }
+                value
+            }
         }
-        result
     }
 
     /// Parallel mutable iteration over a slice: recursively splits the slice
@@ -611,6 +630,67 @@ mod tests {
             });
         });
         assert_eq!(c2.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn scope_closure_panic_waits_for_spawned_jobs() {
+        // Регрессия аудита (P0): паника замыкания scope НЕ должна
+        // разматывать стек мимо ожидания — задачи с заимствованиями
+        // кадра 'env обязаны завершиться до возобновления паники.
+        let jobs = JobSystem::with_threads(2);
+        let finished = AtomicUsize::new(0);
+        let result = panic::catch_unwind(AssertUnwindSafe(|| {
+            jobs.scope(|s| {
+                let finished = &finished;
+                s.spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    finished.store(1, Ordering::SeqCst);
+                });
+                panic!("closure boom");
+            });
+        }));
+        assert!(result.is_err(), "closure panic must propagate");
+        assert_eq!(
+            finished.load(Ordering::SeqCst),
+            1,
+            "scope must drain spawned jobs before unwinding the closure panic"
+        );
+        // Система остаётся работоспособной после паники замыкания.
+        let c2 = AtomicUsize::new(0);
+        jobs.scope(|s| {
+            let c2 = &c2;
+            s.spawn(move || {
+                c2.fetch_add(1, Ordering::Relaxed);
+            });
+        });
+        assert_eq!(c2.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn scope_closure_panic_waits_for_dependent_jobs() {
+        // Зависимая задача лежит в waiting-очереди: дренирование после
+        // паники замыкания обязано её продвигать и выполнять.
+        let jobs = JobSystem::with_threads(2);
+        let counter = AtomicUsize::new(0);
+        let result = panic::catch_unwind(AssertUnwindSafe(|| {
+            jobs.scope(|s| {
+                let counter = &counter;
+                let parent = s.spawn_with_handle(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    counter.fetch_add(1, Ordering::Relaxed);
+                });
+                s.spawn_after(&parent, move || {
+                    counter.fetch_add(10, Ordering::Relaxed);
+                });
+                panic!("closure boom after spawn_after");
+            });
+        }));
+        assert!(result.is_err());
+        assert_eq!(
+            counter.load(Ordering::Relaxed),
+            11,
+            "parent (+1) and dependent (+10) must both complete before unwind"
+        );
     }
 
     #[test]
