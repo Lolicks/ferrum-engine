@@ -1,0 +1,17 @@
+[package]
+name = "ferrum-example-headless"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Headless end-to-end demo: null backend + debug protocol (MCP target)."
+
+[[bin]]
+name = "ferrum-example-headless"
+path = "src/main.rs"
+
+[dependencies]
+ferrum-facade = { path = "../../crates/ferrum-facade" }
+ferrum-runtime = { path = "../../crates/ferrum-runtime" }
+ferrum-debug-protocol = { path = "../../crates/ferrum-debug-protocol" }
+ferrum-core = { path = "../../crates/ferrum-core" }
+ferrum-alloc = { path = "../../crates/ferrum-alloc", features = ["track-alloc"] }

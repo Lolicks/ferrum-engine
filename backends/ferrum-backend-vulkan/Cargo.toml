@@ -1,0 +1,18 @@
+[package]
+name = "ferrum-backend-vulkan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Vulkan 1.1+ graphics backend for ferrum-engine (ash, dynamic loading)."
+
+[lib]
+crate-type = ["cdylib", "rlib", "staticlib"]
+
+[dependencies]
+ferrum-facade = { path = "../../crates/ferrum-facade" }
+ash = "0.38"
+ash-window = "0.13"
+raw-window-handle = "0.6"
+# WGSL -> SPIR-V только для встроенных шейдеров (треугольник/спрайты);
+# пользовательские шейдеры приходят готовым SPIR-V в PipelineDesc.
+naga = { version = "24", features = ["wgsl-in", "spv-out"] }

@@ -1,0 +1,40 @@
+// Ferrum game app module (stage 8 skeleton — versions to pin on first CI run).
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+}
+
+android {
+    namespace 'com.ferrum.engine'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.example.ferrumgame'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0'
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// Native libraries are built by cargo-ndk (see ../build-android.sh) and
+// staged into src/main/jniLibs/<abi>/ — no externalNativeBuild block.
+dependencies {
+    implementation 'androidx.core:core:1.13.1'
+}

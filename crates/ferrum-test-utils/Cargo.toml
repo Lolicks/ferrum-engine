@@ -1,0 +1,9 @@
+[package]
+name = "ferrum-test-utils"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Test/bench utilities for ferrum-engine (allocation counting)."
+
+[dependencies]
+ferrum-alloc = { path = "../ferrum-alloc", features = ["track-alloc"] }

@@ -1,0 +1,10 @@
+[package]
+name = "ferrum-debug-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Debug HTTP protocol (state/stats/command/screenshot) for ferrum-engine."
+
+[dependencies]
+serde_json = "1"
+ferrum-alloc = { path = "../ferrum-alloc", features = ["track-alloc"] }

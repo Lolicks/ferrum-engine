@@ -1,0 +1,141 @@
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable, matrix target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build backends (release)
+        run: |
+          cargo build --release --target ${{ matrix.target }} -p ferrum-backend-null -p ferrum-backend-vulkan -p ferrum-backend-opengl
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            cargo build --release --target ${{ matrix.target }} -p ferrum-backend-dx11 -p ferrum-backend-dx12
+          fi
+        shell: bash
+      - name: Test workspace
+        run: cargo test --workspace --target ${{ matrix.target }}
+      - name: MSRV check (libs, Rust 1.85)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          rustup toolchain install 1.85 --profile minimal
+          cargo +1.85 check --workspace
+      - name: Upload backend artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: backends-${{ matrix.os }}
+          path: |
+            target/${{ matrix.target }}/release/*ferrum_backend*
+          if-no-files-found: warn
+
+  ios:
+    name: ios (xcframework)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable + ios targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+      - name: Build XCFramework
+        run: bash platforms/ios/build-xcframework.sh
+      - name: Upload XCFramework
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-xcframework
+          path: target/ios-xcframework/FerrumVulkan.xcframework
+          if-no-files-found: warn
+
+  android:
+    name: android (cargo-ndk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable + android targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - name: Setup Android SDK/NDK
+        uses: android-actions/setup-android@v3
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+      - name: Build Vulkan backend for Android ABIs
+        run: bash platforms/android/build-android.sh
+      - name: Upload Android libs
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-libs
+          path: platforms/android/app/src/main/jniLibs/**/*
+          if-no-files-found: warn
+
+  bench:
+    name: benchmarks (self-hosted, baseline compare)
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, linux, ferrum-bench]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - name: Run ECS + math + facade benchmarks
+        run: |
+          cargo bench -p ferrum-ecs --bench ecs_iteration -- --quick
+          cargo bench -p ferrum-math --bench batch -- --quick
+          cargo bench -p ferrum-backend-null --bench facade_overhead -- --quick
+      - name: Compare against baseline (>5% regression fails)
+        run: python3 scripts/compare_bench.py
+      - name: Upload criterion report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-report-${{ github.ref_name }}
+          path: target/criterion
+          if-no-files-found: warn
+
+  release:
+    name: github release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, ios, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "backends-*"
+          merge-multiple: true
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-xcframework
+          path: release-assets/ios
+        continue-on-error: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-libs
+          path: release-assets/android
+        continue-on-error: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/**/*
+          generate_release_notes: true

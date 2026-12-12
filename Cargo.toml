@@ -1,0 +1,43 @@
+# ferrum-engine — workspace (Этап 0: только каркас и ADR, реализации ещё нет).
+[workspace]
+resolver = "3"
+members = [
+    "crates/ferrum-math",
+    "crates/ferrum-alloc",
+    "crates/ferrum-jobs",
+    "crates/ferrum-ecs-macros",
+    "crates/ferrum-ecs",
+    "crates/ferrum-facade",
+    "crates/ferrum-core",
+    "crates/ferrum-runtime",
+    "crates/ferrum-debug-protocol",
+    "crates/ferrum-test-utils",
+    "crates/engine-mcp",
+    "backends/ferrum-backend-null",
+    "backends/ferrum-backend-vulkan",
+    "backends/ferrum-backend-opengl",
+    "backends/ferrum-backend-dx11",
+    "backends/ferrum-backend-dx12",
+    "crates/ferrum-window",
+    "examples/headless-demo",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.85"  # MSRV по ADR-0002; проверяется отдельным CI-job, не пином тулчейна
+
+[workspace.dependencies]
+# Зависимости этапа 1 добавляются сюда по мере реализации и замеров:
+# glam, wide, crossbeam-deque, smallvec, inventory, criterion (dev), proptest (dev).
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+strip = "symbols"
+# panic = "abort" — НЕ включён до этапа 2: нужно решить взаимодействие
+# с unwind на C-ABI границе фасада (catch_unwind vs abort). См. README.
+
+[profile.release.package."*"]
+opt-level = 3
