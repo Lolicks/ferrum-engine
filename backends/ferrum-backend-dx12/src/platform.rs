@@ -34,9 +34,13 @@ VSOut VSMain(float2 p : POSITION, float2 uv : TEXCOORD, float4 c : COLOR)
 pub const TEXTURED_HLSL_PS: &str = r#"
 Texture2D tex : register(t0);
 SamplerState samp : register(s0);
-float4 PSMain(float2 uv : TEXCOORD, float4 c : COLOR) : SV_Target
+// SV_Position declared first on purpose: it occupies input register 0 on
+// the PS side, exactly like on the VS side. Without it, TEXCOORD/COLOR
+// land in registers 0/1 and WARP rejects the PSO (E_INVALIDARG) because
+// the VS outputs sit in registers 1/2 due to SV_Position taking slot 0.
+float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD, float4 c : COLOR) : SV_Target
 {
-    return tex.Sample(samp, uv) * c;
+    return tex.Sample(samp, uv) * c + pos * 0.0;
 }
 "#;
 
@@ -826,14 +830,14 @@ mod imp {
             NumDescriptors: 1,
             BaseShaderRegister: 0,
             RegisterSpace: 0,
-            OffsetInDescriptorsFromTableStart: 0,
+            OffsetInDescriptorsFromTableStart: D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND,
         };
         let sampler_range = D3D12_DESCRIPTOR_RANGE {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,
             NumDescriptors: 1,
             BaseShaderRegister: 0,
             RegisterSpace: 0,
-            OffsetInDescriptorsFromTableStart: 0,
+            OffsetInDescriptorsFromTableStart: D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND,
         };
         let srv_param = D3D12_ROOT_PARAMETER {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,

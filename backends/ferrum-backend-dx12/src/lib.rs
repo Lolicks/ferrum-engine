@@ -286,6 +286,26 @@ mod tests {
     }
 
     #[test]
+    fn textured_pipeline_regression() {
+        // Regression: the built-in textured PSO must be created on every
+        // D3D12 device. WARP rejects it with E_INVALIDARG when the PS
+        // interstage inputs are not declared in the same register order
+        // as the VS outputs (SV_Position occupies register 0 on both
+        // stages; TEXCOORD/COLOR then follow in registers 1/2).
+        let desc = PipelineDesc {
+            vertex_stride: 32,
+            ..Default::default()
+        };
+        let mut out = 0u64;
+        let code = unsafe { platform::create_pipeline_impl(&desc, &mut out) };
+        if code == ERR_UNAVAILABLE {
+            return; // no D3D12 device on this machine
+        }
+        assert_eq!(code, ERR_OK, "textured PSO rejected");
+        assert_eq!(platform::destroy_pipeline_impl(out), ERR_OK);
+    }
+
+    #[test]
     fn texture_and_sampler_smoke() {
         let pixels = [200u8; 16];
         let desc = TextureDesc {
