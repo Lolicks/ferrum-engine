@@ -1,0 +1,9 @@
+[package]
+name = "ferrum-text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Text and font system: font loading, shaping, layout, rich text and glyph atlas (Level 1)."
+
+[dependencies]
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout", "variable-fonts"] }

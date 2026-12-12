@@ -277,6 +277,7 @@ pub fn create_project(
              ferrum-ecs = {{ git = \"https://github.com/Lolicks/ferrum-engine\", tag = \"{engine_ref}\" }}\n\
              ferrum-math = {{ git = \"https://github.com/Lolicks/ferrum-engine\", tag = \"{engine_ref}\" }}\n\
              ferrum-input = {{ git = \"https://github.com/Lolicks/ferrum-engine\", tag = \"{engine_ref}\" }}\n\
+             ferrum-text = {{ git = \"https://github.com/Lolicks/ferrum-engine\", tag = \"{engine_ref}\" }}\n\
              ferrum-serialization = {{ git = \"https://github.com/Lolicks/ferrum-engine\", tag = \"{engine_ref}\" }}\n\
              serde_json = \"1\"\n\n[profile.release]\nlto = \"fat\"\ncodegen-units = 1\n"
         ),
