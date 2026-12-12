@@ -82,16 +82,10 @@ impl Rng {
 // ---------------------------------------------------------------------------
 
 /// Piecewise-linear curve over normalized lifetime [0, 1].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Curve {
     /// (t, value) keys sorted by t; empty means constant 1.0.
     pub keys: Vec<(f32, f32)>,
-}
-
-impl Default for Curve {
-    fn default() -> Self {
-        Self { keys: Vec::new() }
-    }
 }
 
 impl Curve {
