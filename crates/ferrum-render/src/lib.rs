@@ -41,6 +41,10 @@ pub struct RenderTargetDesc {
     pub format: SurfaceFormat,
     pub kind: ResourceKind,
     pub initial_state: ResourceState,
+    /// True for swapchain/presentation targets: the graph ends the
+    /// frame by transitioning them back to [`ResourceState::Present`].
+    /// Offscreen resources (gbuffer, shadow maps…) stay false.
+    pub present: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -236,11 +240,50 @@ impl RenderGraph {
         self.passes.iter().map(|p| p.desc.name.as_str()).collect()
     }
 
-    /// Final present transition for the swapchain resource (if declared).
-    pub fn present_barriers(&self) -> Vec<ResourceBarrier> {
-        self.passes
+    /// Resource states after the last scheduled pass, computed by
+    /// replaying every pass's `barriers_before` over the declared
+    /// initial states (deterministic: sorted by resource name).
+    pub fn final_states(&self) -> Vec<(String, ResourceState)> {
+        let mut states: HashMap<String, ResourceState> = self
+            .resources
             .iter()
-            .flat_map(|p| p.barriers_before.iter().cloned())
+            .map(|(name, desc)| (name.clone(), desc.initial_state))
+            .collect();
+        for pass in &self.passes {
+            for barrier in &pass.barriers_before {
+                states.insert(barrier.resource.clone(), barrier.to);
+            }
+        }
+        let mut out: Vec<(String, ResourceState)> = states.into_iter().collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// End-of-frame transitions into [`ResourceState::Present`] for
+    /// presentation targets (`RenderTargetDesc.present`): exactly the
+    /// resources whose final state is not `Present` yet, each once,
+    /// sorted by name. Resources that are already `Present` (never
+    /// touched this frame) and offscreen resources get no barrier.
+    pub fn present_barriers(&self) -> Vec<ResourceBarrier> {
+        let final_list = self.final_states();
+        let finals: HashMap<&str, ResourceState> = final_list
+            .iter()
+            .map(|(name, state)| (name.as_str(), *state))
+            .collect();
+        let mut present: Vec<&String> = self
+            .resources
+            .iter()
+            .filter(|(name, desc)| desc.present && finals.get(name.as_str()) != Some(&ResourceState::Present))
+            .map(|(name, _)| name)
+            .collect();
+        present.sort();
+        present
+            .into_iter()
+            .map(|name| ResourceBarrier {
+                resource: name.clone(),
+                from: finals[name.as_str()],
+                to: ResourceState::Present,
+            })
             .collect()
     }
 }
@@ -1016,6 +1059,7 @@ mod tests {
             format: SurfaceFormat::Rgba8Srgb,
             kind,
             initial_state: initial,
+            present: false,
         }
     }
 
@@ -1027,11 +1071,9 @@ mod tests {
             sample_desc(ResourceKind::Color, ResourceState::Present),
         )
         .unwrap();
-        b.add_resource(
-            "swap",
-            sample_desc(ResourceKind::Color, ResourceState::Present),
-        )
-        .unwrap();
+        let mut swap_desc = sample_desc(ResourceKind::Color, ResourceState::Present);
+        swap_desc.present = true;
+        b.add_resource("swap", swap_desc).unwrap();
         // Регистрация в обратном порядке зависимостей.
         b.add_pass(PassDesc {
             name: "composite".into(),
@@ -1047,21 +1089,74 @@ mod tests {
         .unwrap();
         let graph = b.build().unwrap();
         assert_eq!(graph.pass_names(), vec!["geometry", "composite"]);
-        let barriers = graph.present_barriers();
+        // Внутрикадровые переходы живут в barriers_before запланированных пассов.
+        let frame_barriers: Vec<&ResourceBarrier> = graph
+            .passes
+            .iter()
+            .flat_map(|p| p.barriers_before.iter())
+            .collect();
         assert!(
-            barriers
+            frame_barriers
                 .iter()
                 .any(|b| b.resource == "gbuffer" && b.to == ResourceState::RenderTarget)
         );
         assert!(
-            barriers
+            frame_barriers
                 .iter()
                 .any(|b| b.resource == "gbuffer" && b.to == ResourceState::ShaderRead)
         );
         assert!(
-            barriers
+            frame_barriers
                 .iter()
                 .any(|b| b.resource == "swap" && b.to == ResourceState::RenderTarget)
+        );
+        // Present-переход — только финальный, только для swapchain-ресурса.
+        assert_eq!(
+            graph.present_barriers(),
+            vec![ResourceBarrier {
+                resource: "swap".to_string(),
+                from: ResourceState::RenderTarget,
+                to: ResourceState::Present,
+            }]
+        );
+        assert_eq!(
+            graph.final_states(),
+            vec![
+                ("gbuffer".to_string(), ResourceState::ShaderRead),
+                ("swap".to_string(), ResourceState::RenderTarget),
+            ]
+        );
+    }
+
+    #[test]
+    fn present_barriers_skip_already_present_and_offscreen() {
+        let mut b = RenderGraphBuilder::new();
+        let mut untouched = sample_desc(ResourceKind::Color, ResourceState::Present);
+        untouched.present = true;
+        b.add_resource("untouched", untouched).unwrap();
+        let mut read_only = sample_desc(ResourceKind::Color, ResourceState::RenderTarget);
+        read_only.present = true;
+        b.add_resource("read_only", read_only).unwrap();
+        b.add_resource(
+            "depth",
+            sample_desc(ResourceKind::Depth, ResourceState::Present),
+        )
+        .unwrap();
+        b.add_pass(PassDesc {
+            name: "copy".into(),
+            reads: vec!["read_only".into()],
+            writes: vec!["depth".into()],
+        })
+        .unwrap();
+        let graph = b.build().unwrap();
+        // untouched уже в Present — барьера нет; depth — не present-ресурс.
+        assert_eq!(
+            graph.present_barriers(),
+            vec![ResourceBarrier {
+                resource: "read_only".to_string(),
+                from: ResourceState::ShaderRead,
+                to: ResourceState::Present,
+            }]
         );
     }
 
