@@ -12,7 +12,7 @@ mod world;
 pub use ferrum_ecs_macros::Component;
 
 pub use query::{QueryData, QueryIter};
-pub use world::{Archetype, Entity, World};
+pub use world::{Archetype, ChangedIter, Entity, OptionalIter2, World};
 
 /// Re-exported so derive-generated code can reach the inventory macros via
 /// `::ferrum_ecs::inventory`.

@@ -5,6 +5,26 @@
 версии — по [Semantic Versioning](https://semver.org/spec/v2.0.0.html):
 breaking changes в публичном API Core — только в major-версиях.
 
+## [Unreleased]
+
+### Added
+
+- System Scheduler (Phase 2): стадии, приоритеты, access-декларации,
+  конфликт-батчи, параллельное исполнение disjoint-систем через `ParWorld`,
+  профилирование систем, fixed-timestep выполнение хоста и транзакционная
+  регистрация расширений (rollback при ошибке).
+- ECS: change detection (`iter_changed` по версиям компонентов),
+  optional-компоненты в запросах (`iter_optional2`), `for_each_mut1`.
+- Jobs: приоритеты задач, `CancellationToken`, зависимости (`spawn_after`),
+  статистика `JobStats`, режим `current_thread_only()`.
+- Alloc: stack/linear/frame/scratch арены, `AllocStats`, leak-check.
+
+### Fixed
+
+- ECS: вытеснённая swap-remove'ом сущность не получала обновлённый row
+  (латентный баг миграции/despawn, проявлялся при спавне нескольких
+  сущностей до первого insert) — исправлено, есть регрессионный тест.
+
 ## [1.0.0] - 2026-12-12
 
 Первая стабильная версия Ferrum Core и реорганизация в трёхуровневую

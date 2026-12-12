@@ -20,11 +20,16 @@ pub trait ErasedColumn: Any + Send + Sync {
 
 pub struct Column<T> {
     pub data: Vec<T>,
+    /// Per-instance change version (world tick of last write), parallel to `data`.
+    pub versions: Vec<u64>,
 }
 
 impl<T> Column<T> {
     pub fn new() -> Self {
-        Self { data: Vec::new() }
+        Self {
+            data: Vec::new(),
+            versions: Vec::new(),
+        }
     }
 }
 
@@ -51,10 +56,10 @@ pub struct Descriptor {
     /// Удалить строку `row` swap-remove'ом; `drop_value` — дропать ли
     /// значение на месте (false для уже перемещённых), строки не дропаются.
     pub remove_swap: fn(&mut dyn ErasedColumn, usize, bool),
-    /// Запушить boxed-значение в конец колонки.
-    pub push_boxed: fn(&mut dyn ErasedColumn, Box<dyn Any + Send + Sync>),
-    /// Заменить значение на строке `row` boxed-значением.
-    pub replace_boxed: fn(&mut dyn ErasedColumn, usize, Box<dyn Any + Send + Sync>),
+    /// Запушить boxed-значение в конец колонки с версией `tick`.
+    pub push_boxed: fn(&mut dyn ErasedColumn, Box<dyn Any + Send + Sync>, u64),
+    /// Заменить значение на строке `row` boxed-значением с версией `tick`.
+    pub replace_boxed: fn(&mut dyn ErasedColumn, usize, Box<dyn Any + Send + Sync>, u64),
 }
 
 fn downcast_mut<T: 'static>(col: &mut dyn ErasedColumn) -> &mut Column<T> {
@@ -79,7 +84,9 @@ fn move_component<T: Component>(
     // Слот src помечается вызывающим кодом как moved-out и будет удалён
     // remove_swap с drop_value=false, поэтому двойного дропа не будет.
     let value = unsafe { ptr::read(src_col.data.as_ptr().add(row)) };
+    let version = src_col.versions[row];
     dst_col.data.push(value);
+    dst_col.versions.push(version);
 }
 
 fn remove_swap<T: Component>(col: &mut dyn ErasedColumn, row: usize, drop_value: bool) {
@@ -104,19 +111,30 @@ fn remove_swap<T: Component>(col: &mut dyn ErasedColumn, row: usize, drop_value:
         }
         typed.data.set_len(last);
     }
+    if row != last {
+        typed.versions[row] = typed.versions[last];
+    }
+    typed.versions.pop();
 }
 
-fn push_boxed<T: Component>(col: &mut dyn ErasedColumn, value: Box<dyn Any + Send + Sync>) {
+fn push_boxed<T: Component>(
+    col: &mut dyn ErasedColumn,
+    value: Box<dyn Any + Send + Sync>,
+    tick: u64,
+) {
     let typed_value = value
         .downcast::<T>()
         .expect("boxed value type mismatch for component push (internal invariant)");
-    downcast_mut::<T>(col).data.push(*typed_value);
+    let typed = downcast_mut::<T>(col);
+    typed.data.push(*typed_value);
+    typed.versions.push(tick);
 }
 
 fn replace_boxed<T: Component>(
     col: &mut dyn ErasedColumn,
     row: usize,
     value: Box<dyn Any + Send + Sync>,
+    tick: u64,
 ) {
     let typed_value = value
         .downcast::<T>()
@@ -124,6 +142,7 @@ fn replace_boxed<T: Component>(
     let typed = downcast_mut::<T>(col);
     debug_assert!(row < typed.data.len());
     typed.data[row] = *typed_value;
+    typed.versions[row] = tick;
 }
 
 pub fn descriptor_for<T: Component>(id: ComponentId) -> Descriptor {

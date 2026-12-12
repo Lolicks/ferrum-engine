@@ -66,6 +66,153 @@ impl Archetype {
         let typed = col.as_any_mut().downcast_mut::<Column<T>>()?;
         Some(&mut typed.data)
     }
+
+    pub(crate) fn column_versions<T: Component>(&self, idx: usize) -> Option<&[u64]> {
+        let col = self.columns.get(idx)?;
+        let typed = col.as_any().downcast_ref::<Column<T>>()?;
+        Some(&typed.versions)
+    }
+
+    pub(crate) fn bump_version<T: Component>(&mut self, idx: usize, row: usize, tick: u64) {
+        if let Some(col) = self.columns.get_mut(idx) {
+            if let Some(typed) = col.as_any_mut().downcast_mut::<Column<T>>() {
+                if row < typed.versions.len() {
+                    typed.versions[row] = tick;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn bump_all_versions<T: Component>(&mut self, idx: usize, tick: u64) {
+        if let Some(col) = self.columns.get_mut(idx) {
+            if let Some(typed) = col.as_any_mut().downcast_mut::<Column<T>>() {
+                typed.versions.fill(tick);
+            }
+        }
+    }
+}
+
+/// Iterator over entities whose `T` changed after `since` (change detection).
+/// Zero-allocation index walk over archetypes (like `QueryIter`).
+pub struct ChangedIter<'a, T: Component> {
+    world: &'a World,
+    id: ComponentId,
+    since: u64,
+    arch_idx: usize,
+    current: Option<(&'a [T], &'a [u64], &'a [Entity])>,
+    row: usize,
+}
+
+impl<'a, T: Component> ChangedIter<'a, T> {
+    fn new(world: &'a World, id: ComponentId, since: u64) -> Self {
+        Self {
+            world,
+            id,
+            since,
+            arch_idx: 0,
+            current: None,
+            row: 0,
+        }
+    }
+
+    fn advance(&mut self) -> bool {
+        while self.arch_idx < self.world.archetypes.len() {
+            let arch = &self.world.archetypes[self.arch_idx];
+            self.arch_idx += 1;
+            if let Some(col) = arch.column_index(self.id) {
+                if let (Some(data), Some(versions)) =
+                    (arch.column_slice::<T>(col), arch.column_versions::<T>(col))
+                {
+                    self.current = Some((data, versions, &arch.entities));
+                    self.row = 0;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+impl<'a, T: Component> Iterator for ChangedIter<'a, T> {
+    type Item = (Entity, &'a T);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.current.is_none() && !self.advance() {
+                return None;
+            }
+            let (data, versions, entities) = self.current.unwrap();
+            while self.row < data.len() {
+                let row = self.row;
+                self.row += 1;
+                if versions[row] > self.since {
+                    return Some((entities[row], &data[row]));
+                }
+            }
+            self.current = None;
+        }
+    }
+}
+
+/// Iterator for `(A, Option<B>)` queries: requires `A`, `B` optional.
+pub struct OptionalIter2<'a, A: Component, B: Component> {
+    world: &'a World,
+    ida: ComponentId,
+    idb: ComponentId,
+    arch_idx: usize,
+    current: Option<(&'a [A], Option<&'a [B]>)>,
+    row: usize,
+}
+
+impl<'a, A: Component, B: Component> OptionalIter2<'a, A, B> {
+    fn new(world: &'a World, ida: ComponentId, idb: ComponentId) -> Self {
+        Self {
+            world,
+            ida,
+            idb,
+            arch_idx: 0,
+            current: None,
+            row: 0,
+        }
+    }
+
+    fn advance(&mut self) -> bool {
+        while self.arch_idx < self.world.archetypes.len() {
+            let arch = &self.world.archetypes[self.arch_idx];
+            self.arch_idx += 1;
+            if let Some(col_a) = arch.column_index(self.ida) {
+                let Some(data_a) = arch.column_slice::<A>(col_a) else {
+                    continue;
+                };
+                let data_b = arch
+                    .column_index(self.idb)
+                    .and_then(|col_b| arch.column_slice::<B>(col_b));
+                self.current = Some((data_a, data_b));
+                self.row = 0;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+impl<'a, A: Component, B: Component> Iterator for OptionalIter2<'a, A, B> {
+    type Item = (&'a A, Option<&'a B>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.current.is_none() && !self.advance() {
+                return None;
+            }
+            let (data_a, data_b) = self.current.unwrap();
+            if self.row < data_a.len() {
+                let row = self.row;
+                self.row += 1;
+                return Some((&data_a[row], data_b.and_then(|b| b.get(row))));
+            }
+            self.current = None;
+        }
+    }
 }
 
 enum Deferred {
@@ -93,6 +240,7 @@ pub struct World {
     next_auto_id: u32,
     commands: Vec<Deferred>,
     resources: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
+    change_tick: u64,
 }
 
 impl Default for World {
@@ -114,6 +262,7 @@ impl World {
             next_auto_id: ComponentId::AUTO_START,
             commands: Vec::new(),
             resources: HashMap::new(),
+            change_tick: 0,
         };
         // Корневой архетип с пустой сигнатурой — всегда индекс 0.
         let root = world.get_or_create_archetype(&[]);
@@ -277,9 +426,17 @@ impl World {
             .map(|id| self.descriptor(*id))
             .collect();
         let arch = &mut self.archetypes[arch_idx as usize];
-        let moved = arch.entities.swap_remove(row as usize);
-        if moved != entity {
-            self.records[moved.id as usize].row = row;
+        // swap_remove возвращает УДАЛЁННУЮ сущность; вытесненная последняя
+        // (если row не последняя) — отдельная запись, её row обновляем сами.
+        let displaced = if (row as usize) != arch.entities.len() - 1 {
+            Some(*arch.entities.last().unwrap())
+        } else {
+            None
+        };
+        let removed = arch.entities.swap_remove(row as usize);
+        debug_assert_eq!(removed, entity);
+        if let Some(d) = displaced {
+            self.records[d.id as usize].row = row;
         }
         for (i, desc) in descriptors.iter().enumerate() {
             (desc.remove_swap)(arch.columns[i].as_mut(), row as usize, true);
@@ -353,9 +510,17 @@ impl World {
         new_arch.entities.push(entity);
         // 3) Удаляем старую строку: перемещённые слоты не дропаем,
         //    отсутствующие в новой сигнатуре — дропаем.
-        let moved = old_arch.entities.swap_remove(old_row as usize);
-        if moved != entity {
-            self.records[moved.id as usize].row = old_row;
+        // swap_remove возвращает мигрирующую сущность; вытесненная последняя
+        // сущность архетипа получает row мигрирующей — обновляем её запись.
+        let displaced = if (old_row as usize) != old_arch.entities.len() - 1 {
+            Some(*old_arch.entities.last().unwrap())
+        } else {
+            None
+        };
+        let removed = old_arch.entities.swap_remove(old_row as usize);
+        debug_assert_eq!(removed, entity);
+        if let Some(d) = displaced {
+            self.records[d.id as usize].row = old_row;
         }
         for (i, (old_id, desc)) in old_signature.iter().zip(old_descs.iter()).enumerate() {
             let drop_value = new_signature.binary_search(old_id).is_err();
@@ -388,9 +553,10 @@ impl World {
         };
         if self.has_id(entity, id) {
             let desc = self.descriptor(id);
+            let tick = self.next_tick();
             let arch = &mut self.archetypes[arch_idx as usize];
             let col = arch.signature.binary_search(&id).unwrap();
-            (desc.replace_boxed)(arch.columns[col].as_mut(), row as usize, value);
+            (desc.replace_boxed)(arch.columns[col].as_mut(), row as usize, value, tick);
             return true;
         }
         let mut new_sig = self.archetypes[arch_idx as usize].signature.clone();
@@ -398,9 +564,10 @@ impl World {
         new_sig.insert(pos, id);
         let (new_arch, _new_row) = self.migrate(entity, new_sig);
         let desc = self.descriptor(id);
+        let tick = self.next_tick();
         let arch = &mut self.archetypes[new_arch as usize];
         let col = arch.signature.binary_search(&id).unwrap();
-        (desc.push_boxed)(arch.columns[col].as_mut(), value);
+        (desc.push_boxed)(arch.columns[col].as_mut(), value, tick);
         true
     }
 
@@ -457,8 +624,10 @@ impl World {
     pub fn get_mut<T: Component>(&mut self, entity: Entity) -> Option<&mut T> {
         let id = self.try_component_id::<T>()?;
         let (arch_idx, row) = self.location(entity)?;
+        let tick = self.next_tick();
         let arch = &mut self.archetypes[arch_idx as usize];
         let col = arch.column_index(id)?;
+        arch.bump_version::<T>(col, row as usize, tick);
         arch.column_slice_mut::<T>(col)?.get_mut(row as usize)
     }
 
@@ -467,6 +636,16 @@ impl World {
             Some(id) => self.has_id(entity, id),
             None => false,
         }
+    }
+
+    /// Текущий тик изменений мира (монотонный; снимок для change detection).
+    pub fn change_tick(&self) -> u64 {
+        self.change_tick
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.change_tick += 1;
+        self.change_tick
     }
 
     // -- ресурсы (extension point Level 1) ------------------------------------
@@ -502,6 +681,17 @@ impl World {
 
     pub fn has_resource<T: 'static>(&self) -> bool {
         self.resources.contains_key(&TypeId::of::<T>())
+    }
+
+    /// Type keys of all currently stored resources (rollback snapshots).
+    pub fn resource_type_ids(&self) -> impl Iterator<Item = TypeId> + '_ {
+        self.resources.keys().copied()
+    }
+
+    /// Drop every resource whose type is not in `keep`
+    /// (transactional registration rollback in extension-api).
+    pub fn retain_resources(&mut self, keep: &std::collections::HashSet<TypeId>) {
+        self.resources.retain(|k, _| keep.contains(k));
     }
 
     // -- deferred commands ---------------------------------------------------
@@ -576,16 +766,33 @@ impl World {
         self.query::<(T,)>().map(|(v,)| v)
     }
 
+    /// Change detection: entities whose `T` was written after `since`
+    /// (snapshot taken via [`World::change_tick`]). Writes through
+    /// `insert`/`get_mut`/`for_each_mut*` bump per-instance versions;
+    /// migration between archetypes preserves them.
+    pub fn iter_changed<'a, T: Component + 'a>(&'a self, since: u64) -> ChangedIter<'a, T> {
+        ChangedIter::new(self, self.component_id::<T>(), since)
+    }
+
+    /// Optional-component query: every entity with `A`, plus `B` where present.
+    pub fn iter_optional2<'a, A: Component + 'a, B: Component + 'a>(
+        &'a self,
+    ) -> OptionalIter2<'a, A, B> {
+        OptionalIter2::new(self, self.component_id::<A>(), self.component_id::<B>())
+    }
+
     /// Mutable single-component iteration over archetype chunks.
     /// Zero-allocation in steady state (same contract as queries).
     pub fn for_each_mut1<T: Component>(&mut self, mut f: impl FnMut(&mut T)) {
         let id = self.ensure_registered::<T>();
+        let tick = self.next_tick();
         for idx in 0..self.archetypes.len() {
             let pos = match self.archetypes[idx].column_index(id) {
                 Some(p) => p,
                 None => continue,
             };
             let arch = &mut self.archetypes[idx];
+            arch.bump_all_versions::<T>(pos, tick);
             if let Some(slice) = arch.column_slice_mut::<T>(pos) {
                 for value in slice.iter_mut() {
                     f(value);
@@ -599,6 +806,7 @@ impl World {
         let ida = self.ensure_registered::<A>();
         let idb = self.ensure_registered::<B>();
         assert_ne!(ida, idb, "for_each_mut2 requires two distinct components");
+        let tick = self.next_tick();
         for idx in 0..self.archetypes.len() {
             let (posa, posb) = {
                 let arch = &self.archetypes[idx];
@@ -607,6 +815,8 @@ impl World {
                     _ => continue,
                 }
             };
+            self.archetypes[idx].bump_all_versions::<A>(posa, tick);
+            self.archetypes[idx].bump_all_versions::<B>(posb, tick);
             let arch_ptr = unsafe { self.archetypes.as_mut_ptr().add(idx) };
             // SAFETY: колонки A и B различны (ida != idb), поэтому две
             // мутабельные ссылки на срезы не пересекаются; указатель на
@@ -631,6 +841,7 @@ impl World {
             ida, idb,
             "for_each_mut2_with_entity requires two distinct components"
         );
+        let tick = self.next_tick();
         for idx in 0..self.archetypes.len() {
             let (posa, posb) = {
                 let arch = &self.archetypes[idx];
@@ -639,6 +850,8 @@ impl World {
                     _ => continue,
                 }
             };
+            self.archetypes[idx].bump_all_versions::<A>(posa, tick);
+            self.archetypes[idx].bump_all_versions::<B>(posb, tick);
             let arch_ptr = unsafe { self.archetypes.as_mut_ptr().add(idx) };
             // SAFETY: как в for_each_mut2 — разные колонки; entities читаем
             // по индексу строки через тот же стабильный указатель архетипа.
@@ -659,12 +872,14 @@ impl World {
         F: Fn(&mut T) + Sync + Send,
     {
         let id = self.ensure_registered::<T>();
+        let tick = self.next_tick();
         for idx in 0..self.archetypes.len() {
             let pos = match self.archetypes[idx].column_index(id) {
                 Some(p) => p,
                 None => continue,
             };
             let arch = &mut self.archetypes[idx];
+            arch.bump_all_versions::<T>(pos, tick);
             if let Some(slice) = arch.column_slice_mut::<T>(pos) {
                 jobs.parallel_for_each(slice, f);
             }
@@ -686,6 +901,7 @@ impl World {
             ida, idb,
             "par_for_each_mut2 requires two distinct components"
         );
+        let tick = self.next_tick();
         let min_chunk = (jobs.num_threads() * 4).max(1);
         let arch_len = self.archetypes.len();
         let arch_base = self.archetypes.as_mut_ptr();
@@ -703,6 +919,10 @@ impl World {
                 // SAFETY: как в for_each_mut2 — разные колонки одного архетипа;
                 // задачи scope завершаются до выхода из jobs.scope, поэтому
                 // срезы не переживают этот цикл.
+                unsafe {
+                    (&mut *arch_ptr).bump_all_versions::<A>(posa, tick);
+                    (&mut *arch_ptr).bump_all_versions::<B>(posb, tick);
+                }
                 let slice_a: &mut [A] = unsafe { column_mut_raw::<A>(arch_ptr, posa) };
                 let slice_b: &mut [B] = unsafe { column_mut_raw::<B>(arch_ptr, posb) };
                 let len = slice_a.len();
@@ -892,6 +1112,82 @@ mod tests {
         assert!(world.is_alive(e));
         world.apply_deferred();
         assert!(!world.is_alive(e));
+    }
+
+    #[test]
+    fn displaced_entity_row_updated_on_migrate_and_despawn() {
+        // Регрессия: swap_remove возвращает удалённую сущность, а вытесненная
+        // последняя должна получить её row (иначе stale row -> паника/порча).
+        let mut world = World::new();
+        let a = world.spawn();
+        let b = world.spawn();
+        let c = world.spawn();
+        world.insert(a, Position { x: 1.0, y: 0.0 }); // c вытесняется в row 0 корня
+        world.insert(c, Position { x: 3.0, y: 0.0 }); // не должна паниковать
+        assert_eq!(world.get::<Position>(c).map(|p| p.x), Some(3.0));
+        assert_eq!(world.get::<Position>(a).map(|p| p.x), Some(1.0));
+        // Despawn вытесняет последнюю сущность в архетипе [Position]: a,b,c -> despawn a
+        world.insert(b, Position { x: 2.0, y: 0.0 });
+        world.despawn(a);
+        assert_eq!(world.get::<Position>(c).map(|p| p.x), Some(3.0));
+        assert_eq!(world.get::<Position>(b).map(|p| p.x), Some(2.0));
+        assert!(!world.is_alive(a));
+    }
+
+    #[test]
+    fn change_detection_tracks_writes() {
+        let mut world = World::new();
+        let e1 = world.spawn();
+        let e2 = world.spawn();
+        world.insert(e1, Position { x: 1.0, y: 0.0 });
+        world.insert(e2, Position { x: 2.0, y: 0.0 });
+        let snapshot = world.change_tick();
+
+        // Без записей после снимка — пусто.
+        assert_eq!(world.iter_changed::<Position>(snapshot).count(), 0);
+
+        // Запись через get_mut помечается.
+        world.get_mut::<Position>(e1).unwrap().x = 10.0;
+        let changed: Vec<Entity> = world
+            .iter_changed::<Position>(snapshot)
+            .map(|(e, _)| e)
+            .collect();
+        assert_eq!(changed, vec![e1]);
+
+        // Новый снимок + for_each_mut помечает всех.
+        let snapshot2 = world.change_tick();
+        world.for_each_mut1::<Position>(|p| p.x += 1.0);
+        let changed2: Vec<Entity> = world
+            .iter_changed::<Position>(snapshot2)
+            .map(|(e, _)| e)
+            .collect();
+        assert_eq!(changed2.len(), 2);
+        assert!(changed2.contains(&e1) && changed2.contains(&e2));
+
+        // Миграция (добавление Velocity) сохраняет версию Position:
+        // после снимка только сам insert Velocity не трогает Position.
+        let snapshot3 = world.change_tick();
+        world.insert(e2, Velocity { x: 5.0, y: 0.0 });
+        assert_eq!(world.iter_changed::<Position>(snapshot3).count(), 0);
+        assert_eq!(world.iter_changed::<Velocity>(snapshot3).count(), 1);
+    }
+
+    #[test]
+    fn optional_query_yields_none_where_absent() {
+        let mut world = World::new();
+        let e1 = world.spawn();
+        world.insert(e1, Position { x: 1.0, y: 0.0 });
+        let e2 = world.spawn();
+        world.insert(e2, Position { x: 2.0, y: 0.0 });
+        world.insert(e2, Velocity { x: 9.0, y: 0.0 });
+
+        let results: Vec<(f32, Option<f32>)> = world
+            .iter_optional2::<Position, Velocity>()
+            .map(|(p, v)| (p.x, v.map(|v| v.x)))
+            .collect();
+        assert_eq!(results.len(), 2);
+        assert!(results.contains(&(1.0, None)));
+        assert!(results.contains(&(2.0, Some(9.0))));
     }
 
     #[test]

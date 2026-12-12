@@ -167,6 +167,147 @@ impl Default for BumpArena {
 }
 
 // ---------------------------------------------------------------------------
+// Linear / Frame aliases (bump semantics with distinct usage contracts)
+// ---------------------------------------------------------------------------
+
+/// Linear allocator: bump allocation, freed wholesale by `reset()`.
+/// Alias of [`BumpArena`] — the allocation strategy is identical; the name
+/// documents the intended usage discipline (allocate-only, bulk reset).
+pub type LinearAllocator = BumpArena;
+
+/// Per-frame allocator: bump allocation during a frame, `reset()` at frame
+/// end. Alias of [`BumpArena`] (blocks are retained and reused across frames,
+/// so steady state performs zero system allocations).
+pub type FrameAllocator = BumpArena;
+
+// ---------------------------------------------------------------------------
+// StackAllocator
+// ---------------------------------------------------------------------------
+
+/// Fixed-capacity LIFO stack allocator with mark/pop discipline.
+///
+/// Unlike the bump arena, memory is released incrementally by popping to a
+/// previously taken [`StackAllocator::mark`]. The buffer never grows after
+/// construction, so handed-out references stay valid until popped past.
+/// `alloc_*` returns `None` when the request does not fit — bounds are
+/// always checked. Not thread-safe by design (single stack per thread/task);
+/// use [`acquire_scratch`] for thread-local scratch space.
+pub struct StackAllocator {
+    buf: Vec<u8>,
+    offset: usize,
+}
+
+impl StackAllocator {
+    /// Fixed capacity in bytes (buffer allocated once, zeroed).
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            buf: vec![0u8; capacity],
+            offset: 0,
+        }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.buf.len()
+    }
+
+    pub fn used(&self) -> usize {
+        self.offset
+    }
+
+    pub fn mark(&self) -> usize {
+        self.offset
+    }
+
+    /// Pop back to `mark`. Returns false (no-op) if `mark` is beyond the
+    /// current offset (programming error, kept non-panicking in release).
+    pub fn pop_to_mark(&mut self, mark: usize) -> bool {
+        if mark > self.offset {
+            return false;
+        }
+        self.offset = mark;
+        true
+    }
+
+    pub fn reset(&mut self) {
+        self.offset = 0;
+    }
+
+    pub fn alloc_layout(&mut self, layout: Layout) -> Option<NonNull<u8>> {
+        let start = self.offset.next_multiple_of(layout.align());
+        let end = start.checked_add(layout.size())?;
+        if end > self.buf.len() {
+            return None;
+        }
+        self.offset = end;
+        NonNull::new(unsafe { self.buf.as_mut_ptr().add(start) })
+    }
+
+    pub fn alloc_slice<T>(&mut self, n: usize) -> Option<&mut [std::mem::MaybeUninit<T>]> {
+        let layout = Layout::array::<T>(n).ok()?;
+        let raw = self.alloc_layout(layout)?;
+        let ptr = raw.as_ptr().cast::<std::mem::MaybeUninit<T>>();
+        // SAFETY: диапазон внутри фиксированного буфера, пометки стека
+        // гарантируют вызывающему дисциплину LIFO (как у всех arena-аллокаторов движка).
+        Some(unsafe { std::slice::from_raw_parts_mut(ptr, n) })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ScratchAllocator (thread-local pool of bump arenas)
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    static SCRATCH_POOL: std::cell::RefCell<Vec<BumpArena>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// RAII handle to a thread-local scratch arena; returned to the pool on drop.
+pub struct ScratchGuard {
+    arena: Option<BumpArena>,
+}
+
+impl std::ops::Deref for ScratchGuard {
+    type Target = BumpArena;
+    fn deref(&self) -> &BumpArena {
+        self.arena.as_ref().expect("scratch guard already returned")
+    }
+}
+
+impl std::ops::DerefMut for ScratchGuard {
+    fn deref_mut(&mut self) -> &mut BumpArena {
+        self.arena.as_mut().expect("scratch guard already returned")
+    }
+}
+
+impl Drop for ScratchGuard {
+    fn drop(&mut self) {
+        if let Some(mut arena) = self.arena.take() {
+            arena.reset();
+            SCRATCH_POOL.with(|pool| {
+                let mut pool = pool.borrow_mut();
+                if pool.len() < 4 {
+                    pool.push(arena);
+                }
+            });
+        }
+    }
+}
+
+/// Acquire a thread-local scratch arena (reset on return to the pool).
+pub fn acquire_scratch() -> ScratchGuard {
+    let arena = SCRATCH_POOL
+        .with(|pool| pool.borrow_mut().pop())
+        .unwrap_or_default();
+    ScratchGuard { arena: Some(arena) }
+}
+
+/// Convenience: run `f` with a scratch arena borrowed for the call.
+pub fn scratch_with<R>(f: impl FnOnce(&mut BumpArena) -> R) -> R {
+    let mut guard = acquire_scratch();
+    f(&mut guard)
+}
+
+// ---------------------------------------------------------------------------
 // Pool
 // ---------------------------------------------------------------------------
 
@@ -298,6 +439,15 @@ pub mod tracking {
         live_bytes: AtomicI64,
     }
 
+    /// Point-in-time allocator counters snapshot.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct AllocStats {
+        pub allocations: usize,
+        pub deallocations: usize,
+        pub total_bytes: usize,
+        pub live_bytes: i64,
+    }
+
     impl TrackingAllocator {
         pub const fn new() -> Self {
             Self {
@@ -324,6 +474,23 @@ pub mod tracking {
 
         pub fn live_bytes(&self) -> i64 {
             self.live_bytes.load(Ordering::Relaxed)
+        }
+
+        pub fn stats(&self) -> AllocStats {
+            AllocStats {
+                allocations: self.allocations(),
+                deallocations: self.deallocations(),
+                total_bytes: self.total_bytes_allocated(),
+                live_bytes: self.live_bytes(),
+            }
+        }
+
+        /// Leak check for quiescent debug/test processes: Ok iff no live
+        /// allocations remain. Racy if other threads still allocate —
+        /// call only when the process is stopped/quiesced.
+        pub fn check_no_leaks(&self) -> Result<(), i64> {
+            let live = self.live_bytes();
+            if live == 0 { Ok(()) } else { Err(live) }
         }
 
         pub fn reset_counters(&self) {
@@ -408,7 +575,7 @@ pub mod tracking {
 }
 
 #[cfg(feature = "track-alloc")]
-pub use tracking::TrackingAllocator;
+pub use tracking::{AllocStats, TrackingAllocator};
 
 #[cfg(test)]
 mod tests {
@@ -494,5 +661,67 @@ mod tests {
         unsafe { alloc.dealloc(ptr, layout) };
         assert_eq!(alloc.deallocations(), 1);
         assert_eq!(alloc.live_bytes(), 0);
+    }
+    #[test]
+    fn stack_mark_pop_reuses_memory() {
+        let mut stack = StackAllocator::with_capacity(1024);
+        let base_ptr = {
+            let base = stack.alloc_slice::<u32>(4).unwrap();
+            base.as_mut_ptr()
+        };
+        let mark = stack.mark();
+        let inner = stack.alloc_slice::<u64>(8).unwrap();
+        assert!(!inner.is_empty());
+        assert!(stack.used() > mark);
+        assert!(stack.pop_to_mark(mark));
+        let again = stack.alloc_slice::<u64>(8).unwrap();
+        // Тот же регион отдаётся повторно после pop.
+        assert_eq!(again.as_mut_ptr() as *mut u8, unsafe {
+            (base_ptr as *mut u8).add(16)
+        });
+        // Вне ёмкости — None, не паника и не UB.
+        assert!(stack.alloc_slice::<u8>(10_000).is_none());
+        assert!(!stack.pop_to_mark(usize::MAX));
+    }
+
+    #[test]
+    fn scratch_guard_returns_arena_to_pool() {
+        let ptr1 = {
+            let mut guard = acquire_scratch();
+            let slice = guard.alloc_zeroed::<u32>(4).unwrap();
+            slice[0] = 42;
+            slice.as_ptr()
+        };
+        let ptr2 = {
+            let mut guard = acquire_scratch();
+            let slice = guard.alloc_zeroed::<u32>(4).unwrap();
+            slice.as_ptr()
+        };
+        assert_eq!(ptr1, ptr2, "scratch arena must be recycled per thread");
+        let value = scratch_with(|arena| {
+            arena.alloc_zeroed::<u8>(3).unwrap()[0] = 7;
+            123u32
+        });
+        assert_eq!(value, 123);
+    }
+
+    #[cfg(feature = "track-alloc")]
+    #[test]
+    fn tracking_stats_and_leak_check() {
+        use std::alloc::GlobalAlloc;
+        let alloc = TrackingAllocator::new();
+        assert_eq!(alloc.check_no_leaks(), Ok(()));
+        let layout = Layout::array::<u64>(4).unwrap();
+        // SAFETY: layout валиден, dealloc с тем же layout ниже.
+        let ptr = unsafe { alloc.alloc(layout) };
+        assert!(!ptr.is_null());
+        let stats = alloc.stats();
+        assert_eq!(stats.allocations, 1);
+        assert_eq!(stats.live_bytes, layout.size() as i64);
+        assert_eq!(alloc.check_no_leaks(), Err(layout.size() as i64));
+        // SAFETY: ptr из alloc выше с тем же layout.
+        unsafe { alloc.dealloc(ptr, layout) };
+        assert_eq!(alloc.check_no_leaks(), Ok(()));
+        assert_eq!(alloc.stats().deallocations, 1);
     }
 }

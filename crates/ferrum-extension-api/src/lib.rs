@@ -26,16 +26,33 @@
 //! }
 //! ```
 //!
-//! Systems are plain function pointers `fn(&mut RunContext, dt_seconds)`;
-//! they get the world, typed event queues and resources through the
-//! context, and may queue deferred ECS commands (applied by the host
-//! after every system).
+//! # Scheduler (Phase 2)
+//!
+//! Systems run inside **stages** (`PreUpdate` → `Update` → `PostUpdate`),
+//! ordered by priority (higher first) then registration order — always
+//! deterministic for a given registration sequence. Every system declares
+//! component **access** (reads/writes by type): the scheduler groups
+//! non-conflicting *parallel* systems into batches executed concurrently
+//! on the job system through [`ParWorld`], which only allows in-place
+//! access to declared components. Sequential systems (the legacy
+//! `register_system`) always run alone — they hold `&mut World` and may
+//! structurally mutate it. Conflicting systems are **never** parallel.
+//! Per-system profiling (runs/last/total/max ns) is collected when
+//! profiling is enabled (default on; disable via `set_profiling_enabled`).
+//!
+//! Registration is transactional for systems, profiles, event stores and
+//! newly inserted resources: if `register` returns `Err`, everything it
+//! added through the context is rolled back. (Component type registrations
+//! and replacements of pre-existing resource values cannot be rolled back
+//! — those Core operations are intentionally not transactional.)
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 pub use ferrum_core::ecs::{Component, ComponentId, Entity, World};
 pub use ferrum_core::events::EventQueue;
+pub use ferrum_core::{FixedLoop, LoopAdvance};
 
 /// Core major version this extension-api build targets.
 pub const REQUIRED_CORE_MAJOR: u32 = ferrum_core::CORE_MAJOR_VERSION;
@@ -107,6 +124,209 @@ impl std::fmt::Display for ExtensionError {
 
 impl std::error::Error for ExtensionError {}
 
+// ---------------------------------------------------------------------------
+// Access declarations & stages
+// ---------------------------------------------------------------------------
+
+/// Component access declaration of a system (by type).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Access {
+    reads: Vec<TypeId>,
+    writes: Vec<TypeId>,
+}
+
+impl Access {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn read<T: 'static>(mut self) -> Self {
+        let id = TypeId::of::<T>();
+        if !self.reads.contains(&id) {
+            self.reads.push(id);
+        }
+        self
+    }
+
+    pub fn write<T: 'static>(mut self) -> Self {
+        let id = TypeId::of::<T>();
+        if !self.writes.contains(&id) {
+            self.writes.push(id);
+        }
+        self
+    }
+
+    pub fn reads(&self) -> &[TypeId] {
+        &self.reads
+    }
+
+    pub fn writes(&self) -> &[TypeId] {
+        &self.writes
+    }
+
+    fn allows_read(&self, id: TypeId) -> bool {
+        self.reads.contains(&id) || self.writes.contains(&id)
+    }
+
+    /// True if `self` and `other` cannot run concurrently:
+    /// any write of one side intersects read-or-write of the other.
+    pub fn conflicts_with(&self, other: &Access) -> bool {
+        self.writes.iter().any(|w| other.allows_read(*w))
+            || other.writes.iter().any(|w| self.allows_read(*w))
+    }
+}
+
+/// Execution stage of a system. Stages run in declaration order.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Stage {
+    PreUpdate = 0,
+    #[default]
+    Update = 1,
+    PostUpdate = 2,
+}
+
+impl Stage {
+    pub const ALL: [Stage; 3] = [Stage::PreUpdate, Stage::Update, Stage::PostUpdate];
+}
+
+/// Sequential system function: full world access (runs alone).
+pub type SystemFn = fn(&mut RunContext, f32);
+
+/// Parallel system function: restricted to declared component access
+/// through [`ParWorld`] (in-place reads/writes only, no structural
+/// world mutation), safe to run concurrently with non-conflicting peers.
+pub type ParSystemFn = fn(&ParWorld, f32);
+
+/// Kind of a registered system.
+#[derive(Debug, Clone, Copy)]
+pub enum SystemKind {
+    Sequential(SystemFn),
+    Parallel(ParSystemFn),
+}
+
+/// A registered named system with its scheduling metadata.
+#[derive(Debug, Clone)]
+pub struct NamedSystem {
+    pub name: &'static str,
+    pub stage: Stage,
+    /// Higher runs earlier (within the stage/batch planning).
+    pub priority: i32,
+    /// Declared access; `None` means exclusive (unknown access —
+    /// always scheduled alone, conservatively ordered).
+    pub access: Option<Access>,
+    pub kind: SystemKind,
+}
+
+/// Per-system profiling counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SystemProfile {
+    pub name: &'static str,
+    pub stage: Stage,
+    pub runs: u64,
+    pub last_ns: u64,
+    pub total_ns: u64,
+    pub max_ns: u64,
+}
+
+// ---------------------------------------------------------------------------
+// ParWorld: restricted parallel access view
+// ---------------------------------------------------------------------------
+
+/// Restricted world view for parallel systems.
+///
+/// Only in-place component access is exposed (get/get_mut/iterate/resources
+/// read), and only for component types declared in the system's [`Access`]
+/// — undeclared access panics (a programming error caught in tests/CI).
+/// Structural changes (spawn/despawn/insert/remove) are deliberately NOT
+/// available here: they mutate shared world topology and belong to
+/// sequential systems (deferred commands remain the bridge).
+///
+/// Safety contract for implementors of parallel systems: do not hold two
+/// `&mut T` references obtained from this view simultaneously (same
+/// entity/component) — use them sequentially, as with any `&mut` API.
+pub struct ParWorld<'a> {
+    ptr: *mut World,
+    reads: &'a [TypeId],
+    writes: &'a [TypeId],
+}
+
+// SAFETY: ParWorld is only handed to systems the scheduler proved
+// non-conflicting (disjoint declared access), and every access is
+// re-checked against the declaration before touching the world.
+unsafe impl Send for ParWorld<'_> {}
+
+/// Send-обёртка над указателем на профили: каждый job пишет только свой
+/// индекс профиля (индексы систем в батче различны), Vec не растёт во время scope.
+#[derive(Clone, Copy)]
+struct ProfilePtr(*mut SystemProfile);
+// SAFETY: см. выше — непересекающиеся индексы, Vec стабилен на время scope.
+unsafe impl Send for ProfilePtr {}
+
+impl ProfilePtr {
+    fn ptr(self) -> *mut SystemProfile {
+        self.0
+    }
+}
+
+impl<'a> ParWorld<'a> {
+    fn check_read<T: 'static>(&self) {
+        let id = TypeId::of::<T>();
+        assert!(
+            self.reads.contains(&id) || self.writes.contains(&id),
+            "ParWorld: read of undeclared component {}",
+            std::any::type_name::<T>()
+        );
+    }
+
+    fn check_write<T: 'static>(&self) {
+        let id = TypeId::of::<T>();
+        assert!(
+            self.writes.contains(&id),
+            "ParWorld: write of undeclared component {}",
+            std::any::type_name::<T>()
+        );
+    }
+
+    pub fn get<T: Component>(&self, entity: Entity) -> Option<&T> {
+        self.check_read::<T>();
+        // SAFETY: scheduler guarantees no concurrent system touches this
+        // component type (disjoint access) while this call's reference lives
+        // inside the parallel system body.
+        unsafe { &*self.ptr }.get::<T>(entity)
+    }
+
+    // mut_from_ref — по дизайну ParWorld (interior-mutable view с disjoint-доступом планировщика).
+    #[allow(clippy::mut_from_ref)]
+    pub fn get_mut<T: Component>(&self, entity: Entity) -> Option<&mut T> {
+        self.check_write::<T>();
+        // SAFETY: как в get; вызывающий обязан не держать две &mut одного компонента.
+        unsafe { &mut *self.ptr }.get_mut::<T>(entity)
+    }
+
+    pub fn iter_component<T: Component>(&self) -> impl Iterator<Item = &T> {
+        self.check_read::<T>();
+        // SAFETY: см. get.
+        unsafe { &*self.ptr }.iter_component::<T>()
+    }
+
+    pub fn for_each_mut1<T: Component>(&self, f: impl FnMut(&mut T)) {
+        self.check_write::<T>();
+        // SAFETY: см. get_mut.
+        unsafe { &mut *self.ptr }.for_each_mut1::<T>(f)
+    }
+
+    /// Read-only resource access (mutable resources are sequential-only).
+    pub fn resource<T: Sync + 'static>(&self) -> Option<&T> {
+        // SAFETY: чтение через разделяемую ссылку; T: Sync гарантирует
+        // безопасное параллельное чтение.
+        unsafe { &*self.ptr }.resource::<T>()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Contexts
+// ---------------------------------------------------------------------------
+
 /// Storage for typed event queues keyed by event type.
 pub type EventStores = HashMap<TypeId, Box<dyn Any + Send + Sync>>;
 
@@ -118,17 +338,7 @@ fn event_queue_mut<E: Send + Sync + 'static>(stores: &mut EventStores) -> &mut E
         .expect("event store type mismatch (internal invariant)")
 }
 
-/// A registered named system.
-#[derive(Debug, Clone, Copy)]
-pub struct NamedSystem {
-    pub name: &'static str,
-    pub f: SystemFn,
-}
-
-/// System function signature: run one fixed step of `dt` seconds.
-pub type SystemFn = fn(&mut RunContext, f32);
-
-/// Runtime context handed to systems.
+/// Runtime context handed to sequential systems.
 pub struct RunContext<'a> {
     world: &'a mut World,
     events: &'a mut EventStores,
@@ -166,10 +376,24 @@ impl<'a> RunContext<'a> {
     }
 }
 
+fn push_system(
+    systems: &mut Vec<NamedSystem>,
+    profiles: &mut Vec<SystemProfile>,
+    system: NamedSystem,
+) {
+    profiles.push(SystemProfile {
+        name: system.name,
+        stage: system.stage,
+        ..Default::default()
+    });
+    systems.push(system);
+}
+
 /// Registration-time context given to an extension being registered.
 pub struct ExtensionContext<'a> {
     world: &'a mut World,
     systems: &'a mut Vec<NamedSystem>,
+    profiles: &'a mut Vec<SystemProfile>,
     events: &'a mut EventStores,
 }
 
@@ -181,9 +405,68 @@ impl<'a> ExtensionContext<'a> {
         self.world.register::<T>()
     }
 
-    /// Register a named system (run in registration order).
+    /// Register a sequential system (legacy form: Update stage, priority 0,
+    /// exclusive access — always scheduled alone, in registration order).
     pub fn register_system(&mut self, name: &'static str, f: SystemFn) {
-        self.systems.push(NamedSystem { name, f });
+        push_system(
+            self.systems,
+            self.profiles,
+            NamedSystem {
+                name,
+                stage: Stage::Update,
+                priority: 0,
+                access: None,
+                kind: SystemKind::Sequential(f),
+            },
+        );
+    }
+
+    /// Register a sequential system with stage/priority/access metadata.
+    /// Sequential systems still execute alone (they hold `&mut World`),
+    /// but their declared access participates in deterministic ordering.
+    pub fn register_system_scheduled(
+        &mut self,
+        name: &'static str,
+        stage: Stage,
+        priority: i32,
+        access: Access,
+        f: SystemFn,
+    ) {
+        push_system(
+            self.systems,
+            self.profiles,
+            NamedSystem {
+                name,
+                stage,
+                priority,
+                access: Some(access),
+                kind: SystemKind::Sequential(f),
+            },
+        );
+    }
+
+    /// Register a parallel system: receives only [`ParWorld`] access to
+    /// its declared components; may run concurrently with other parallel
+    /// systems whose access does not conflict.
+    pub fn register_par_system(
+        &mut self,
+        name: &'static str,
+        stage: Stage,
+        priority: i32,
+        access: Access,
+        f: ParSystemFn,
+    ) {
+        push_system(
+            self.systems,
+            self.profiles,
+            NamedSystem {
+                name,
+                stage,
+                priority,
+                access: Some(access),
+                kind: SystemKind::Parallel(f),
+            },
+        );
     }
 
     pub fn world(&self) -> &World {
@@ -221,19 +504,37 @@ pub trait Extension: Send + Sync {
     fn register(&self, ctx: &mut ExtensionContext) -> Result<(), ExtensionError>;
 }
 
+/// One planned batch within a stage (indices into `systems`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedBatch {
+    pub stage: Stage,
+    pub indices: Vec<usize>,
+}
+
+// ---------------------------------------------------------------------------
+// ExtensionHost + scheduler
+// ---------------------------------------------------------------------------
+
 /// Owns the world, the ordered system list and the event stores;
 /// extensions register into it, the game drives it per frame.
 #[derive(Default)]
 pub struct ExtensionHost {
     world: World,
     systems: Vec<NamedSystem>,
+    profiles: Vec<SystemProfile>,
     events: EventStores,
     extensions: Vec<ExtensionInfo>,
+    jobs: Option<ferrum_core::jobs::JobSystem>,
+    fixed_loop: Option<FixedLoop>,
+    profiling: bool,
 }
 
 impl ExtensionHost {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            profiling: true,
+            ..Default::default()
+        }
     }
 
     pub fn world(&self) -> &World {
@@ -252,10 +553,53 @@ impl ExtensionHost {
         &self.extensions
     }
 
-    /// Register a game-side system directly (same ordering namespace as
-    /// extension systems: registration order is execution order).
+    pub fn profiles(&self) -> &[SystemProfile] {
+        &self.profiles
+    }
+
+    pub fn set_profiling_enabled(&mut self, enabled: bool) {
+        self.profiling = enabled;
+    }
+
+    pub fn profiling_enabled(&self) -> bool {
+        self.profiling
+    }
+
+    /// Register a game-side sequential system (Update stage, exclusive).
     pub fn register_system(&mut self, name: &'static str, f: SystemFn) {
-        self.systems.push(NamedSystem { name, f });
+        push_system(
+            &mut self.systems,
+            &mut self.profiles,
+            NamedSystem {
+                name,
+                stage: Stage::Update,
+                priority: 0,
+                access: None,
+                kind: SystemKind::Sequential(f),
+            },
+        );
+    }
+
+    /// Register a parallel system with scheduling metadata.
+    pub fn register_par_system(
+        &mut self,
+        name: &'static str,
+        stage: Stage,
+        priority: i32,
+        access: Access,
+        f: ParSystemFn,
+    ) {
+        push_system(
+            &mut self.systems,
+            &mut self.profiles,
+            NamedSystem {
+                name,
+                stage,
+                priority,
+                access: Some(access),
+                kind: SystemKind::Parallel(f),
+            },
+        );
     }
 
     /// Typed event queue owned by the host (for game-side consumers).
@@ -263,7 +607,17 @@ impl ExtensionHost {
         event_queue_mut::<E>(&mut self.events)
     }
 
+    /// Configure fixed-timestep execution for [`ExtensionHost::run_frame`].
+    pub fn set_fixed_timestep(&mut self, fixed_dt: Duration, max_frame: Duration, max_steps: u32) {
+        self.fixed_loop =
+            Some(FixedLoop::new(fixed_dt, max_frame).with_max_steps(max_steps.max(1)));
+    }
+
     /// Register an extension after checking Core-major compatibility.
+    /// Transactional: on `Err` from `register`, systems/profiles/events
+    /// added by the extension and resources it newly inserted are rolled
+    /// back (component registrations and replaced resource values are
+    /// not — see crate docs).
     pub fn register_extension<E: Extension>(
         &mut self,
         extension: &E,
@@ -277,29 +631,214 @@ impl ExtensionHost {
                 found,
             });
         }
+        let systems_len = self.systems.len();
+        let profiles_len = self.profiles.len();
+        let event_keys: HashSet<TypeId> = self.events.keys().copied().collect();
+        let resource_keys: HashSet<TypeId> = self.world.resource_type_ids().collect();
         let mut ctx = ExtensionContext {
             world: &mut self.world,
             systems: &mut self.systems,
+            profiles: &mut self.profiles,
             events: &mut self.events,
         };
-        extension.register(&mut ctx)?;
-        self.extensions.push(info);
-        Ok(info)
+        match extension.register(&mut ctx) {
+            Ok(()) => {
+                self.extensions.push(info);
+                Ok(info)
+            }
+            Err(e) => {
+                self.systems.truncate(systems_len);
+                self.profiles.truncate(profiles_len);
+                self.events.retain(|k, _| event_keys.contains(k));
+                self.world.retain_resources(&resource_keys);
+                Err(e)
+            }
+        }
+    }
+
+    /// Compute the deterministic execution plan (stages in order;
+    /// within a stage: priority desc, registration order; greedy
+    /// conflict-free batches for parallel systems, singletons otherwise).
+    pub fn plan(&self) -> Vec<PlannedBatch> {
+        let mut batches = Vec::new();
+        for stage in Stage::ALL {
+            let mut order: Vec<usize> = self
+                .systems
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.stage == stage)
+                .map(|(i, _)| i)
+                .collect();
+            order.sort_by(|&a, &b| {
+                self.systems[b]
+                    .priority
+                    .cmp(&self.systems[a].priority)
+                    .then(a.cmp(&b))
+            });
+            let mut stage_batches: Vec<PlannedBatch> = Vec::new();
+            for idx in order {
+                let sys = &self.systems[idx];
+                let par_access = match (&sys.kind, &sys.access) {
+                    (SystemKind::Parallel(_), Some(access)) => Some(access),
+                    _ => None,
+                };
+                let mut placed = false;
+                if let Some(access) = par_access {
+                    for batch in &mut stage_batches {
+                        let conflict = batch.indices.iter().any(|&other| {
+                            let other_sys = &self.systems[other];
+                            match (&other_sys.kind, &other_sys.access) {
+                                (SystemKind::Parallel(_), Some(other_access)) => {
+                                    access.conflicts_with(other_access)
+                                }
+                                _ => true,
+                            }
+                        });
+                        if !conflict {
+                            batch.indices.push(idx);
+                            placed = true;
+                            break;
+                        }
+                    }
+                }
+                if !placed {
+                    stage_batches.push(PlannedBatch {
+                        stage,
+                        indices: vec![idx],
+                    });
+                }
+            }
+            batches.extend(stage_batches);
+        }
+        batches
+    }
+
+    fn record_profile(&mut self, idx: usize, elapsed_ns: u64) {
+        if !self.profiling {
+            return;
+        }
+        if let Some(p) = self.profiles.get_mut(idx) {
+            p.runs += 1;
+            p.last_ns = elapsed_ns;
+            p.total_ns += elapsed_ns;
+            p.max_ns = p.max_ns.max(elapsed_ns);
+        }
+    }
+
+    fn jobs_ptr(&mut self) -> *mut ferrum_core::jobs::JobSystem {
+        if self.jobs.is_none() {
+            self.jobs = Some(ferrum_core::jobs::JobSystem::new());
+        }
+        self.jobs.as_ref().unwrap() as *const _ as *mut _
+    }
+
+    fn run_batch(&mut self, batch: &[usize], dt: f32) {
+        if batch.len() == 1 {
+            let idx = batch[0];
+            match self.systems[idx].kind {
+                SystemKind::Sequential(f) => {
+                    let start = Instant::now();
+                    {
+                        let mut ctx = RunContext {
+                            world: &mut self.world,
+                            events: &mut self.events,
+                        };
+                        f(&mut ctx, dt);
+                    }
+                    let elapsed = start.elapsed().as_nanos() as u64;
+                    self.record_profile(idx, elapsed);
+                }
+                SystemKind::Parallel(f) => {
+                    let access = self.systems[idx].access.clone().unwrap_or_default();
+                    let start = Instant::now();
+                    {
+                        let pw = ParWorld {
+                            ptr: &mut self.world as *mut World,
+                            reads: &access.reads,
+                            writes: &access.writes,
+                        };
+                        f(&pw, dt);
+                    }
+                    let elapsed = start.elapsed().as_nanos() as u64;
+                    self.record_profile(idx, elapsed);
+                }
+            }
+            self.world.apply_deferred();
+            return;
+        }
+        // Параллельный батч: все системы — Parallel с объявленным доступом
+        // (гарантирует plan()), исполняются на job system.
+        let jobs_ptr = self.jobs_ptr();
+        let jobs: &ferrum_core::jobs::JobSystem = unsafe { &*jobs_ptr };
+        let world_ptr = &mut self.world as *mut World;
+        let profiles_ptr = ProfilePtr(if self.profiling {
+            self.profiles.as_mut_ptr()
+        } else {
+            std::ptr::null_mut()
+        });
+        let profiling = self.profiling;
+        jobs.scope(|scope| {
+            for &idx in batch {
+                let sys = &self.systems[idx];
+                let SystemKind::Parallel(f) = sys.kind else {
+                    unreachable!("parallel batch contains a sequential system");
+                };
+                let access = sys.access.as_ref().expect("par system has access");
+                let pw = ParWorld {
+                    ptr: world_ptr,
+                    reads: &access.reads,
+                    writes: &access.writes,
+                };
+                scope.spawn(move || {
+                    let start = Instant::now();
+                    f(&pw, dt);
+                    if profiling && !profiles_ptr.ptr().is_null() {
+                        let elapsed = start.elapsed().as_nanos() as u64;
+                        // SAFETY: каждый индекс профиля принадлежит ровно одной
+                        // системе батча — параллельные записи не пересекаются.
+                        unsafe {
+                            let p = profiles_ptr.ptr().add(idx);
+                            (*p).runs += 1;
+                            (*p).last_ns = elapsed;
+                            (*p).total_ns += elapsed;
+                            if elapsed > (*p).max_ns {
+                                (*p).max_ns = elapsed;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        self.world.apply_deferred();
     }
 
     /// Run all registered systems once with the given fixed `dt`,
-    /// applying deferred ECS commands after each system.
+    /// applying deferred ECS commands after each system/batch.
     pub fn run_systems(&mut self, dt: f32) {
-        for i in 0..self.systems.len() {
-            let f = self.systems[i].f;
-            {
-                let mut ctx = RunContext {
-                    world: &mut self.world,
-                    events: &mut self.events,
-                };
-                f(&mut ctx, dt);
+        for batch in self.plan() {
+            self.run_batch(&batch.indices, dt);
+        }
+    }
+
+    /// Advance by a rendered frame: with a configured fixed timestep,
+    /// runs `advance.steps` fixed steps; otherwise one variable step.
+    pub fn run_frame(&mut self, frame_dt: Duration) -> LoopAdvance {
+        match &mut self.fixed_loop {
+            Some(lp) => {
+                let advance = lp.advance(frame_dt);
+                let step_dt = lp.fixed_dt().as_secs_f32();
+                for _ in 0..advance.steps {
+                    self.run_systems(step_dt);
+                }
+                advance
             }
-            self.world.apply_deferred();
+            None => {
+                self.run_systems(frame_dt.as_secs_f32());
+                LoopAdvance {
+                    steps: 1,
+                    alpha: 0.0,
+                }
+            }
         }
     }
 }
@@ -314,6 +853,12 @@ mod tests {
         const ID: u32 = 0; // auto
     }
 
+    #[derive(Debug, Default)]
+    struct Other(u32);
+    impl Component for Other {
+        const ID: u32 = 0; // auto
+    }
+
     #[derive(Debug)]
     struct Ping(u32);
 
@@ -321,6 +866,18 @@ mod tests {
         let total: u32 = ctx.world().iter_component::<Inc>().map(|v| v.0).sum();
         ctx.emit(Ping(total));
         ctx.world_mut().for_each_mut1::<Inc>(|v| v.0 += 1);
+    }
+
+    fn par_inc(pw: &ParWorld, _dt: f32) {
+        pw.for_each_mut1::<Inc>(|v| v.0 += 1);
+    }
+
+    fn par_other(pw: &ParWorld, _dt: f32) {
+        pw.for_each_mut1::<Other>(|v| v.0 += 10);
+    }
+
+    fn par_inc_again(pw: &ParWorld, _dt: f32) {
+        pw.for_each_mut1::<Inc>(|v| v.0 += 100);
     }
 
     struct TestExt;
@@ -347,6 +904,19 @@ mod tests {
         }
     }
 
+    struct RollbackExt;
+    impl Extension for RollbackExt {
+        fn info(&self) -> ExtensionInfo {
+            ExtensionInfo::new("rollback-ext", "0.1.0")
+        }
+        fn register(&self, ctx: &mut ExtensionContext) -> Result<(), ExtensionError> {
+            ctx.register_system("ghost", inc_system);
+            ctx.insert_resource(String::from("ghost-resource"));
+            ctx.emit(Ping(999));
+            Err(ExtensionError::Registration("boom".to_string()))
+        }
+    }
+
     #[test]
     fn registers_and_runs_systems_with_events_and_resources() {
         let mut host = ExtensionHost::new();
@@ -363,9 +933,9 @@ mod tests {
         host.run_systems(1.0 / 60.0);
         assert_eq!(host.world().get::<Inc>(e).map(|v| v.0), Some(12));
 
-        let mut pings: Vec<u32> = host.events_mut::<Ping>().drain().map(|p| p.0).collect();
+        let pings: Vec<u32> = host.events_mut::<Ping>().drain().map(|p| p.0).collect();
         assert_eq!(pings, vec![10, 11]);
-        pings.clear();
+        assert_eq!(host.profiles()[0].runs, 2);
     }
 
     #[test]
@@ -386,6 +956,98 @@ mod tests {
         }
         assert!(host.systems().is_empty());
         assert!(host.extension_infos().is_empty());
+    }
+
+    #[test]
+    fn failed_registration_rolls_back() {
+        let mut host = ExtensionHost::new();
+        host.world_mut().insert_resource(7u32);
+        let err = host.register_extension(&RollbackExt).unwrap_err();
+        assert!(matches!(err, ExtensionError::Registration(_)));
+        assert!(host.systems().is_empty());
+        assert!(host.extension_infos().is_empty());
+        assert!(!host.world().has_resource::<String>());
+        assert_eq!(host.world().resource::<u32>(), Some(&7));
+        assert!(host.events_mut::<Ping>().is_empty());
+    }
+
+    #[test]
+    fn scheduler_batches_disjoint_parallel_systems() {
+        let mut host = ExtensionHost::new();
+        host.world_mut().register::<Inc>();
+        host.world_mut().register::<Other>();
+        host.register_par_system(
+            "inc",
+            Stage::Update,
+            10,
+            Access::new().write::<Inc>(),
+            par_inc,
+        );
+        host.register_par_system(
+            "other",
+            Stage::Update,
+            5,
+            Access::new().write::<Other>(),
+            par_other,
+        );
+        // Конфликтующая с inc по Inc — обязана попасть в отдельный батч после.
+        host.register_par_system(
+            "inc_again",
+            Stage::Update,
+            1,
+            Access::new().write::<Inc>(),
+            par_inc_again,
+        );
+        let e = host.world_mut().spawn();
+        host.world_mut().insert(e, Inc(0));
+        host.world_mut().insert(e, Other(0));
+
+        let plan = host.plan();
+        let names: Vec<Vec<&str>> = plan
+            .iter()
+            .map(|b| b.indices.iter().map(|&i| host.systems()[i].name).collect())
+            .collect();
+        assert_eq!(names, vec![vec!["inc", "other"], vec!["inc_again"]]);
+
+        host.run_systems(1.0 / 60.0);
+        assert_eq!(host.world().get::<Inc>(e).map(|v| v.0), Some(101));
+        assert_eq!(host.world().get::<Other>(e).map(|v| v.0), Some(10));
+        assert!(host.profiles().iter().all(|p| p.runs == 1));
+    }
+
+    #[test]
+    fn stages_run_in_order_regardless_of_registration() {
+        static ORDER: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+        fn upd(_ctx: &mut RunContext, _dt: f32) {
+            ORDER.lock().unwrap().push("update");
+        }
+        fn pre(_pw: &ParWorld, _dt: f32) {
+            ORDER.lock().unwrap().push("pre");
+        }
+        let mut host = ExtensionHost::new();
+        // Порядок регистрации обратный стадиям — план обязан переупорядочить.
+        host.register_system("upd", upd);
+        host.register_par_system("pre", Stage::PreUpdate, 0, Access::new(), pre);
+        host.run_systems(0.0);
+        assert_eq!(*ORDER.lock().unwrap(), vec!["pre", "update"]);
+        ORDER.lock().unwrap().clear();
+    }
+
+    #[test]
+    fn fixed_timestep_host_counts_steps() {
+        let mut host = ExtensionHost::new();
+        host.register_extension(&TestExt).unwrap();
+        let e = host.world_mut().spawn();
+        host.world_mut().insert(e, Inc(0));
+        host.set_fixed_timestep(Duration::from_millis(10), Duration::from_millis(100), 8);
+        // 25 мс = 2 фикс-шага + остаток.
+        let advance = host.run_frame(Duration::from_millis(25));
+        assert_eq!(advance.steps, 2);
+        assert_eq!(host.world().get::<Inc>(e).map(|v| v.0), Some(2));
+        // 3 мс не хватает до шага — 0 шагов.
+        let advance2 = host.run_frame(Duration::from_millis(3));
+        assert_eq!(advance2.steps, 0);
+        assert_eq!(host.world().get::<Inc>(e).map(|v| v.0), Some(2));
     }
 
     #[test]

@@ -1,72 +1,277 @@
-//! Work-stealing job system for ferrum-engine.
+//! Work-stealing job system for ferrum-engine (Phase 2 upgrade).
 //!
-//! Long-lived worker threads steal from a global injector and from each
-//! other's deques (crossbeam-deque). Work is submitted inside
-//! [`JobSystem::scope`], which blocks until every spawned job — including
-//! nested jobs spawned by jobs — has finished, then re-raises the first
-//! job panic (if any) on the calling thread. Scoped jobs may borrow data
-//! that outlives the scope; the scope guarantees completion before return.
+//! Long-lived worker threads steal from three priority injectors
+//! (High/Normal/Low) and from each other's deques (crossbeam-deque).
+//! Work is submitted inside [`JobSystem::scope`], which blocks until
+//! every spawned job — including nested and dependent jobs — has
+//! finished, then re-raises the first job panic on the calling thread.
+//!
+//! Phase 2 additions over the original scope API:
+//! - **Priorities**: `spawn_priority` (workers always drain High first).
+//! - **Cancellation**: `CancellationToken` + `spawn_cancellable`
+//!   (cooperative: checked before the job body runs, and by the job
+//!   itself while running).
+//! - **Dependencies**: `spawn_with_handle` returns a [`JobHandle`];
+//!   `spawn_after` runs a job only once its dependency completed
+//!   (promotion happens in the scope's helping loop).
+//! - **Statistics**: cumulative [`JobStats`] (spawned/completed/
+//!   panicked/cancelled/stolen) on the system.
+//! - `JobSystem::current_thread_only()` — zero workers, the calling
+//!   thread executes everything (deterministic tests, tiny devices).
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 
 type Task = Box<dyn FnOnce() + Send + 'static>;
 
+/// Cumulative counters snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct JobStats {
+    /// Jobs submitted (all spawn variants).
+    pub spawned: usize,
+    /// Jobs whose body ran to completion without panic.
+    pub completed: usize,
+    /// Jobs whose body panicked.
+    pub panicked: usize,
+    /// Jobs skipped due to cancellation before running.
+    pub cancelled: usize,
+    /// Tasks taken via steal (injector batch or peer deque), excluding own-deque pops.
+    pub stolen: usize,
+}
+
+#[derive(Default)]
+struct JobCounters {
+    spawned: AtomicUsize,
+    completed: AtomicUsize,
+    panicked: AtomicUsize,
+    cancelled: AtomicUsize,
+    stolen: AtomicUsize,
+}
+
+/// Submission priority. Workers drain High before Normal before Low.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum JobPriority {
+    High = 0,
+    Normal = 1,
+    Low = 2,
+}
+
+impl JobPriority {
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Cooperative cancellation flag shared with a job.
+#[derive(Debug, Clone)]
+pub struct CancellationToken {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl CancellationToken {
+    pub fn new() -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+impl Default for CancellationToken {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Default)]
+struct JobState {
+    done: AtomicBool,
+}
+
+/// Handle to a submitted job (completion query only; waiting is done by scopes).
+#[derive(Debug, Clone)]
+pub struct JobHandle {
+    state: Arc<JobState>,
+}
+
+impl JobHandle {
+    pub fn is_done(&self) -> bool {
+        self.state.done.load(Ordering::SeqCst)
+    }
+}
+
 struct ScopeState {
-    pending: std::sync::atomic::AtomicUsize,
+    pending: AtomicUsize,
     panic: Mutex<Option<Box<dyn Any + Send>>>,
+    waiting: Mutex<Vec<(JobHandle, Task)>>,
+    counters: Arc<JobCounters>,
 }
 
 /// Handle passed to the scope closure; `spawn` jobs onto the system.
 pub struct Scope<'env> {
-    injector: Arc<Injector<Task>>,
+    injectors: Arc<[Injector<Task>; 3]>,
     state: Arc<ScopeState>,
     _env: std::marker::PhantomData<&'env ()>,
 }
 
 impl<'env> Scope<'env> {
-    /// Spawn a job. Jobs may borrow data valid for `'env` (the scope's
-    /// enclosing frame); the scope will not return until the job completes.
-    pub fn spawn<F>(&self, job: F)
+    fn wrap<F>(&self, token: Option<CancellationToken>, job_state: Arc<JobState>, job: F) -> Task
     where
         F: FnOnce() + Send + 'env,
     {
-        self.state.pending.fetch_add(1, Ordering::SeqCst);
         let state = Arc::clone(&self.state);
         let wrapped = move || {
-            let result = panic::catch_unwind(AssertUnwindSafe(job));
-            if let Err(payload) = result {
-                let mut slot = state.panic.lock().unwrap();
-                if slot.is_none() {
-                    *slot = Some(payload);
+            if let Some(token) = &token {
+                if token.is_cancelled() {
+                    state.counters.cancelled.fetch_add(1, Ordering::Relaxed);
+                    job_state.done.store(true, Ordering::SeqCst);
+                    state.pending.fetch_sub(1, Ordering::SeqCst);
+                    return;
                 }
             }
+            let result = panic::catch_unwind(AssertUnwindSafe(job));
+            match result {
+                Ok(()) => {
+                    state.counters.completed.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(payload) => {
+                    state.counters.panicked.fetch_add(1, Ordering::Relaxed);
+                    let mut slot = state.panic.lock().unwrap();
+                    if slot.is_none() {
+                        *slot = Some(payload);
+                    }
+                }
+            }
+            job_state.done.store(true, Ordering::SeqCst);
             state.pending.fetch_sub(1, Ordering::SeqCst);
         };
         let boxed: Box<dyn FnOnce() + Send + 'env> = Box::new(wrapped);
         // SAFETY: lifetime erasure to 'static. Sound because `JobSystem::scope`
-        // above (and below) waits for `pending` to reach zero — with SeqCst
-        // ordering — before returning, and the 'env frame outlives that wait.
-        // The same guarantee scoped threads provide, enforced by the counter
-        // rather than by the type system. Nested spawns increment the counter
-        // before their parent job decrements it, so the counter cannot hit
-        // zero while borrows are still reachable from a running job.
-        let erased: Box<dyn FnOnce() + Send + 'static> = unsafe { std::mem::transmute(boxed) };
-        self.injector.push(erased);
+        // waits for `pending` to reach zero — with SeqCst ordering — before
+        // returning, and the 'env frame outlives that wait. Dependent jobs
+        // are promoted only while the scope is alive (see promote_waiting),
+        // and nested spawns increment the counter before their parent job
+        // decrements it, so the counter cannot hit zero while borrows are
+        // still reachable from a running job.
+        unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + 'env>, Task>(boxed) }
+    }
+
+    fn submit<F>(
+        &self,
+        priority: JobPriority,
+        token: Option<CancellationToken>,
+        job: F,
+    ) -> JobHandle
+    where
+        F: FnOnce() + Send + 'env,
+    {
+        self.state.pending.fetch_add(1, Ordering::SeqCst);
+        self.state.counters.spawned.fetch_add(1, Ordering::Relaxed);
+        let job_state = Arc::new(JobState::default());
+        let task = self.wrap(token, Arc::clone(&job_state), job);
+        self.injectors[priority.index()].push(task);
+        JobHandle { state: job_state }
+    }
+
+    /// Spawn a job at normal priority. Jobs may borrow data valid for
+    /// `'env` (the scope's enclosing frame); the scope will not return
+    /// until the job completes.
+    pub fn spawn<F>(&self, job: F)
+    where
+        F: FnOnce() + Send + 'env,
+    {
+        self.submit(JobPriority::Normal, None, job);
+    }
+
+    /// Spawn a job at the given priority (High drains first).
+    pub fn spawn_priority<F>(&self, priority: JobPriority, job: F)
+    where
+        F: FnOnce() + Send + 'env,
+    {
+        self.submit(priority, None, job);
+    }
+
+    /// Spawn a job that is skipped entirely if `token` is cancelled
+    /// before it starts running.
+    pub fn spawn_cancellable<F>(&self, token: CancellationToken, job: F)
+    where
+        F: FnOnce() + Send + 'env,
+    {
+        self.submit(JobPriority::Normal, Some(token), job);
+    }
+
+    /// Spawn and return a completion handle for dependency wiring.
+    pub fn spawn_with_handle<F>(&self, job: F) -> JobHandle
+    where
+        F: FnOnce() + Send + 'env,
+    {
+        self.submit(JobPriority::Normal, None, job)
+    }
+
+    /// Spawn a job that runs only after `dependency` completed.
+    /// Promotion happens in the scope helping loop; the job is counted
+    /// as spawned immediately and completes once promoted and run.
+    pub fn spawn_after<F>(&self, dependency: &JobHandle, job: F) -> JobHandle
+    where
+        F: FnOnce() + Send + 'env,
+    {
+        self.state.pending.fetch_add(1, Ordering::SeqCst);
+        self.state.counters.spawned.fetch_add(1, Ordering::Relaxed);
+        let job_state = Arc::new(JobState::default());
+        let task = self.wrap(None, Arc::clone(&job_state), job);
+        if dependency.is_done() {
+            self.injectors[JobPriority::Normal.index()].push(task);
+        } else {
+            self.state
+                .waiting
+                .lock()
+                .unwrap()
+                .push((dependency.clone(), task));
+        }
+        JobHandle { state: job_state }
+    }
+}
+
+fn promote_waiting(state: &ScopeState, injectors: &[Injector<Task>; 3]) {
+    let mut waiting = state.waiting.lock().unwrap();
+    if waiting.is_empty() {
+        return;
+    }
+    let mut ready: Vec<Task> = Vec::new();
+    let mut remaining: Vec<(JobHandle, Task)> = Vec::new();
+    for (dep, task) in waiting.drain(..) {
+        if dep.is_done() {
+            ready.push(task);
+        } else {
+            remaining.push((dep, task));
+        }
+    }
+    *waiting = remaining;
+    drop(waiting);
+    for task in ready {
+        injectors[JobPriority::Normal.index()].push(task);
     }
 }
 
 /// Long-lived work-stealing pool.
 pub struct JobSystem {
-    injector: Arc<Injector<Task>>,
+    injectors: Arc<[Injector<Task>; 3]>,
     stealers: Arc<[Stealer<Task>]>,
     shutdown: Arc<AtomicBool>,
     handles: Mutex<Vec<std::thread::JoinHandle<()>>>,
     num_threads: usize,
+    counters: Arc<JobCounters>,
 }
 
 impl JobSystem {
@@ -76,7 +281,7 @@ impl JobSystem {
         let n = std::thread::available_parallelism()
             .map(|v| v.get())
             .unwrap_or(1);
-        Self::with_threads(n)
+        Self::build(n)
     }
 
     /// Pool with exactly `num_threads` worker threads (0 falls back to
@@ -89,8 +294,21 @@ impl JobSystem {
         } else {
             num_threads
         };
-        let injector = Arc::new(Injector::new());
+        Self::build(num_threads)
+    }
+
+    /// Zero worker threads: the calling thread executes everything inside
+    /// scopes. Deterministic (priority/dependency tests) and suitable for
+    /// tiny devices; `parallel_for_each` degrades to sequential splits run
+    /// by the caller.
+    pub fn current_thread_only() -> Self {
+        Self::build(0)
+    }
+
+    fn build(num_threads: usize) -> Self {
+        let injectors = Arc::new([Injector::new(), Injector::new(), Injector::new()]);
         let shutdown = Arc::new(AtomicBool::new(false));
+        let counters = Arc::new(JobCounters::default());
         // Создаём все Worker до запуска потоков, чтобы список Stealer был
         // неизменяемым Arc<[Stealer]> без мьютексных снимков в горячем цикле.
         let workers: Vec<Worker<Task>> = (0..num_threads).map(|_| Worker::new_fifo()).collect();
@@ -98,26 +316,48 @@ impl JobSystem {
             Arc::from(workers.iter().map(|w| w.stealer()).collect::<Vec<_>>());
         let mut handles = Vec::with_capacity(num_threads);
         for (idx, worker) in workers.into_iter().enumerate() {
-            let injector_c = Arc::clone(&injector);
+            let injectors_c = Arc::clone(&injectors);
             let stealers_c = Arc::clone(&stealers);
             let shutdown_c = Arc::clone(&shutdown);
+            let counters_c = Arc::clone(&counters);
             let handle = std::thread::Builder::new()
                 .name(format!("ferrum-jobs-{idx}"))
-                .spawn(move || worker_loop(worker, idx, &injector_c, &stealers_c, &shutdown_c))
+                .spawn(move || {
+                    worker_loop(
+                        worker,
+                        idx,
+                        &injectors_c,
+                        &stealers_c,
+                        &shutdown_c,
+                        &counters_c.stolen,
+                    )
+                })
                 .expect("failed to spawn job worker thread");
             handles.push(handle);
         }
         Self {
-            injector,
+            injectors,
             stealers,
             shutdown,
             handles: Mutex::new(handles),
             num_threads,
+            counters,
         }
     }
 
     pub fn num_threads(&self) -> usize {
         self.num_threads
+    }
+
+    /// Cumulative counters snapshot.
+    pub fn stats(&self) -> JobStats {
+        JobStats {
+            spawned: self.counters.spawned.load(Ordering::Relaxed),
+            completed: self.counters.completed.load(Ordering::Relaxed),
+            panicked: self.counters.panicked.load(Ordering::Relaxed),
+            cancelled: self.counters.cancelled.load(Ordering::Relaxed),
+            stolen: self.counters.stolen.load(Ordering::Relaxed),
+        }
     }
 
     /// Run `f` with a [`Scope`]; blocks until all spawned jobs finish.
@@ -128,20 +368,29 @@ impl JobSystem {
         F: FnOnce(&Scope<'env>) -> R,
     {
         let state = Arc::new(ScopeState {
-            pending: std::sync::atomic::AtomicUsize::new(0),
+            pending: AtomicUsize::new(0),
             panic: Mutex::new(None),
+            waiting: Mutex::new(Vec::new()),
+            counters: Arc::clone(&self.counters),
         });
         let scope = Scope {
-            injector: Arc::clone(&self.injector),
+            injectors: Arc::clone(&self.injectors),
             state: Arc::clone(&state),
             _env: std::marker::PhantomData,
         };
         let result = f(&scope);
         // Помогаем выполнять задачи, пока счётчик не упадёт до нуля,
-        // включая вложенные задачи, порождённые во время ожидания.
+        // включая вложенные и зависимые задачи, порождённые во время ожидания.
         let helper = Worker::new_fifo();
         while state.pending.load(Ordering::SeqCst) > 0 {
-            if !try_run_one(&helper, 0, &self.injector, &self.stealers) {
+            promote_waiting(&state, &self.injectors);
+            if !try_run_one(
+                &helper,
+                0,
+                &self.injectors,
+                &self.stealers,
+                &self.counters.stolen,
+            ) {
                 std::hint::spin_loop();
                 std::thread::yield_now();
             }
@@ -201,25 +450,30 @@ impl Drop for JobSystem {
     }
 }
 
-/// Попробовать выполнить одну задачу: своя очередь → injector → чужие очереди.
+/// Попробовать выполнить одну задачу: своя очередь → приоритетные инжекторы
+/// (High→Normal→Low) → чужие очереди.
 fn try_run_one(
     worker: &Worker<Task>,
     self_idx: usize,
-    injector: &Injector<Task>,
+    injectors: &[Injector<Task>; 3],
     stealers: &[Stealer<Task>],
+    stolen: &AtomicUsize,
 ) -> bool {
     // Сначала своя очередь (глубина, локальность).
     if let Some(task) = worker.pop() {
         task();
         return true;
     }
-    // Затем батч из глобального инжектора.
-    match injector.steal_batch_and_pop(worker) {
-        Steal::Success(task) => {
-            task();
-            return true;
+    // Затем батчи из инжекторов по приоритету.
+    for injector in injectors.iter() {
+        match injector.steal_batch_and_pop(worker) {
+            Steal::Success(task) => {
+                stolen.fetch_add(1, Ordering::Relaxed);
+                task();
+                return true;
+            }
+            Steal::Empty | Steal::Retry => {}
         }
-        Steal::Empty | Steal::Retry => {}
     }
     // Затем крадём у соседей по кругу.
     let n = stealers.len();
@@ -230,6 +484,7 @@ fn try_run_one(
         }
         match stealers[idx].steal() {
             Steal::Success(task) => {
+                stolen.fetch_add(1, Ordering::Relaxed);
                 task();
                 return true;
             }
@@ -243,19 +498,20 @@ fn try_run_one(
 fn worker_loop(
     worker: Worker<Task>,
     idx: usize,
-    injector: &Injector<Task>,
+    injectors: &[Injector<Task>; 3],
     stealers: &[Stealer<Task>],
     shutdown: &AtomicBool,
+    stolen: &AtomicUsize,
 ) {
     let mut idle_spins = 0u32;
     loop {
-        if try_run_one(&worker, idx, injector, stealers) {
+        if try_run_one(&worker, idx, injectors, stealers, stolen) {
             idle_spins = 0;
             continue;
         }
         if shutdown.load(Ordering::SeqCst) {
-            // Если в injector ещё что-то осталось — не выходим с задачами.
-            if injector.is_empty() {
+            // Если в инжекторах ещё что-то осталось — не выходим с задачами.
+            if injectors.iter().all(|i| i.is_empty()) {
                 break;
             }
             continue;
@@ -298,8 +554,6 @@ mod tests {
         let counter = AtomicUsize::new(0);
         jobs.scope(|s| {
             s.spawn(|| {
-                // Вложенный спавн изнутри задачи: Scope сюда не пробрасываем —
-                // проверяем через отдельную задачу ниже.
                 counter.fetch_add(1, Ordering::Relaxed);
             });
             for _ in 0..100 {
@@ -380,5 +634,68 @@ mod tests {
         let mut data: Vec<u32> = (0..1000).collect();
         jobs.parallel_for_each(&mut data, |x| *x += 5);
         assert_eq!(data[999], 1004);
+    }
+
+    #[test]
+    fn priority_order_is_high_first_on_current_thread() {
+        let jobs = JobSystem::current_thread_only();
+        let order = Mutex::new(Vec::new());
+        jobs.scope(|s| {
+            s.spawn_priority(JobPriority::Low, || order.lock().unwrap().push("low"));
+            s.spawn_priority(JobPriority::High, || order.lock().unwrap().push("high"));
+            s.spawn_priority(JobPriority::Normal, || order.lock().unwrap().push("normal"));
+        });
+        assert_eq!(*order.lock().unwrap(), vec!["high", "normal", "low"]);
+    }
+
+    #[test]
+    fn cancellation_skips_job_and_counts() {
+        let jobs = JobSystem::current_thread_only();
+        let before = jobs.stats();
+        let token = CancellationToken::new();
+        let ran = AtomicUsize::new(0);
+        jobs.scope(|s| {
+            s.spawn_cancellable(token.clone(), || {
+                ran.fetch_add(1, Ordering::Relaxed);
+            });
+            token.cancel();
+        });
+        assert_eq!(ran.load(Ordering::Relaxed), 0);
+        let after = jobs.stats();
+        assert_eq!(after.spawned - before.spawned, 1);
+        assert_eq!(after.cancelled - before.cancelled, 1);
+        assert_eq!(after.completed - before.completed, 0);
+    }
+
+    #[test]
+    fn dependency_runs_after_parent_on_current_thread() {
+        let jobs = JobSystem::current_thread_only();
+        let counter = AtomicUsize::new(0);
+        jobs.scope(|s| {
+            let parent = s.spawn_with_handle(|| {
+                counter.fetch_add(1, Ordering::Relaxed);
+            });
+            let _child = s.spawn_after(&parent, || {
+                counter.fetch_add(10, Ordering::Relaxed);
+            });
+        });
+        assert_eq!(counter.load(Ordering::Relaxed), 11);
+    }
+
+    #[test]
+    fn stats_count_completed_and_panicked() {
+        let jobs = JobSystem::current_thread_only();
+        let before = jobs.stats();
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+            jobs.scope(|s| {
+                s.spawn(|| {});
+                s.spawn(|| {});
+                s.spawn(|| panic!("stats boom"));
+            });
+        }));
+        let after = jobs.stats();
+        assert_eq!(after.spawned - before.spawned, 3);
+        assert_eq!(after.completed - before.completed, 2);
+        assert_eq!(after.panicked - before.panicked, 1);
     }
 }
