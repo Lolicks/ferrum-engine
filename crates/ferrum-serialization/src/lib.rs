@@ -842,4 +842,34 @@ mod tests {
         target.get_mut::<PosS>(instance).unwrap().x = 99.0;
         assert_eq!(loaded.get::<PosS>(child).map(|p| p.x), Some(1.0));
     }
+
+    #[test]
+    fn loaders_never_panic_on_random_bytes() {
+        // Deterministic fuzz-lite (LCG) + every truncation of a real save.
+        let reg = registry_v2();
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next_byte = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 56) as u8
+        };
+        for _case in 0..200 {
+            let len = (next_byte() as usize) * 2;
+            let mut buf = vec![0u8; len];
+            for b in &mut buf {
+                *b = next_byte();
+            }
+            let _ = load_scene(&buf, &reg);
+            let _ = load_world(&buf, &reg);
+        }
+        let mut world = World::new();
+        let e = world.spawn();
+        world.insert(e, PosS { x: 1.0, y: 2.0 });
+        let bytes = save_world(&world, &reg).unwrap();
+        for end in 0..bytes.len() {
+            let _ = load_world(&bytes[..end], &reg);
+            let _ = load_scene(&bytes[..end], &reg);
+        }
+    }
 }

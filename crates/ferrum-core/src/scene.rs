@@ -203,11 +203,11 @@ pub fn attach_preserving_world(
     child: Entity,
 ) -> Result<(), SceneError> {
     propagate_world_transforms(world);
-    let child_world = world_transform_of(world, child)
-        .unwrap_or_else(|| local_math_transform(world, child));
+    let child_world =
+        world_transform_of(world, child).unwrap_or_else(|| local_math_transform(world, child));
     attach(world, parent, child)?;
-    let parent_world = world_transform_of(world, parent)
-        .unwrap_or_else(|| local_math_transform(world, parent));
+    let parent_world =
+        world_transform_of(world, parent).unwrap_or_else(|| local_math_transform(world, parent));
     let local_matrix = parent_world.inverse_matrix() * child_world.matrix();
     let (scale, rotation, translation) = local_matrix.to_scale_rotation_translation();
     world.insert(

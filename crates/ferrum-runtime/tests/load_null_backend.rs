@@ -36,13 +36,11 @@ fn loads_null_backend_and_renders_a_frame() {
     // have been built into target/debug for GPU demos. Vulkan is then
     // genuinely absent from the search dir and the selector must record
     // its probe failure in attempts before falling through to null.
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "ferrum_runtime_null_test_{}",
-        std::process::id()
-    ));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("ferrum_runtime_null_test_{}", std::process::id()));
     std::fs::create_dir_all(&tmp_dir).unwrap();
     std::fs::copy(&so, tmp_dir.join(library_filename(KIND_NULL))).unwrap();
-    let selection = select_backend(&[tmp_dir.clone()], &[KIND_VULKAN, KIND_NULL])
+    let selection = select_backend(std::slice::from_ref(&tmp_dir), &[KIND_VULKAN, KIND_NULL])
         .expect("null backend must be selectable");
     assert!(
         selection.attempts.iter().any(|a| a.contains("vulkan")),

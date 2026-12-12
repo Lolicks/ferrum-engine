@@ -376,7 +376,9 @@ pub fn apply_world_positions(
     positions: &[Vec3],
 ) {
     for (k, &bone_idx) in bone_indices.iter().enumerate() {
-        let Some(&desired) = positions.get(k) else { break };
+        let Some(&desired) = positions.get(k) else {
+            break;
+        };
         // Parent world matrix first (immutable borrow of locals ends
         // before the mutable write below).
         let parent_matrix = match skeleton.bones.get(bone_idx).and_then(|b| b.parent) {
@@ -412,12 +414,7 @@ pub fn solve_chain_fabrik(
     let world = compute_world_poses(skeleton, locals);
     let mut positions: Vec<Vec3> = chain
         .iter()
-        .map(|&i| {
-            world
-                .get(i)
-                .map(|w| w.translation)
-                .unwrap_or(Vec3::ZERO)
-        })
+        .map(|&i| world.get(i).map(|w| w.translation).unwrap_or(Vec3::ZERO))
         .collect();
     let Some(&root) = positions.first() else {
         return false;
@@ -562,7 +559,10 @@ mod tests {
             Vec3::new(1.0, 1.0, 0.0),
             Vec3::new(0.0, 10.0, 0.0),
         );
-        assert!((end - Vec3::new(1.0, 1.0, 0.0)).length() < 1e-4, "end={end:?}");
+        assert!(
+            (end - Vec3::new(1.0, 1.0, 0.0)).length() < 1e-4,
+            "end={end:?}"
+        );
         assert!((mid.length() - 1.0).abs() < 1e-4, "l1 broken: {mid:?}");
         assert!(((end - mid).length() - 1.0).abs() < 1e-4, "l2 broken");
         assert!(mid.y > 0.5, "elbow should bend toward pole: {mid:?}");
@@ -594,7 +594,13 @@ mod tests {
         }
         // Unreachable target: does not report success.
         let mut positions = vec![Vec3::ZERO, Vec3::X];
-        assert!(!fabrik(&mut positions, Vec3::ZERO, Vec3::new(5.0, 0.0, 0.0), 8, 1e-3));
+        assert!(!fabrik(
+            &mut positions,
+            Vec3::ZERO,
+            Vec3::new(5.0, 0.0, 0.0),
+            8,
+            1e-3
+        ));
     }
 
     #[test]

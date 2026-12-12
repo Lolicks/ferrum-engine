@@ -236,11 +236,12 @@ mod imp {
             return Ok(());
         }
         let factory: IDXGIFactory2 =
-            unsafe { CreateDXGIFactory2::<IDXGIFactory2>(DXGI_CREATE_FACTORY_FLAGS(0)) }
-                .map_err(|e| {
+            unsafe { CreateDXGIFactory2::<IDXGIFactory2>(DXGI_CREATE_FACTORY_FLAGS(0)) }.map_err(
+                |e| {
                     eprintln!("ferrum dx12: CreateDXGIFactory2 failed: {e:?}");
                     ERR_UNAVAILABLE
-                })?;
+                },
+            )?;
         let mut device_opt: Option<ID3D12Device> = None;
         let mut hr = unsafe {
             D3D12CreateDevice(
@@ -378,7 +379,7 @@ mod imp {
                 (*desc).native_kind,
                 (*desc).width,
                 (*desc).height,
-                (*desc).window_handle as *mut std::ffi::c_void,
+                (*desc).window_handle,
             )
         };
         if kind != SURFACE_WIN32 || window.is_null() {
@@ -787,8 +788,10 @@ mod imp {
             }]
         };
 
-        let mut pso_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC::default();
-        pso_desc.pRootSignature = com_ptr_field(&root_signature);
+        let mut pso_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+            pRootSignature: com_ptr_field(&root_signature),
+            ..Default::default()
+        };
         pso_desc.VS = D3D12_SHADER_BYTECODE {
             pShaderBytecode: vs_blob.as_ptr().cast::<std::ffi::c_void>(),
             BytecodeLength: vs_blob.len(),

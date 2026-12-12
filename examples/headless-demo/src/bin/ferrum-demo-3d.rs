@@ -8,11 +8,9 @@
 //!
 //! Run: cargo run --bin ferrum-demo-3d -p ferrum-example-headless
 
-use ferrum_core::animation::{
-    Bone, Skeleton, compute_world_poses, solve_chain_fabrik,
-};
-use ferrum_core::editor::EditorSession;
+use ferrum_core::animation::{Bone, Skeleton, compute_world_poses, solve_chain_fabrik};
 use ferrum_core::ecs::World;
+use ferrum_core::editor::EditorSession;
 use ferrum_core::math::{Aabb, Frustum, Mat4, Transform, Vec3};
 use ferrum_core::scene::world_transform_of;
 
@@ -50,23 +48,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(crate_world.translation, Vec3::new(1.0, 2.0, 0.0));
 
     // 2) Frustum visibility: crate AABB inside a camera looking at it.
-    let view = Mat4::look_at_rh(
-        Vec3::new(1.0, 2.0, 6.0),
-        Vec3::new(1.0, 2.0, 0.0),
-        Vec3::Y,
-    );
+    let view = Mat4::look_at_rh(Vec3::new(1.0, 2.0, 6.0), Vec3::new(1.0, 2.0, 0.0), Vec3::Y);
     let proj = Mat4::perspective_rh(std::f32::consts::FRAC_PI_3, 16.0 / 9.0, 0.1, 100.0);
     let frustum = Frustum::from_view_projection(&(proj * view));
-    let crate_bounds = Aabb::from_center_half_extents(
-        crate_world.translation,
-        Vec3::splat(0.5),
+    let crate_bounds = Aabb::from_center_half_extents(crate_world.translation, Vec3::splat(0.5));
+    assert!(
+        frustum.intersects_aabb(&crate_bounds),
+        "crate must be visible"
     );
-    assert!(frustum.intersects_aabb(&crate_bounds), "crate must be visible");
-    let far_bounds = Aabb::from_center_half_extents(
-        Vec3::new(-80.0, 0.0, -50.0),
-        Vec3::splat(0.5),
+    let far_bounds = Aabb::from_center_half_extents(Vec3::new(-80.0, 0.0, -50.0), Vec3::splat(0.5));
+    assert!(
+        !frustum.intersects_aabb(&far_bounds),
+        "far box must be culled"
     );
-    assert!(!frustum.intersects_aabb(&far_bounds), "far box must be culled");
 
     // 3) FABRIK IK on a 3-bone chain hanging off a root at the origin.
     let skeleton = Skeleton::new(vec![
@@ -88,10 +82,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ])?;
     let mut locals = skeleton.rest_locals();
     let target = Vec3::new(0.0, 1.0, 0.0);
-    assert!(solve_chain_fabrik(&skeleton, &mut locals, &[0, 1, 2], target, 32, 1e-3));
+    assert!(solve_chain_fabrik(
+        &skeleton,
+        &mut locals,
+        &[0, 1, 2],
+        target,
+        32,
+        1e-3
+    ));
     let posed = compute_world_poses(&skeleton, &locals);
     let tip = posed[2].translation;
-    assert!((tip - target).length() < 1e-3, "IK tip {tip:?} != {target:?}");
+    assert!(
+        (tip - target).length() < 1e-3,
+        "IK tip {tip:?} != {target:?}"
+    );
 
     // 4) Crate falls under gravity onto the ground plane (rest y = 0.5).
     let (mut pos, mut vel) = (crate_world.translation, Vec3::ZERO);

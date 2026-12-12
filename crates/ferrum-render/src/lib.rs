@@ -497,11 +497,7 @@ fn illuminate_inner(
                 color,
                 intensity,
                 direction,
-            } => (
-                *direction * -1.0,
-                *color * *intensity,
-                directional_shadow,
-            ),
+            } => (*direction * -1.0, *color * *intensity, directional_shadow),
             Light::Point {
                 color,
                 intensity,
@@ -697,7 +693,11 @@ pub fn texel_snapped_center(center: Vec3, light_dir: Vec3, radius: f32, map_size
         return center;
     }
     let forward = light_dir.normalize();
-    let up_ref = if forward.y.abs() > 0.9 { Vec3::Z } else { Vec3::Y };
+    let up_ref = if forward.y.abs() > 0.9 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
     let right = up_ref.cross(forward).normalize();
     let up = forward.cross(right).normalize();
     let snap = |v: f32| (v / texel).floor() * texel;
@@ -707,27 +707,49 @@ pub fn texel_snapped_center(center: Vec3, light_dir: Vec3, radius: f32, map_size
     right * along_right + up * along_up + forward * along_fwd
 }
 
+/// Parameters for [`plan_cascades`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CascadePlanParams {
+    pub near: f32,
+    pub far: f32,
+    pub count: usize,
+    /// Log/linear blend for splits (see [`cascade_splits`]).
+    pub lambda: f32,
+    pub light_dir: Vec3,
+    pub map_size: u32,
+    /// Extra world-unit padding added to each fitted cascade radius.
+    pub padding: f32,
+}
+
+impl Default for CascadePlanParams {
+    fn default() -> Self {
+        Self {
+            near: 0.5,
+            far: 100.0,
+            count: 4,
+            lambda: 0.5,
+            light_dir: Vec3::new(0.0, -1.0, 0.0),
+            map_size: 2048,
+            padding: 0.0,
+        }
+    }
+}
+
 /// Plan all cascades for a directional light. `slice_corners(near, far)`
 /// supplies the frustum-slice corner points for a camera-distance band
 /// (the caller owns camera/frustum math). Each cascade is sphere-fitted
 /// and texel-snapped at `map_size` resolution.
 pub fn plan_cascades(
-    near: f32,
-    far: f32,
-    count: usize,
-    lambda: f32,
+    params: &CascadePlanParams,
     slice_corners: &dyn Fn(f32, f32) -> Vec<Vec3>,
-    light_dir: Vec3,
-    map_size: u32,
-    padding: f32,
 ) -> Vec<ShadowCascade> {
-    let splits = cascade_splits(near, far, count, lambda);
+    let splits = cascade_splits(params.near, params.far, params.count, params.lambda);
     let mut cascades = Vec::with_capacity(splits.len());
-    let mut band_near = near.max(0.0);
+    let mut band_near = params.near.max(0.0);
     for split in splits {
         let corners = slice_corners(band_near, split);
-        let (center, radius) = fit_shadow_bounds(&corners, padding);
-        let center = texel_snapped_center(center, light_dir, radius, map_size);
+        let (center, radius) = fit_shadow_bounds(&corners, params.padding);
+        let center = texel_snapped_center(center, params.light_dir, radius, params.map_size);
         cascades.push(ShadowCascade {
             split_distance: split,
             center,
@@ -1287,14 +1309,16 @@ mod tests {
             ]
         };
         let cascades = plan_cascades(
-            1.0,
-            100.0,
-            3,
-            0.0,
+            &CascadePlanParams {
+                near: 1.0,
+                far: 100.0,
+                count: 3,
+                lambda: 0.0,
+                light_dir: Vec3::new(0.0, -1.0, 0.0),
+                map_size: 256,
+                padding: 0.0,
+            },
             &slice,
-            Vec3::new(0.0, -1.0, 0.0),
-            256,
-            0.0,
         );
         assert_eq!(cascades.len(), 3);
         assert_eq!(cascades[2].split_distance, 100.0);
@@ -1313,15 +1337,11 @@ mod tests {
             }],
             ambient: Vec3::splat(0.1),
         };
-        let in_shadow = illuminate_shadowed(
-            &scene,
-            Vec3::ZERO,
-            Vec3::Y,
-            Vec3::Y,
-            &mat,
-            0.0,
+        let in_shadow = illuminate_shadowed(&scene, Vec3::ZERO, Vec3::Y, Vec3::Y, &mat, 0.0);
+        assert!(
+            (in_shadow.x - 0.1).abs() < 1e-6,
+            "только ambient: {in_shadow:?}"
         );
-        assert!((in_shadow.x - 0.1).abs() < 1e-6, "только ambient: {in_shadow:?}");
         let lit = illuminate_shadowed(&scene, Vec3::ZERO, Vec3::Y, Vec3::Y, &mat, 1.0);
         assert!(lit.x > in_shadow.x);
     }

@@ -39,24 +39,9 @@ impl EditorApp {
         let world = session.add_node(None, "World").expect("root");
         let hero = session.add_node(Some(world), "Hero").expect("hero");
         let _crate = session.add_node(Some(world), "Crate").expect("crate node");
-        session.set_transform(
-            world,
-            Vec3::new(0.0, 0.0, 0.0),
-            Quat::IDENTITY,
-            Vec3::ONE,
-        );
-        session.set_transform(
-            hero,
-            Vec3::new(0.0, 1.0, 0.0),
-            Quat::IDENTITY,
-            Vec3::ONE,
-        );
-        session.set_transform(
-            _crate,
-            Vec3::new(2.0, 0.5, 0.0),
-            Quat::IDENTITY,
-            Vec3::ONE,
-        );
+        session.set_transform(world, Vec3::new(0.0, 0.0, 0.0), Quat::IDENTITY, Vec3::ONE);
+        session.set_transform(hero, Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY, Vec3::ONE);
+        session.set_transform(_crate, Vec3::new(2.0, 0.5, 0.0), Quat::IDENTITY, Vec3::ONE);
         session.mark_saved();
         session.select(Some(hero));
         Self {
@@ -94,7 +79,10 @@ impl EditorApp {
                 }
             }
             TopAction::Duplicate => {
-                if let Some(id) = self.selected().and_then(|s| self.session.duplicate_subtree(s)) {
+                if let Some(id) = self
+                    .selected()
+                    .and_then(|s| self.session.duplicate_subtree(s))
+                {
                     self.select(Some(id));
                 }
             }
@@ -227,7 +215,9 @@ impl eframe::App for EditorApp {
         }
 
         // --- Right: inspector ---------------------------------------------
-        let info = self.selected().and_then(|id| self.session.document().inspect(id));
+        let info = self
+            .selected()
+            .and_then(|id| self.session.document().inspect(id));
         let mut new_name: Option<String> = None;
         let mut new_translation: Option<Vec3> = None;
         let mut new_scale: Option<Vec3> = None;
@@ -243,7 +233,10 @@ impl eframe::App for EditorApp {
                 };
                 ui.label(format!("id: {}", info.id));
                 ui.label(format!("path: {}", info.path));
-                ui.label(format!("depth: {}  children: {}", info.depth, info.child_count));
+                ui.label(format!(
+                    "depth: {}  children: {}",
+                    info.depth, info.child_count
+                ));
                 ui.separator();
                 ui.label("Name");
                 let name_response = ui.text_edit_singleline(&mut self.editing_name);
@@ -255,15 +248,9 @@ impl eframe::App for EditorApp {
                 ui.label("Translation");
                 let mut tr_changed = false;
                 ui.horizontal(|ui| {
-                    tr_changed |= ui
-                        .add(egui::DragValue::new(&mut tr.x).speed(0.1))
-                        .changed();
-                    tr_changed |= ui
-                        .add(egui::DragValue::new(&mut tr.y).speed(0.1))
-                        .changed();
-                    tr_changed |= ui
-                        .add(egui::DragValue::new(&mut tr.z).speed(0.1))
-                        .changed();
+                    tr_changed |= ui.add(egui::DragValue::new(&mut tr.x).speed(0.1)).changed();
+                    tr_changed |= ui.add(egui::DragValue::new(&mut tr.y).speed(0.1)).changed();
+                    tr_changed |= ui.add(egui::DragValue::new(&mut tr.z).speed(0.1)).changed();
                 });
                 if tr_changed {
                     new_translation = Some(tr);
@@ -332,8 +319,7 @@ impl eframe::App for EditorApp {
             let selected_id = self.selected();
             let mut clicked_node: Option<u32> = None;
             for (id, name, translation) in &nodes {
-                let pos = center
-                    + egui::vec2(translation.x * 32.0, -translation.y * 32.0);
+                let pos = center + egui::vec2(translation.x * 32.0, -translation.y * 32.0);
                 let hit = egui::Rect::from_center_size(pos, egui::vec2(28.0, 28.0));
                 let resp = ui.interact(
                     hit,
@@ -367,8 +353,12 @@ impl eframe::App for EditorApp {
 }
 
 fn resp_clicked_empty(rect: egui::Rect, ui: &egui::Ui) -> bool {
-    ui.interact(rect, ui.make_persistent_id("viewport-bg"), egui::Sense::click())
-        .clicked()
+    ui.interact(
+        rect,
+        ui.make_persistent_id("viewport-bg"),
+        egui::Sense::click(),
+    )
+    .clicked()
 }
 
 fn main() -> eframe::Result<()> {

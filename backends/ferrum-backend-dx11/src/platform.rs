@@ -219,7 +219,7 @@ mod imp {
                 (*desc).native_kind,
                 (*desc).width,
                 (*desc).height,
-                (*desc).window_handle as *mut std::ffi::c_void,
+                (*desc).window_handle,
             )
         };
         if kind != SURFACE_WIN32 || window.is_null() {

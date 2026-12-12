@@ -115,7 +115,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(world.get::<Body>(player).unwrap().is_player);
     assert_eq!(jumps, 1, "scripted jump must fire exactly once");
     assert!(grounded, "player must land and rest on the ground");
-    assert!((p.y - 0.5).abs() < 1e-4, "resting height on ground: {}", p.y);
+    assert!(
+        (p.y - 0.5).abs() < 1e-4,
+        "resting height on ground: {}",
+        p.y
+    );
     assert!(p.x > 4.0, "scripted run moved the player right: x={}", p.x);
     println!("demo2d: OK");
     Ok(())

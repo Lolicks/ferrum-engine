@@ -123,19 +123,13 @@ impl DeviceAudioBackend {
             dropped_frames: 0,
         }));
         let stream = match sample_format {
-            cpal::SampleFormat::F32 => {
-                build_stream::<f32>(&device, &config, Arc::clone(&queue))?
-            }
-            cpal::SampleFormat::I16 => {
-                build_stream::<i16>(&device, &config, Arc::clone(&queue))?
-            }
-            cpal::SampleFormat::U16 => {
-                build_stream::<u16>(&device, &config, Arc::clone(&queue))?
-            }
+            cpal::SampleFormat::F32 => build_stream::<f32>(&device, &config, Arc::clone(&queue))?,
+            cpal::SampleFormat::I16 => build_stream::<i16>(&device, &config, Arc::clone(&queue))?,
+            cpal::SampleFormat::U16 => build_stream::<u16>(&device, &config, Arc::clone(&queue))?,
             other => {
                 return Err(format!(
                     "unsupported device sample format {other:?} (f32/i16/u16 supported)"
-                ))
+                ));
             }
         };
         stream.play().map_err(|e| format!("starting stream: {e}"))?;
@@ -153,9 +147,7 @@ impl DeviceAudioBackend {
     pub fn list_output_devices() -> Vec<String> {
         let host = cpal::default_host();
         match host.output_devices() {
-            Ok(devices) => devices
-                .filter_map(|d| d.name().ok())
-                .collect(),
+            Ok(devices) => devices.filter_map(|d| d.name().ok()).collect(),
             Err(_) => Vec::new(),
         }
     }

@@ -7,6 +7,8 @@ breaking changes в публичном API Core — только в major-вер
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-12
+
 ### Added
 
 - Финал фаз 3–12 в коде (верификация — GitHub Actions по push, локально
@@ -47,6 +49,18 @@ breaking changes в публичном API Core — только в major-вер
   исправлены PSO-дефолты и шейдерные цели SM5.
 - Editor GUI: `examples/editor-gui` (egui/eframe, wgpu-рендерер).
 - `cargo test --workspace` локально зелёный целиком.
+
+### Fixed
+
+- BMP/SVG: заголовки с гигантскими размерами больше не вызывают
+  неконтролируемую аллокацию (проверка + кап 512 МиБ RGBA).
+- TGA: палитра собирается за линейное время вместо insert(0) в цикле.
+- DX12: WARP-fallback устройства, корректные PSO-дефолты (SampleMask,
+  write mask, depth-stencil), шейдеры SM5.0.
+- Runtime-тест null-backend сделан герметичным (не зависит от того,
+  какие ещё backend-dll лежат в target/debug).
+- Clippy `-D warnings` чист по всему workspace; детерминированные
+  fuzz-lite тесты парсеров (assets + serialization) без паник.
 
 ## [1.1.0] - 2026-12-12
 

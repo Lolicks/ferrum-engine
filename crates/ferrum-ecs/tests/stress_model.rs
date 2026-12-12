@@ -77,7 +77,7 @@ fn verify(world: &World, model: &HashMap<Entity, Model>) {
 
 #[test]
 fn twenty_thousand_mixed_ops_match_model() {
-    let mut rng = Lcg(0xC0FFEE_1234_5678);
+    let mut rng = Lcg(0x00C0_FFEE_1234_5678);
     let mut world = World::new();
     let mut model: HashMap<Entity, Model> = HashMap::new();
     const OPS: usize = 20_000;

@@ -194,8 +194,16 @@ fn new_game_world() -> (World, Entity) {
     let obstacles: [(&str, Vec3, Vec3); 5] = [
         ("CrateA", Vec3::new(3.0, 0.5, -2.0), Vec3::splat(0.5)),
         ("CrateB", Vec3::new(-3.0, 1.0, -5.0), Vec3::splat(1.0)),
-        ("BlockC", Vec3::new(0.0, 0.5, -8.0), Vec3::new(1.5, 0.5, 0.5)),
-        ("TowerD", Vec3::new(6.0, 2.0, -10.0), Vec3::new(1.0, 2.0, 1.0)),
+        (
+            "BlockC",
+            Vec3::new(0.0, 0.5, -8.0),
+            Vec3::new(1.5, 0.5, 0.5),
+        ),
+        (
+            "TowerD",
+            Vec3::new(6.0, 2.0, -10.0),
+            Vec3::new(1.0, 2.0, 1.0),
+        ),
         ("CrateE", Vec3::new(-6.0, 0.5, 2.0), Vec3::splat(0.5)),
     ];
     for (name, center, half) in obstacles {
@@ -250,10 +258,18 @@ fn resolve_obstacles(
         };
         match axis {
             0 => {
-                pos.x += if pos.x >= center.x { overlap.x } else { -overlap.x };
+                pos.x += if pos.x >= center.x {
+                    overlap.x
+                } else {
+                    -overlap.x
+                };
             }
             2 => {
-                pos.z += if pos.z >= center.z { overlap.z } else { -overlap.z };
+                pos.z += if pos.z >= center.z {
+                    overlap.z
+                } else {
+                    -overlap.z
+                };
             }
             _ => {
                 if vel.y <= 0.0 && pos.y >= center.y {
@@ -261,7 +277,11 @@ fn resolve_obstacles(
                     vel.y = 0.0;
                     *grounded = true;
                 } else {
-                    pos.y += if pos.y >= center.y { overlap.y } else { -overlap.y };
+                    pos.y += if pos.y >= center.y {
+                        overlap.y
+                    } else {
+                        -overlap.y
+                    };
                 }
             }
         }
@@ -269,13 +289,7 @@ fn resolve_obstacles(
 }
 
 /// Один физический шаг игрока. Возвращает true, если был прыжок.
-fn step_player(
-    world: &mut World,
-    player: Entity,
-    input: MoveInput,
-    yaw: f32,
-    dt: f32,
-) -> bool {
+fn step_player(world: &mut World, player: Entity, input: MoveInput, yaw: f32, dt: f32) -> bool {
     let obstacles = obstacle_list(world);
     let (mut pos, mut vel) = {
         let p = world.get::<Pos3>(player).expect("player pos").0;
@@ -299,7 +313,11 @@ fn step_player(
     if input.left {
         move_dir -= right;
     }
-    let speed = if input.sprint { SPRINT_SPEED } else { WALK_SPEED };
+    let speed = if input.sprint {
+        SPRINT_SPEED
+    } else {
+        WALK_SPEED
+    };
     if move_dir.length_squared() > 0.0 {
         pos += move_dir.normalize() * speed * dt;
     }
@@ -340,11 +358,7 @@ struct MeshDraw {
     count: u32,
 }
 
-fn append_triangles(
-    tris: &[[Vec3; 3]],
-    view_proj: Mat4,
-    verts: &mut Vec<f32>,
-) -> (u32, u32) {
+fn append_triangles(tris: &[[Vec3; 3]], view_proj: Mat4, verts: &mut Vec<f32>) -> (u32, u32) {
     let first = (verts.len() / 2) as u32;
     for tri in tris {
         for [x, y] in project_triangle(*tri, view_proj) {
@@ -390,7 +404,11 @@ fn build_frame(
         let tris = cube_triangles(center, half);
         let (first, count) = append_triangles(&tris, view_proj, &mut verts);
         if count > 0 {
-            draws.push(MeshDraw { color, first, count });
+            draws.push(MeshDraw {
+                color,
+                first,
+                count,
+            });
         }
     }
     (verts, draws)
@@ -505,7 +523,11 @@ impl App {
             }
         };
         let backend = selection.backend;
-        eprintln!("backend: {} (kind {})", backend.info().kind, kind_name(backend.info().kind));
+        eprintln!(
+            "backend: {} (kind {})",
+            backend.info().kind,
+            kind_name(backend.info().kind)
+        );
         let surface = match backend.create_surface(&info.to_surface_desc()) {
             Ok(s) => s,
             Err(e) => {
@@ -531,8 +553,8 @@ impl App {
         // DX11: по пайплайну на цвет; остальные backend'ы — встроенный.
         let use_custom_ps = backend.info().kind == KIND_DX11;
         let colors: [(f32, f32, f32); 3] = [
-            (0.2, 0.8, 1.0), // игрок — циан
-            (0.25, 0.7, 0.3), // земля — зелёная
+            (0.2, 0.8, 1.0),   // игрок — циан
+            (0.25, 0.7, 0.3),  // земля — зелёная
             (1.0, 0.55, 0.15), // препятствия — оранжевые
         ];
         let mut pipelines = Vec::new();
@@ -592,7 +614,10 @@ impl App {
         }
         // Кадр: шаг физики + камера + сборка вершин.
         let now = Instant::now();
-        let dt = now.duration_since(self.last_step).as_secs_f32().clamp(0.0, 0.05);
+        let dt = now
+            .duration_since(self.last_step)
+            .as_secs_f32()
+            .clamp(0.0, 0.05);
         self.last_step = now;
         let input = self.current_input();
         let yaw = self.yaw;
@@ -602,8 +627,7 @@ impl App {
         let player_pos = self.world.get::<Pos3>(self.player).expect("player").0;
         let forward = Vec3::new(self.yaw.sin(), 0.0, -self.yaw.cos());
         let cam_dist = 9.0 * self.pitch.cos();
-        let cam_pos = player_pos + Vec3::new(0.0, 1.5, 0.0)
-            - forward * cam_dist
+        let cam_pos = player_pos + Vec3::new(0.0, 1.5, 0.0) - forward * cam_dist
             + Vec3::Y * (9.0 * self.pitch.sin());
         let view = Mat4::look_at_rh(cam_pos, player_pos + forward * 2.0 + Vec3::Y * 0.5, Vec3::Y);
         let proj = Mat4::perspective_rh(
@@ -680,7 +704,11 @@ impl App {
     }
 
     fn print_summary(&self) {
-        let pos = self.world.get::<Pos3>(self.player).map(|p| p.0).unwrap_or(Vec3::ZERO);
+        let pos = self
+            .world
+            .get::<Pos3>(self.player)
+            .map(|p| p.0)
+            .unwrap_or(Vec3::ZERO);
         let (kind_name_str, stats_line) = match &self.backend {
             Some(b) => (
                 kind_name(b.info().kind).to_string(),
@@ -719,7 +747,11 @@ impl ApplicationHandler for App {
     ) {
         match event {
             WindowEvent::KeyboardInput { event: key, .. } => {
-                let KeyEvent { physical_key, state, .. } = key;
+                let KeyEvent {
+                    physical_key,
+                    state,
+                    ..
+                } = key;
                 let PhysicalKey::Code(code) = physical_key else {
                     return;
                 };
@@ -785,13 +817,7 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
         // Обзор стрелками — непрерывно по зажатым клавишам.
-        let turn = 1.8
-            * self
-                .last_step
-                .elapsed()
-                .as_secs_f32()
-                .min(0.05)
-                .max(0.016);
+        let turn = 1.8 * self.last_step.elapsed().as_secs_f32().min(0.05).max(0.016);
         if self.keys.contains(&KeyCode::ArrowLeft) {
             self.yaw -= turn;
         }
@@ -895,12 +921,19 @@ mod tests {
         let vp = Mat4::perspective_rh(1.0, 4.0 / 3.0, 0.1, 100.0)
             * Mat4::look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
         let verts = project_triangle(
-            [Vec3::new(-0.5, -0.5, 0.0), Vec3::new(0.5, -0.5, 0.0), Vec3::ZERO],
+            [
+                Vec3::new(-0.5, -0.5, 0.0),
+                Vec3::new(0.5, -0.5, 0.0),
+                Vec3::ZERO,
+            ],
             vp,
         );
         assert_eq!(verts.len(), 3);
         for [x, y] in verts {
-            assert!(x.abs() <= 1.0 && y.abs() <= 1.0, "NDC out of range: {x},{y}");
+            assert!(
+                x.abs() <= 1.0 && y.abs() <= 1.0,
+                "NDC out of range: {x},{y}"
+            );
         }
         // Треугольник целиком за камерой — клиппится в пустоту.
         let behind = project_triangle(
@@ -922,7 +955,11 @@ mod tests {
         let mut grounded = false;
         resolve_obstacles(&mut pos, &mut vel, &obstacles, &mut grounded);
         assert!(grounded);
-        assert!((pos.y - 1.5).abs() < 1e-6, "resting on crate top: {}", pos.y);
+        assert!(
+            (pos.y - 1.5).abs() < 1e-6,
+            "resting on crate top: {}",
+            pos.y
+        );
         assert_eq!(vel.y, 0.0);
     }
 
@@ -945,7 +982,10 @@ mod tests {
         assert!(clip.w > 0.0, "player must be in front of camera");
         let (ndc_x, ndc_y) = (clip.x / clip.w, clip.y / clip.w);
         assert!(ndc_x.abs() < 0.1, "player horizontally centred: {ndc_x}");
-        assert!((-0.4..0.0).contains(&ndc_y), "player slightly below centre: {ndc_y}");
+        assert!(
+            (-0.4..0.0).contains(&ndc_y),
+            "player slightly below centre: {ndc_y}"
+        );
 
         let tris = cube_triangles(player_pos, Vec3::splat(PLAYER_HALF));
         let total: usize = tris.iter().map(|t| project_triangle(*t, vp).len()).sum();
@@ -953,7 +993,10 @@ mod tests {
 
         let gtris = ground_triangles();
         let gtotal: usize = gtris.iter().map(|t| project_triangle(*t, vp).len()).sum();
-        assert!(gtotal > 200, "most of the ground must be visible: {gtotal} verts");
+        assert!(
+            gtotal > 200,
+            "most of the ground must be visible: {gtotal} verts"
+        );
     }
 
     #[test]
@@ -966,7 +1009,10 @@ mod tests {
         };
         step_player(&mut world, player, input, 0.0, 0.1);
         let after = world.get::<Pos3>(player).unwrap().0;
-        assert!(after.x > start.x, "D key (yaw=0) moves +X: {start:?} -> {after:?}");
+        assert!(
+            after.x > start.x,
+            "D key (yaw=0) moves +X: {start:?} -> {after:?}"
+        );
 
         // Прыжок с земли.
         let (mut world, player) = new_game_world();

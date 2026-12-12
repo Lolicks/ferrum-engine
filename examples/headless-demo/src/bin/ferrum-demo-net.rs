@@ -29,7 +29,10 @@ fn pump_until<F: FnMut() -> bool>(mut cond: F, what: &str) {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // --- RPC over loopback -------------------------------------------------
     let server_transport = UdpTransport::bind("127.0.0.1:0")?;
-    let server_addr = server_transport.local_addr().expect("server addr").to_string();
+    let server_addr = server_transport
+        .local_addr()
+        .expect("server addr")
+        .to_string();
     let mut server = RpcEndpoint::new_server(server_transport);
     // rpc 7: reverse the argument bytes and append '!'.
     server.register_handler(7, |_from, args| {
@@ -61,7 +64,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || {
             let _ = server.poll();
             for ev in client.poll() {
-                if let RpcEvent::Response { call_id: id, payload } = ev {
+                if let RpcEvent::Response {
+                    call_id: id,
+                    payload,
+                } = ev
+                {
                     assert_eq!(id, call_id);
                     response = Some(payload);
                     return true;
@@ -79,7 +86,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || {
             let _ = server.poll();
             for ev in client.poll() {
-                if let RpcEvent::CallError { call_id: id, message } = ev {
+                if let RpcEvent::CallError {
+                    call_id: id,
+                    message,
+                } = ev
+                {
                     assert_eq!(id, bad_call);
                     error = Some(message);
                     return true;
@@ -112,9 +123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("demo_net: replication OK (tick 42, 1 spawn / 1 update / 1 despawn)");
 
     // --- Prediction + reconciliation ---------------------------------------
-    let apply = |state: &f32, payload: &[u8]| {
-        state + payload.first().copied().unwrap_or(0) as f32
-    };
+    let apply = |state: &f32, payload: &[u8]| state + payload.first().copied().unwrap_or(0) as f32;
     let mut predictor = Predictor::new(0.0f32);
     predictor.push_input(1, vec![2], &apply);
     predictor.push_input(2, vec![3], &apply);

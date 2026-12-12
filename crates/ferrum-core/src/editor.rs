@@ -131,11 +131,7 @@ impl SceneDocument {
     /// Validate a would-be parent link for `node_id` (`u32::MAX` = new
     /// node not yet in the document): parent must exist, differ from the
     /// node, and not be a descendant of the node.
-    fn validate_parent(
-        &self,
-        node_id: u32,
-        parent: Option<u32>,
-    ) -> Result<(), EditorError> {
+    fn validate_parent(&self, node_id: u32, parent: Option<u32>) -> Result<(), EditorError> {
         let Some(parent_id) = parent else {
             return Ok(());
         };
@@ -251,8 +247,11 @@ impl SceneDocument {
     pub fn inspect(&self, id: u32) -> Option<NodeInfo> {
         let node = self.node(id)?;
         let ancestors = self.ancestors(id);
-        let mut path_names: Vec<&str> =
-            ancestors.iter().filter_map(|a| self.node(*a)).map(|n| n.name.as_str()).collect();
+        let mut path_names: Vec<&str> = ancestors
+            .iter()
+            .filter_map(|a| self.node(*a))
+            .map(|n| n.name.as_str())
+            .collect();
         path_names.push(node.name.as_str());
         Some(NodeInfo {
             id,
@@ -305,12 +304,7 @@ impl SceneDocument {
         let mut id_of: HashMap<Entity, u32> = HashMap::new();
         let mut doc = SceneDocument::new();
         let mut order: Vec<Entity> = Vec::new();
-        fn walk(
-            world: &World,
-            entity: Entity,
-            order: &mut Vec<Entity>,
-            seen: &mut Vec<Entity>,
-        ) {
+        fn walk(world: &World, entity: Entity, order: &mut Vec<Entity>, seen: &mut Vec<Entity>) {
             if seen.contains(&entity) {
                 return;
             }
@@ -370,7 +364,10 @@ impl SceneDocument {
     pub fn to_text(&self) -> String {
         let mut out = String::from("ferrum-scene 1\n");
         for n in &self.nodes {
-            let parent = n.parent.map(|p| p.to_string()).unwrap_or_else(|| "-".into());
+            let parent = n
+                .parent
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "-".into());
             let clean_name: String = n
                 .name
                 .chars()
@@ -408,7 +405,7 @@ impl SceneDocument {
             other => {
                 return Err(parse_err(format!(
                     "expected 'ferrum-scene 1' header, got {other:?}"
-                )))
+                )));
             }
         }
         let mut doc = SceneDocument::new();
@@ -514,15 +511,24 @@ enum Command {
     RemoveNode(SceneNode),
     AddSubtree(Vec<SceneNode>),
     RemoveSubtree(Vec<SceneNode>),
-    Rename { id: u32, name: String },
+    Rename {
+        id: u32,
+        name: String,
+    },
     SetTransform {
         id: u32,
         translation: Vec3,
         rotation: Quat,
         scale: Vec3,
     },
-    SetParent { id: u32, parent: Option<u32> },
-    SetVisible { id: u32, visible: bool },
+    SetParent {
+        id: u32,
+        parent: Option<u32>,
+    },
+    SetVisible {
+        id: u32,
+        visible: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -667,11 +673,7 @@ impl EditorSession {
                 None => false,
             },
             Command::SetParent { id, parent } => {
-                if self
-                    .document
-                    .validate_parent(*id, *parent)
-                    .is_err()
-                {
+                if self.document.validate_parent(*id, *parent).is_err() {
                     return false;
                 }
                 match self.document.node_mut(*id) {
@@ -722,7 +724,10 @@ impl EditorSession {
                 let Some(old) = self.document.node(*id).map(|n| n.parent) else {
                     return false;
                 };
-                Command::SetParent { id: *id, parent: old }
+                Command::SetParent {
+                    id: *id,
+                    parent: old,
+                }
             }
             Command::SetVisible { id, .. } => {
                 let Some(old) = self.document.node(*id).map(|n| n.visible) else {
@@ -737,7 +742,10 @@ impl EditorSession {
         if !self.apply(&command) {
             return false;
         }
-        self.undo_stack.push(HistoryEntry { forward: command, inverse });
+        self.undo_stack.push(HistoryEntry {
+            forward: command,
+            inverse,
+        });
         self.redo_stack.clear();
         self.prune_selection();
         true
@@ -768,16 +776,8 @@ impl EditorSession {
     }
 
     /// Add a node (records history); returns its id.
-    pub fn add_node(
-        &mut self,
-        parent: Option<u32>,
-        name: impl Into<String>,
-    ) -> Option<u32> {
-        if self
-            .document
-            .validate_parent(u32::MAX, parent)
-            .is_err()
-        {
+    pub fn add_node(&mut self, parent: Option<u32>, name: impl Into<String>) -> Option<u32> {
+        if self.document.validate_parent(u32::MAX, parent).is_err() {
             return None;
         }
         let id = self.document.mint_id();
@@ -839,7 +839,10 @@ impl EditorSession {
             }
             let mut copy = old.clone();
             copy.id = new_id;
-            copy.parent = old.parent.and_then(|p| id_map.get(&p).copied()).or(old.parent.filter(|p| !source_ids.contains(p)));
+            copy.parent = old
+                .parent
+                .and_then(|p| id_map.get(&p).copied())
+                .or(old.parent.filter(|p| !source_ids.contains(p)));
             if *old_id == id {
                 copy.name = format!("{} copy", old.name);
             }
@@ -1049,7 +1052,10 @@ mod tests {
         let a = session.add_node(None, "A").unwrap();
         let b = session.add_node(Some(a), "B").unwrap();
         let c = session.add_node(Some(b), "C").unwrap();
-        assert!(!session.set_parent(a, Some(c)), "a under descendant c is a cycle");
+        assert!(
+            !session.set_parent(a, Some(c)),
+            "a under descendant c is a cycle"
+        );
         assert!(!session.set_parent(a, Some(a)));
         assert!(!session.set_parent(b, Some(999)));
         assert!(!session.set_parent(999, None));
@@ -1135,10 +1141,14 @@ mod tests {
         let text = doc.to_text();
         let parsed = SceneDocument::from_text(&text).unwrap();
         assert_eq!(parsed, doc);
-        assert_eq!(parsed.node(b).unwrap().translation, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(
+            parsed.node(b).unwrap().translation,
+            Vec3::new(1.0, 2.0, 3.0)
+        );
 
         assert!(SceneDocument::from_text("nope\n").is_err());
-        let dangling = "ferrum-scene 1\nnode id=2 parent=9 name=X t=0,0,0 r=0,0,0,1 s=1,1,1 vis=1\n";
+        let dangling =
+            "ferrum-scene 1\nnode id=2 parent=9 name=X t=0,0,0 r=0,0,0,1 s=1,1,1 vis=1\n";
         assert!(SceneDocument::from_text(dangling).is_err());
         let dup = "ferrum-scene 1\nnode id=1 parent=- name=X t=0,0,0 r=0,0,0,1 s=1,1,1 vis=1\nnode id=1 parent=- name=Y t=0,0,0 r=0,0,0,1 s=1,1,1 vis=1\n";
         assert!(SceneDocument::from_text(dup).is_err());
@@ -1184,29 +1194,26 @@ mod tests {
             pick_in_document(&doc, &spheres, Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0)),
             None
         );
-        assert_eq!(ray_sphere(Vec3::ZERO, Vec3::Z, Vec3::new(0.0, 0.0, 5.0), 1.0), Some(4.0));
+        assert_eq!(
+            ray_sphere(Vec3::ZERO, Vec3::Z, Vec3::new(0.0, 0.0, 5.0), 1.0),
+            Some(4.0)
+        );
 
         let mut world = World::new();
         let ball = world.spawn();
         let _other = world.spawn();
-        world.insert(ball, BuiltinTransform(MathTransform::from_translation(Vec3::X)));
+        world.insert(
+            ball,
+            BuiltinTransform(MathTransform::from_translation(Vec3::X)),
+        );
         world.insert(
             _other,
             BuiltinTransform(MathTransform::from_translation(Vec3::new(2.0, 0.0, 0.0))),
         );
-        assert_eq!(
-            pick_in_world(&mut world, Vec3::ZERO, Vec3::X),
-            Some(ball)
-        );
+        assert_eq!(pick_in_world(&mut world, Vec3::ZERO, Vec3::X), Some(ball));
         let (_origin, dir) = ray_from_ndc(
             (0.0, 0.0),
-            Mat4::perspective_rh(
-                std::f32::consts::FRAC_PI_2,
-                1.0,
-                0.1,
-                100.0,
-            )
-            .inverse(),
+            Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, 1.0, 0.1, 100.0).inverse(),
         );
         assert!(dir.z < -0.99, "centre ray goes forward -Z: {dir:?}");
     }

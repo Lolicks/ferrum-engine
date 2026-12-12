@@ -17,6 +17,7 @@
 //!   transport; games fill component bytes through their serialization.
 //! - Prediction: [`Predictor`] — client-side input ringbuffer with
 //!   server reconciliation/replay.
+//!
 //! Game-specific reliability/interest management still belongs to games
 //! and extensions on top of these primitives (see spec §13).
 
@@ -405,12 +406,14 @@ pub enum RpcDispatch {
     UnknownRpc { call_id: u32, rpc_id: u16 },
 }
 
-/// Registry of RPC handlers keyed by u16 rpc id. Handler receives the
-/// sender and raw argument bytes, returns raw reply bytes or an error
-/// string (sent back as an error reply, never a panic).
+/// RPC handler: sender + raw args → raw reply bytes or an error string
+/// (sent back as an error reply, never a panic).
+pub type RpcHandler = Box<dyn FnMut(ConnectionId, &[u8]) -> Result<Vec<u8>, String> + Send>;
+
+/// Registry of RPC handlers keyed by u16 rpc id.
 #[derive(Default)]
 pub struct RpcDispatcher {
-    handlers: HashMap<u16, Box<dyn FnMut(ConnectionId, &[u8]) -> Result<Vec<u8>, String> + Send>>,
+    handlers: HashMap<u16, RpcHandler>,
 }
 
 impl RpcDispatcher {
@@ -451,13 +454,25 @@ pub enum RpcEvent {
     Connected(ConnectionId),
     Disconnected(ConnectionId),
     /// Non-RPC application packet (passthrough).
-    Packet { from: ConnectionId, payload: Vec<u8> },
+    Packet {
+        from: ConnectionId,
+        payload: Vec<u8>,
+    },
     /// Successful RPC reply for a call this endpoint issued.
-    Response { call_id: u32, payload: Vec<u8> },
+    Response {
+        call_id: u32,
+        payload: Vec<u8>,
+    },
     /// Error reply (handler error or no handler on the peer).
-    CallError { call_id: u32, message: String },
+    CallError {
+        call_id: u32,
+        message: String,
+    },
     /// Incoming RPC call with no registered handler (error reply sent).
-    UnhandledCall { from: ConnectionId, rpc_id: u16 },
+    UnhandledCall {
+        from: ConnectionId,
+        rpc_id: u16,
+    },
 }
 
 /// RPC endpoint wrapping a [`ConnectionManager`]: issue calls, register
@@ -659,8 +674,11 @@ pub struct Snapshot {
 }
 
 fn sorted_components(entity: &ReplicatedEntity) -> Vec<(u32, Vec<u8>)> {
-    let mut comps: Vec<(u32, Vec<u8>)> =
-        entity.components.iter().map(|(id, b)| (*id, b.clone())).collect();
+    let mut comps: Vec<(u32, Vec<u8>)> = entity
+        .components
+        .iter()
+        .map(|(id, b)| (*id, b.clone()))
+        .collect();
     comps.sort_by_key(|(id, _)| *id);
     comps
 }
@@ -906,7 +924,10 @@ impl<S: Clone + PartialEq> Predictor<S> {
 
     /// Predicted state right after input `tick` was applied, if retained.
     pub fn snapshot_at(&self, tick: u64) -> Option<&S> {
-        self.snapshots.iter().find(|(t, _)| *t == tick).map(|(_, s)| s)
+        self.snapshots
+            .iter()
+            .find(|(t, _)| *t == tick)
+            .map(|(_, s)| s)
     }
 
     /// Apply a local input immediately (client prediction) and queue it
@@ -1058,8 +1079,7 @@ mod tests {
             reversed.extend_from_slice(b"!");
             Ok(reversed)
         });
-        let mut client =
-            RpcEndpoint::new_client(UdpTransport::bind("127.0.0.1:0").unwrap());
+        let mut client = RpcEndpoint::new_client(UdpTransport::bind("127.0.0.1:0").unwrap());
         client.connect(&server_addr);
 
         let mut client_conn: Option<ConnectionId> = None;
@@ -1080,7 +1100,11 @@ mod tests {
         pump_until(|| {
             let _ = server.poll();
             for ev in client.poll() {
-                if let RpcEvent::Response { call_id: id, payload } = ev {
+                if let RpcEvent::Response {
+                    call_id: id,
+                    payload,
+                } = ev
+                {
                     assert_eq!(id, call_id);
                     response = Some(payload);
                     return true;
@@ -1097,7 +1121,11 @@ mod tests {
         pump_until(|| {
             let _ = server.poll();
             for ev in client.poll() {
-                if let RpcEvent::CallError { call_id: id, message } = ev {
+                if let RpcEvent::CallError {
+                    call_id: id,
+                    message,
+                } = ev
+                {
                     assert_eq!(id, bad_call);
                     error = Some(message);
                     return true;
@@ -1153,7 +1181,8 @@ mod tests {
     #[test]
     fn predictor_replays_unconfirmed_inputs_on_reconcile() {
         // Toy state: f32 position; input payload byte = dx to add.
-        let apply = |state: &f32, payload: &[u8]| state + payload.first().copied().unwrap_or(0) as f32;
+        let apply =
+            |state: &f32, payload: &[u8]| state + payload.first().copied().unwrap_or(0) as f32;
         let mut predictor = Predictor::new(0.0f32);
         predictor.push_input(1, vec![2], &apply);
         predictor.push_input(2, vec![3], &apply);

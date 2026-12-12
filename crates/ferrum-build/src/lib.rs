@@ -225,7 +225,7 @@ pub fn plan_platform_build(
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
     let release = config.profile != BuildProfile::Debug;
-    let mut with_release = |args: &mut Vec<String>| {
+    let with_release = |args: &mut Vec<String>| {
         if release {
             args.push("--release".to_string());
         }
@@ -407,11 +407,18 @@ mod tests {
 
         let android = plan_platform_build(&cfg, &manifest, Platform::Android);
         let shell = android[0].to_shell_string();
-        assert!(shell.contains("cargo ndk -t aarch64-linux-android build"), "{shell}");
+        assert!(
+            shell.contains("cargo ndk -t aarch64-linux-android build"),
+            "{shell}"
+        );
         assert!(shell.contains("--target aarch64-linux-android"));
 
         let ios = plan_platform_build(&cfg, &manifest, Platform::Ios);
-        assert!(ios[0].to_shell_string().contains("--target aarch64-apple-ios"));
+        assert!(
+            ios[0]
+                .to_shell_string()
+                .contains("--target aarch64-apple-ios")
+        );
 
         let desktop = plan_platform_build(&cfg, &manifest, Platform::Desktop);
         assert_eq!(desktop, plan_build(&cfg, &manifest));

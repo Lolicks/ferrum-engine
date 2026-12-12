@@ -272,11 +272,13 @@ impl InputState {
             let raw = pad.axis(binding.axis);
             let value = apply_deadzone(if binding.invert { -raw } else { raw }, deadzone, 1.0);
             if let Some(neg) = binding.negative {
-                self.analog.insert(neg, if value < 0.0 { -value } else { 0.0 });
+                self.analog
+                    .insert(neg, if value < 0.0 { -value } else { 0.0 });
                 self.set_action_down(neg, value < -0.5);
             }
             if let Some(pos) = binding.positive {
-                self.analog.insert(pos, if value > 0.0 { value } else { 0.0 });
+                self.analog
+                    .insert(pos, if value > 0.0 { value } else { 0.0 });
                 self.set_action_down(pos, value > 0.5);
             }
         }

@@ -620,7 +620,10 @@ mod tests {
         let mut out = vec![0.0f32; 8]; // 4 stereo frames: 2 loud + 2 quiet
         mixer.mix(&mut out, &listener);
         assert!((out[0] - 0.5).abs() < 1e-6, "{out:?}");
-        assert!((out[4] + 0.5).abs() < 1e-6, "второй клип из очереди: {out:?}");
+        assert!(
+            (out[4] + 0.5).abs() < 1e-6,
+            "второй клип из очереди: {out:?}"
+        );
         assert_eq!(mixer.source(idx).unwrap().queued_count(), 0);
 
         let joined = AudioClip::concat(&[
@@ -629,11 +632,13 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(joined.frames(), 3);
-        assert!(AudioClip::concat(&[
-            AudioClip::from_pcm16(&[1], 1, 8000),
-            AudioClip::from_pcm16(&[1], 2, 44100),
-        ])
-        .is_none());
+        assert!(
+            AudioClip::concat(&[
+                AudioClip::from_pcm16(&[1], 1, 8000),
+                AudioClip::from_pcm16(&[1], 2, 44100),
+            ])
+            .is_none()
+        );
         assert!(AudioClip::concat(&[]).is_none());
     }
 
@@ -652,7 +657,12 @@ mod tests {
         assert_eq!(parsed.channels, 2);
         assert_eq!(parsed.samples.len(), 4);
         // 0.5 float -> ~16383 PCM16 (round trip tolerance).
-        assert!(parsed.samples.iter().all(|s| (*s as i32 - 16384).abs() <= 1));
+        assert!(
+            parsed
+                .samples
+                .iter()
+                .all(|s| (*s as i32 - 16384).abs() <= 1)
+        );
         let _ = std::fs::remove_file(&path);
     }
 

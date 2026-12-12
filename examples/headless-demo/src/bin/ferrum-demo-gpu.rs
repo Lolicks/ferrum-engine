@@ -118,12 +118,16 @@ impl App {
         let triangle: [f32; 6] = [-0.5, -0.5, 0.5, -0.5, 0.0, 0.5];
         let bytes: &[u8] = bytemuck_cast(&triangle);
         // SAFETY: bytes живёт дольше вызова, буфер создан выше через runtime.
-        let upload_code =
-            unsafe { (backend.vtable().buffer_upload)(buffer, bytes.as_ptr(), 0, bytes.len() as u64) };
+        let upload_code = unsafe {
+            (backend.vtable().buffer_upload)(buffer, bytes.as_ptr(), 0, bytes.len() as u64)
+        };
         if upload_code != ERR_OK {
             self.backend = Some(backend);
             self.window = Some(window);
-            self.fail(event_loop, format!("buffer_upload failed: code {upload_code}"));
+            self.fail(
+                event_loop,
+                format!("buffer_upload failed: code {upload_code}"),
+            );
             return;
         }
         let mut pipeline = 0u64;
@@ -136,7 +140,10 @@ impl App {
             self.fail(event_loop, format!("create_pipeline failed: code {code}"));
             return;
         }
-        if let Err(e) = backend.bind_pipeline(pipeline).and_then(|_| backend.bind_vertex_buffer(buffer)) {
+        if let Err(e) = backend
+            .bind_pipeline(pipeline)
+            .and_then(|_| backend.bind_vertex_buffer(buffer))
+        {
             self.backend = Some(backend);
             self.window = Some(window);
             self.fail(event_loop, format!("bind failed: {e:?}"));
@@ -161,7 +168,10 @@ impl App {
             Ok(())
         })();
         if let Err(e) = frame {
-            self.fail(event_loop, format!("render frame {} failed: {e:?}", self.frames_done));
+            self.fail(
+                event_loop,
+                format!("render frame {} failed: {e:?}", self.frames_done),
+            );
             return;
         }
         self.frames_done += 1;
@@ -177,7 +187,10 @@ impl App {
                     );
                 }
                 Err(e) => {
-                    println!("demo-gpu: OK frames_rendered={} (stats unavailable: {e:?})", self.frames_done);
+                    println!(
+                        "demo-gpu: OK frames_rendered={} (stats unavailable: {e:?})",
+                        self.frames_done
+                    );
                 }
             }
             event_loop.exit();
@@ -218,10 +231,14 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.started.elapsed() > Duration::from_secs(20) && self.frames_done < self.target_frames {
+        if self.started.elapsed() > Duration::from_secs(20) && self.frames_done < self.target_frames
+        {
             self.fail(
                 event_loop,
-                format!("timeout after 20s with {}/{} frames", self.frames_done, self.target_frames),
+                format!(
+                    "timeout after 20s with {}/{} frames",
+                    self.frames_done, self.target_frames
+                ),
             );
             return;
         }
