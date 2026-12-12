@@ -1,0 +1,10 @@
+[package]
+name = "ferrum-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Immediate-mode UI: flex layout, widgets, input handling and skinning (Level 1)."
+
+[dependencies]
+ferrum-input = { path = "../ferrum-input" }
+ferrum-text = { path = "../ferrum-text" }

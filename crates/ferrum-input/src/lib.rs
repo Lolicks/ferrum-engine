@@ -160,7 +160,11 @@ pub struct InputState {
     map: InputMap,
     contexts: Vec<u32>,
     pressed_keys: HashSet<KeyCode>,
+    just_pressed_keys: HashSet<KeyCode>,
+    just_released_keys: HashSet<KeyCode>,
     pressed_buttons: HashSet<MouseButton>,
+    just_pressed_buttons: HashSet<MouseButton>,
+    just_released_buttons: HashSet<MouseButton>,
     down: HashSet<ActionId>,
     just_pressed: HashSet<ActionId>,
     just_released: HashSet<ActionId>,
@@ -177,7 +181,11 @@ impl InputState {
             map,
             contexts: vec![GLOBAL_CONTEXT],
             pressed_keys: HashSet::new(),
+            just_pressed_keys: HashSet::new(),
+            just_released_keys: HashSet::new(),
             pressed_buttons: HashSet::new(),
+            just_pressed_buttons: HashSet::new(),
+            just_released_buttons: HashSet::new(),
             down: HashSet::new(),
             just_pressed: HashSet::new(),
             just_released: HashSet::new(),
@@ -219,6 +227,10 @@ impl InputState {
     pub fn begin_frame(&mut self) {
         self.just_pressed.clear();
         self.just_released.clear();
+        self.just_pressed_keys.clear();
+        self.just_released_keys.clear();
+        self.just_pressed_buttons.clear();
+        self.just_released_buttons.clear();
         self.mouse_delta = (0.0, 0.0);
     }
 
@@ -235,9 +247,11 @@ impl InputState {
 
     pub fn on_key_event(&mut self, code: KeyCode, pressed: bool) {
         if pressed {
-            self.pressed_keys.insert(code);
-        } else {
-            self.pressed_keys.remove(&code);
+            if self.pressed_keys.insert(code) {
+                self.just_pressed_keys.insert(code);
+            }
+        } else if self.pressed_keys.remove(&code) {
+            self.just_released_keys.insert(code);
         }
         if let Some(action) = self.map.resolve_key(&self.contexts, code) {
             self.set_action_down(action, pressed);
@@ -246,9 +260,11 @@ impl InputState {
 
     pub fn on_mouse_button(&mut self, button: MouseButton, pressed: bool) {
         if pressed {
-            self.pressed_buttons.insert(button);
-        } else {
-            self.pressed_buttons.remove(&button);
+            if self.pressed_buttons.insert(button) {
+                self.just_pressed_buttons.insert(button);
+            }
+        } else if self.pressed_buttons.remove(&button) {
+            self.just_released_buttons.insert(button);
         }
         if let Some(action) = self.map.resolve_button(&self.contexts, button) {
             self.set_action_down(action, pressed);
@@ -339,6 +355,29 @@ impl InputState {
 
     pub fn key_down(&self, code: KeyCode) -> bool {
         self.pressed_keys.contains(&code)
+    }
+
+    /// Key edge this frame: pressed now but not in the previous frame.
+    /// Works without an action binding (used by UI navigation).
+    pub fn key_just_pressed(&self, code: KeyCode) -> bool {
+        self.just_pressed_keys.contains(&code)
+    }
+
+    pub fn key_just_released(&self, code: KeyCode) -> bool {
+        self.just_released_keys.contains(&code)
+    }
+
+    pub fn mouse_down(&self, button: MouseButton) -> bool {
+        self.pressed_buttons.contains(&button)
+    }
+
+    /// Mouse button edge this frame (click).
+    pub fn mouse_just_pressed(&self, button: MouseButton) -> bool {
+        self.just_pressed_buttons.contains(&button)
+    }
+
+    pub fn mouse_just_released(&self, button: MouseButton) -> bool {
+        self.just_released_buttons.contains(&button)
     }
 
     pub fn mouse_position(&self) -> (f32, f32) {

@@ -13,6 +13,7 @@ members = [
     "crates/ferrum-serialization",
     "crates/ferrum-input",
     "crates/ferrum-text",
+    "crates/ferrum-ui",
     "crates/ferrum-audio",
     "crates/ferrum-render",
     "crates/ferrum-build",
