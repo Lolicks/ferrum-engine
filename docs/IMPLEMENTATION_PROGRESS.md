@@ -24,26 +24,26 @@ VERIFIED ON HARDWARE / BLOCKED.
 | P2 DX12 backend | TESTED | Shader-visible CBV_SRV_UAV (256) и Sampler (64) хипы со слотами, DEFAULT-текстуры + staging-copy с fence-wait, textured root signature (SRV t0 + Sampler s0), indexed draw, resize swapchain, viewport; smoke-тест создания текстуры на WARP. Аппаратный адаптер в среде отсутствует — VERIFIED ON HARDWARE не выставлен |
 | P3 DX11 backend | TESTED | IMMUTABLE-текстуры+SRV, семплеры, textured pipeline (stride 32: POSITION/TEXCOORD/COLOR), indexed draw, resize через ResizeBuffers, viewport; simple-3d на DX11: 60 кадров OK |
 | P4 Metal backend (iOS) | BLOCKED (env) | Крейт пишется под macOS; проверить можно только на macOS/Xcode — в этой среде macOS нет |
-| P5 Shader System | PARTIAL | HLSL для DX; зеркалирование/кэш/includes — по факту возможностей DXC/D3DCompile; Metal — через MSL в metal-backend |
-| P6 Renderer (2D sprite batching) | PLANNED | CPU-батч спрайтов в ferrum-render поверх textured pipeline |
-| P7 Textures/Materials API | TESTED (facade) | Facade-текстуры ABI 3 во всех целевых backend'ах; расширение Material в ferrum-render — следующим этапом |
-| P8 GLTF/GLB importer | IN PROGRESS | Добавлены трансформы узлов и материалы; текстуры/скины/анимации — следующие итерации |
-| P9 Text & Fonts | IN PROGRESS | Новый крейт `ferrum-text` (fontdue): TTF/OTF, атлас, layout/wrap/align, rich spans, локализация; shaping — без HarfBuzz (ограничение задокументировано) |
+| P5 Shader System | TESTED | Новый крейт `ferrum-shader`: рекурсивный `#include` с защитой от циклов и дедупликацией, условные define-блоки, content-addressed кэш компиляции, отражение HLSL cbuffer с правилами упаковки; компиляция HLSL в DX12-бэкенде |
+| P6 Renderer (2D sprite batching) | TESTED | `SpriteBatch`/`PreparedSprites`: группировка по текстуре, поворот, UV, индексная геометрия; `SpriteRenderer` поверх textured pipeline |
+| P7 Textures/Materials API | TESTED | `Material`: PBR-поля, alpha-режимы (Opaque/Mask/Blend) с cutoff, texture slots (albedo/normal/metallic-roughness/occlusion/emissive), конвертация из glTF |
+| P8 GLTF/GLB importer | TESTED | Полный сценовый импорт: граф узлов с мировыми трансформами, все атрибуты, морфы, PBR-материалы, текстуры/сэмплеры/изображения, скины, анимации; GLB/data-URI/внешние файлы; неподдерживаемое отклоняется явно |
+| P9 Text & Fonts | TESTED | Крейт `ferrum-text` (ttf-parser): TTF/OTF, метрики, кернинг, shaping, переносы, выравнивание, RTL-направление, rich spans, атлас глифов с растеризацией; тесты на реальном шрифте |
 | P10 ECS/Scene | TESTED | База 2.0.0 + фикс: CORE_MAJOR_VERSION выводился вручную (=1) при версии пакета 2.0.0 — расширение ferrum-ext-motion падало с IncompatibleCore; теперь выводится из CORE_VERSION const fn'ом |
 | P11 Jobs/Memory | TESTED | База 2.0.0 |
-| P12 Physics (capsule) | PLANNED | Capsule collider + контакты/raycast |
-| P13 Animation | PARTIAL | База есть; GLB-анимации — итерация P8 |
+| P12 Physics (capsule) | TESTED | `CollisionShape::Capsule` в core; контакты капсула-сфера/капсула-капсула/капсула-бокс/капсула-плоскость, raycast по капсуле (бок + полусферы), CCD-субстеппинг |
+| P13 Animation | TESTED | `ferrum-ext-motion::animation`: Clip/Channel, интерполяция LINEAR/STEP/CUBICSPLINE, нормализация кватернионов, Pose, blend со slerp, плеер с циклом/скоростью |
 | P14 Audio | TESTED | База 2.0.0 (SPSC device) |
-| P15 Input | PARTIAL | Windows-часть есть; iOS touch — вместе с Metal runtime |
-| P16 UI | PLANNED | Минимальный immediate-mode набор поверх ferrum-text |
-| P17 Particles | NOT STARTED | — |
+| P15 Input | PARTIAL | Windows-часть есть; edge-API клавиш/кнопок мыши; iOS touch — вместе с Metal runtime |
+| P16 UI | TESTED | Крейт `ferrum-ui`: flex-раскладка, виджеты (label/button/checkbox/slider/progress/panel/image), фокус-навигация, мышь/клавиатура, скиннинг, nine-slice |
+| P17 Particles | TESTED | Крейт `ferrum-particles`: пул с переиспользованием слотов, эмиттеры (rate/burst, cone/disc/sphere), силы (gravity/drag/wind), кривые размера/цвета, детерминированный ГПСЧ, конвертация в спрайты, data-driven эффекты |
 | P18 Networking | TESTED | База 2.0.0 |
 | P19 Platform Runtime | PARTIAL | Windows: окно/DPI — winit; iOS: BLOCKED (нет macOS) |
 | P20 Assets | TESTED | База + GLB-расширение |
 | P21 Serialization | TESTED | База 2.0.0 (+EntityIdOutOfRange) |
 | P22 Gameplay API | PARTIAL | ExtensionHost/RunContext; game-loop примеры |
-| P23 Build CLI | IN PROGRESS | Расширение `ferrum-build`: new/ci/doctor/clean/engine |
-| P24 GitHub Actions cloud build | IN PROGRESS | Reusable workflow + composite action + game template |
+| P23 Build CLI | TESTED | `ferrum-build`: ProjectFile с секциями, выбор backend по цели, команды new/init/ci/engine/doctor, шаблоны 2d/3d/cross-platform |
+| P24 GitHub Actions cloud build | TESTED | Reusable workflow `ferrum-build.yml` + game template: Windows DX12/DX11, iOS Metal env, тесты, валидация ассетов, шейдеры, артефакты ZIP/IPA, опциональная подпись/релиз |
 | P25 Editor | PARTIAL | Существующий egui-editor; расширения — по остаточному времени |
 | P26 Profiling | PARTIAL | docs/PERFORMANCE.md (CPU/Facade); GPU-тайминги — где доступны |
 | P27 Diagnostics | PARTIAL | Типизированные ошибки с контекстом; единый код ошибок — по остаточному времени |
