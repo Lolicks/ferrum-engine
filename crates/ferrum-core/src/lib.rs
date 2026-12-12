@@ -16,9 +16,27 @@
 /// Full semver string of this crate (`CARGO_PKG_VERSION`).
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Major component of [`CORE_VERSION`]; kept in sync manually as a
-/// compile-time-visible constant for extension compatibility checks.
-pub const CORE_MAJOR_VERSION: u32 = 1;
+/// Major component of [`CORE_VERSION`], derived at compile time so it can
+/// never drift from the package version (the previous hand-kept `1` broke
+/// extension registration after the 2.0.0 version bump).
+pub const CORE_MAJOR_VERSION: u32 = major_of(CORE_VERSION);
+
+const fn major_of(version: &str) -> u32 {
+    let bytes = version.as_bytes();
+    let mut major: u32 = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'.' {
+            break;
+        }
+        if b.is_ascii_digit() {
+            major = major * 10 + (b - b'0') as u32;
+        }
+        i += 1;
+    }
+    major
+}
 
 pub use ferrum_alloc as alloc;
 pub use ferrum_ecs as ecs;
