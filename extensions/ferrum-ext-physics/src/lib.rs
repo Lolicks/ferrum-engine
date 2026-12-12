@@ -160,11 +160,33 @@ impl SimplePhysicsWorld {
         dir: Vec3,
         max: f32,
     ) -> Option<RayHit> {
+        if !radius.is_finite() || radius < 0.0 || !dir.is_finite() || !center.is_finite() {
+            return None;
+        }
         let oc = origin - center;
         let b = oc.dot(dir);
         let c = oc.length_squared() - radius * radius;
+        if !b.is_finite() || !c.is_finite() {
+            return None;
+        }
+        if c < 0.0 {
+            // Origin inside the sphere: hit at distance 0 with the
+            // outward radial normal (against -dir at the exact centre).
+            let normal = if oc.length_squared() > 0.0 {
+                oc.normalize()
+            } else {
+                -dir
+            };
+            return Some(RayHit {
+                body: id,
+                point: origin,
+                normal,
+                distance: 0.0,
+                toi: 0.0,
+            });
+        }
         let disc = b * b - c;
-        if disc < 0.0 {
+        if disc < 0.0 || !disc.is_finite() {
             return None;
         }
         let t = -b - disc.sqrt();
@@ -172,10 +194,16 @@ impl SimplePhysicsWorld {
             return None;
         }
         let point = origin + dir * t;
+        let radial = point - center;
+        let normal = if radial.length_squared() > 0.0 {
+            radial.normalize()
+        } else {
+            -dir
+        };
         Some(RayHit {
             body: id,
             point,
-            normal: (point - center).normalize(),
+            normal,
             distance: t,
             toi: t,
         })
@@ -190,8 +218,41 @@ impl SimplePhysicsWorld {
         dir: Vec3,
         max: f32,
     ) -> Option<RayHit> {
+        if !half.is_finite()
+            || half.x < 0.0
+            || half.y < 0.0
+            || half.z < 0.0
+            || !dir.is_finite()
+            || dir.length_squared() <= 0.0
+            || !center.is_finite()
+        {
+            return None;
+        }
         let mins = center - half;
         let maxs = center + half;
+        let inside = (mins.x..=maxs.x).contains(&origin.x)
+            && (mins.y..=maxs.y).contains(&origin.y)
+            && (mins.z..=maxs.z).contains(&origin.z);
+        if inside {
+            // Origin inside the box: hit at 0 with the exit-face
+            // normal on the dominant direction axis (never zero —
+            // the slab path below would otherwise emit ZERO normal).
+            let (ax, ay, az) = (dir.x.abs(), dir.y.abs(), dir.z.abs());
+            let normal = if ax >= ay && ax >= az {
+                Vec3::new(dir.x.signum(), 0.0, 0.0)
+            } else if ay >= az {
+                Vec3::new(0.0, dir.y.signum(), 0.0)
+            } else {
+                Vec3::new(0.0, 0.0, dir.z.signum())
+            };
+            return Some(RayHit {
+                body: id,
+                point: origin,
+                normal,
+                distance: 0.0,
+                toi: 0.0,
+            });
+        }
         let mut tmin = 0.0f32;
         let mut tmax = max;
         let mut hit_normal = Vec3::ZERO;
@@ -231,7 +292,7 @@ impl SimplePhysicsWorld {
                 return None;
             }
         }
-        if tmin < 0.0 || tmin > max {
+        if tmin < 0.0 || tmin > max || !tmin.is_finite() || hit_normal.length_squared() <= 0.0 {
             return None;
         }
         Some(RayHit {
@@ -511,7 +572,20 @@ impl PhysicsWorld for SimplePhysicsWorld {
         max_distance: f32,
         mask: u32,
     ) -> Option<RayHit> {
+        // Zero/NaN/Inf directions normalize to NaN in glam and would
+        // otherwise fall through every comparison into bogus hits.
+        if !direction.is_finite()
+            || direction.length_squared() <= 0.0
+            || !max_distance.is_finite()
+            || max_distance < 0.0
+            || !origin.is_finite()
+        {
+            return None;
+        }
         let dir = direction.normalize();
+        if !dir.is_finite() {
+            return None;
+        }
         let mut best: Option<RayHit> = None;
         for (id, slot) in self.bodies.iter().enumerate() {
             let Some(body) = slot else { continue };
@@ -532,7 +606,7 @@ impl PhysicsWorld for SimplePhysicsWorld {
                 ),
                 CollisionShape::Plane { normal, constant } => {
                     let denom = normal.dot(dir);
-                    if denom.abs() < 1e-8 {
+                    if !normal.is_finite() || normal.length_squared() <= 0.0 || denom.abs() < 1e-8 {
                         None
                     } else {
                         let t = -(normal.dot(origin) + constant) / denom;
@@ -568,7 +642,20 @@ impl PhysicsWorld for SimplePhysicsWorld {
         mask: u32,
     ) -> Option<RayHit> {
         // Расширяем сферы/плоскости радиусом каста; AABB — через slab с расширенным half.
+        if !direction.is_finite()
+            || direction.length_squared() <= 0.0
+            || !max_distance.is_finite()
+            || max_distance < 0.0
+            || !radius.is_finite()
+            || radius < 0.0
+            || !center.is_finite()
+        {
+            return None;
+        }
         let dir = direction.normalize();
+        if !dir.is_finite() {
+            return None;
+        }
         let mut best: Option<RayHit> = None;
         for (id, slot) in self.bodies.iter().enumerate() {
             let Some(body) = slot else { continue };
@@ -594,7 +681,7 @@ impl PhysicsWorld for SimplePhysicsWorld {
                 ),
                 CollisionShape::Plane { normal, constant } => {
                     let denom = normal.dot(dir);
-                    if denom.abs() < 1e-8 {
+                    if !normal.is_finite() || normal.length_squared() <= 0.0 || denom.abs() < 1e-8 {
                         None
                     } else {
                         let t = -(normal.dot(center) + constant - radius) / denom;
@@ -934,6 +1021,68 @@ mod tests {
                 .raycast(Vec3::new(10.0, 0.0, 0.0), -Vec3::Z, 100.0, u32::MAX)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn raycast_from_inside_sphere_hits_at_zero() {
+        let mut world = SimplePhysicsWorld::default();
+        world.add_body(
+            BodyDesc::new(CollisionShape::Sphere { radius: 2.0 }),
+            Vec3::ZERO,
+        );
+        // Начало луча внутри сферы: хит в точке 0, нормаль валидна.
+        let hit = world
+            .raycast(Vec3::new(0.5, 0.0, 0.0), Vec3::X, 100.0, u32::MAX)
+            .expect("inside-origin hit");
+        assert_eq!(hit.distance, 0.0);
+        assert!(hit.normal.length_squared() > 0.0, "normal must be valid");
+        assert_eq!(hit.normal, Vec3::X); // радиальная, от центра к началу
+        // Начало точно в центре: нормаль — против луча.
+        let hit = world
+            .raycast(Vec3::ZERO, Vec3::X, 100.0, u32::MAX)
+            .expect("centre hit");
+        assert_eq!(hit.normal, -Vec3::X);
+    }
+
+    #[test]
+    fn raycast_from_inside_box_hits_at_zero_with_exit_normal() {
+        let mut world = SimplePhysicsWorld::default();
+        world.add_body(
+            BodyDesc::new(CollisionShape::Box {
+                half_extents: Vec3::ONE,
+            })
+            .with_kind(BodyKind::Static),
+            Vec3::ZERO,
+        );
+        let hit = world
+            .raycast(Vec3::new(0.25, 0.0, 0.0), Vec3::X, 100.0, u32::MAX)
+            .expect("inside-box hit");
+        assert_eq!(hit.distance, 0.0);
+        assert_eq!(hit.normal, Vec3::X, "exit-face normal on dominant axis");
+    }
+
+    #[test]
+    fn raycast_rejects_degenerate_inputs() {
+        let mut world = SimplePhysicsWorld::default();
+        world.add_body(
+            BodyDesc::new(CollisionShape::Sphere { radius: 1.0 }),
+            Vec3::ZERO,
+        );
+        // Нулевое и NaN направления, отрицательная дальность.
+        assert!(world.raycast(Vec3::X * 5.0, Vec3::ZERO, 100.0, u32::MAX).is_none());
+        assert!(
+            world
+                .raycast(Vec3::X * 5.0, Vec3::new(f32::NAN, 0.0, 0.0), 100.0, u32::MAX)
+                .is_none()
+        );
+        assert!(world.raycast(Vec3::ZERO, -Vec3::X, -1.0, u32::MAX).is_none());
+        // Отрицательный радиус тела — не хит.
+        let mut bad = SimplePhysicsWorld::default();
+        bad.add_body(
+            BodyDesc::new(CollisionShape::Sphere { radius: -1.0 }),
+            Vec3::ZERO,
+        );
+        assert!(bad.raycast(Vec3::X * 5.0, -Vec3::X, 100.0, u32::MAX).is_none());
     }
 
     #[test]
