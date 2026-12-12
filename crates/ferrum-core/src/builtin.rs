@@ -2,7 +2,7 @@
 
 use std::ops::Deref;
 
-use ferrum_ecs::Component;
+use ferrum_ecs::{Component, Entity};
 
 /// Transform component wrapping `ferrum_math::Transform` (reserved ID 1).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -85,6 +85,22 @@ impl Component for Health {
     const ID: u32 = 3;
 }
 
+/// Parent link of a hierarchy node (reserved ID 4, see `scene` module).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ChildOf(pub Option<Entity>);
+
+impl Component for ChildOf {
+    const ID: u32 = 4;
+}
+
+/// Children list of a hierarchy node (reserved ID 5, see `scene` module).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Children(pub Vec<Entity>);
+
+impl Component for Children {
+    const ID: u32 = 5;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +113,8 @@ mod tests {
         assert!(world.register::<Name>().is_reserved());
         let hid = world.register::<Health>();
         assert!(hid.is_reserved() && hid.is_serializable());
+        assert!(world.register::<ChildOf>().is_reserved());
+        assert!(world.register::<Children>().is_reserved());
     }
 
     #[test]

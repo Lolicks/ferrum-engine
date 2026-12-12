@@ -1,0 +1,9 @@
+[package]
+name = "ferrum-serialization"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Binary serialization, save/load with schema migrations, scenes and prefabs (Level 1)."
+
+[dependencies]
+ferrum-core = { path = "../ferrum-core" }

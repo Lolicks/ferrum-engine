@@ -19,6 +19,18 @@ breaking changes в публичном API Core — только в major-вер
   статистика `JobStats`, режим `current_thread_only()`.
 - Alloc: stack/linear/frame/scratch арены, `AllocStats`, leak-check.
 
+### Added (Phases 3/5/6/7)
+
+- `ferrum-assets`: реестр ассетов с GUID, refcount и зависимостями;
+  импортеры PNG/WAV/OBJ/GLB, cooked-формат FER1 с zlib, загрузка на jobs,
+  hot reload по штампу файла. Неподдерживаемые форматы — честная ошибка.
+- `ferrum-serialization`: бинарное save/load мира и сцен, миграции схем
+  компонентов, prefabs; сериализуемые иерархические компоненты Core.
+- `ferrum-core::scene`: attach/detach/ancestors/roots с защитой от циклов.
+- `ferrum-input`: маппинги действий, контексты ввода, deadzone, touch.
+- `ferrum-audio`: клипы, программный микшер (volume/pitch/группы/
+  пространственное затухание) и trait аудиобэкенда с Null-реализацией.
+
 ### Fixed
 
 - ECS: вытеснённая swap-remove'ом сущность не получала обновлённый row

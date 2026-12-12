@@ -1,0 +1,12 @@
+[package]
+name = "ferrum-assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Asset registry, GUIDs, importers (PNG/WAV/OBJ/GLB), cooked format and streaming loads (Level 1)."
+
+[dependencies]
+ferrum-jobs = { path = "../ferrum-jobs" }
+png = "0.17"
+flate2 = "1"
+serde_json = "1"

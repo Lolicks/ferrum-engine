@@ -16,6 +16,8 @@ use crate::{Component, ComponentId};
 pub trait ErasedColumn: Any + Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
+    /// Значение компонента на строке `row` как `&dyn Any` (для сериализации).
+    fn value_as_any(&self, row: usize) -> &dyn Any;
 }
 
 pub struct Column<T> {
@@ -39,6 +41,9 @@ impl<T: 'static + Send + Sync> ErasedColumn for Column<T> {
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+    fn value_as_any(&self, row: usize) -> &dyn Any {
+        &self.data[row]
     }
 }
 

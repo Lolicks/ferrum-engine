@@ -542,7 +542,7 @@ impl World {
             .is_ok()
     }
 
-    fn insert_erased(
+    fn insert_erased_inner(
         &mut self,
         entity: Entity,
         id: ComponentId,
@@ -599,7 +599,74 @@ impl World {
             return;
         }
         let boxed: Box<dyn Any + Send + Sync> = Box::new(value);
-        self.insert_erased(entity, id, boxed);
+        self.insert_erased_inner(entity, id, boxed);
+    }
+
+    /// Insert a type-erased component value by stable/runtime ID
+    /// (serialization/prefab loading extension point).
+    pub fn insert_erased(
+        &mut self,
+        entity: Entity,
+        id: ComponentId,
+        value: Box<dyn Any + Send + Sync>,
+    ) -> bool {
+        self.insert_erased_inner(entity, id, value)
+    }
+
+    /// All alive entities in archetype order (deterministic for a given history).
+    pub fn entities(&self) -> Vec<Entity> {
+        self.archetypes
+            .iter()
+            .flat_map(|a| a.entities.iter().copied())
+            .collect()
+    }
+
+    /// Access a component value type-erased (serialization extension point).
+    /// Returns false if the entity is dead or lacks the component.
+    pub fn with_component_erased<F: FnOnce(&dyn Any)>(
+        &self,
+        entity: Entity,
+        id: ComponentId,
+        f: F,
+    ) -> bool {
+        let Some((arch_idx, row)) = self.location(entity) else {
+            return false;
+        };
+        let arch = &self.archetypes[arch_idx as usize];
+        let Some(col) = arch.column_index(id) else {
+            return false;
+        };
+        f(arch.columns[col].value_as_any(row as usize));
+        true
+    }
+
+    /// Restore an entity with an explicit id/generation (save loading into
+    /// a fresh world). Gaps below `id` become permanently reserved dead
+    /// records. Returns None if that id is currently alive.
+    pub fn spawn_with_id(&mut self, id: u32, generation: u32) -> Option<Entity> {
+        let idx = id as usize;
+        if idx < self.records.len() && self.records[idx].alive {
+            return None;
+        }
+        while self.records.len() <= idx {
+            self.records.push(EntityRecord {
+                generation: 0,
+                archetype: 0,
+                row: 0,
+                alive: false,
+            });
+        }
+        let row = self.archetypes[0].entities.len() as u32;
+        self.records[idx] = EntityRecord {
+            generation,
+            archetype: 0,
+            row,
+            alive: true,
+        };
+        let entity = Entity { id, generation };
+        self.archetypes[0].entities.push(entity);
+        self.alive_count += 1;
+        Some(entity)
     }
 
     pub fn insert_default<T: Component + Default>(&mut self, entity: Entity) {
@@ -730,7 +797,7 @@ impl World {
             match cmd {
                 Deferred::Despawn(e) => self.despawn(e),
                 Deferred::Insert { entity, id, value } => {
-                    self.insert_erased(entity, id, value);
+                    self.insert_erased_inner(entity, id, value);
                 }
                 Deferred::Remove { entity, id } => {
                     self.remove_erased(entity, id);
@@ -1112,6 +1179,32 @@ mod tests {
         assert!(world.is_alive(e));
         world.apply_deferred();
         assert!(!world.is_alive(e));
+    }
+
+    #[test]
+    fn erased_access_entities_and_spawn_with_id() {
+        let mut world = World::new();
+        let e = world.spawn_with_id(5, 3).expect("restore id 5");
+        assert_eq!(
+            e,
+            Entity {
+                id: 5,
+                generation: 3
+            }
+        );
+        assert!(
+            world.spawn_with_id(5, 0).is_none(),
+            "живой id не перезаписываем"
+        );
+        world.insert(e, Position { x: 4.0, y: 0.0 });
+        let pid = world.component_id::<Position>();
+        let mut seen = None;
+        assert!(world.with_component_erased(e, pid, |v| {
+            seen = v.downcast_ref::<Position>().map(|p| p.x);
+        }));
+        assert_eq!(seen, Some(4.0));
+        assert!(!world.with_component_erased(e, ComponentId(999), |_| {}));
+        assert_eq!(world.entities(), vec![e]);
     }
 
     #[test]

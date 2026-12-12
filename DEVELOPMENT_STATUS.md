@@ -41,11 +41,11 @@
 | 0 Аудит | ✅ | Этот документ + ADR-0006 |
 | 1 Core API и контракты | ✅ в основном | extension points, tier-проверка, semver/MSRV/CHANGELOG; контракты отсутствующих модулей — по мере фаз 3–7 |
 | 2 ECS/Scheduler/Jobs/Memory | 🔨 в основном | ECS: change detection + optional-запросы + починка вытеснения строк; Scheduler: стадии/приоритеты/конфликт-батчи/параллельные disjoint-системы/профили/транзакционная регистрация; Jobs: приоритеты/cancellation/зависимости/статистика; Alloc: stack/linear/scratch + stats/leak-check. Остаток: entity hierarchy (уйдёт через scene graph фазы 6) |
-| 3 Asset Pipeline + Resources | ⬜ | импортеры, registry/GUID, streaming, cooked assets |
+| 3 Asset Pipeline + Resources | 🔨 MVP | registry/GUID, PNG/WAV/OBJ/GLB импортеры, cooked FER1 + zlib, refcount/зависимости, hot reload, загрузка на jobs; ogg/flac/fbx/jpeg/webp/tga/svg — честный UnsupportedFormat; полноценный стриминг/фоновая обработка — след. итерация |
 | 4 Graphics + Rendering | ⬜ | render graph, PBR/материалы, свет/тени, постобработка; верификация на GPU |
-| 5 Input + Audio | ⬜ | маппинги/контексты, микшер/стриминг |
-| 6 Physics/Animation/Scene | ⬜ | trait API в Core + scene graph/prefabs |
-| 7 Serialization + Networking | ⬜ | binary format + миграции; транспорт/RPC/replication API |
+| 5 Input + Audio | 🔨 ядро | Input: маппинги/контексты/deadzone/touch (устройства-источники — оконный слой игры); Audio: микшер (volume/pitch/группы/spatial attenuation), backend trait + Null (девайс-бэкенд — платформенный слой, фаза 10) |
+| 6 Physics/Animation/Scene | 🔨 сцена готова | Hierarchy (attach/detach/ancestors/roots), scene save/load, prefabs; Physics/Animation API — следующая итерация |
+| 7 Serialization + Networking | 🔨 serialization готова | Binary save/load мира и сцен, миграции по версиям схем компонентов, prefabs; Networking — следующая итерация |
 | 8 Extension Ecosystem | 🔨 частично | lifecycle/зависимости/shutdown в extension-api (фаза 2 включает transactional registration) |
 | 9 Editor + Build Tools | ⬜ | отдельный tools-слой поверх публичного API |
 | 10 Platform Support | 🔨 частично | desktop проверен компиляцией; iOS/Android/WASM — реальные сборки в CI |
@@ -92,10 +92,9 @@
    нескольких сущностей до первого insert) — исправлено в `migrate` и
    `despawn`, есть регрессионный тест.
 
-Следующий конкретный шаг: Phase 3 (Asset Pipeline MVP —
-registry + GUID + PNG/WAV импорт без внешних тяжёлых кодеков там, где возможно,
-memmap-стриминг на jobs) с реальными файлами в тестах; параллельно — hierarchy
-сущностей (parent/child в ECS или scene graph фазы 6).
+Следующий конкретный шаг: Phase 4 (Graphics: render graph/материалы/свет
+поверх существующих backend'ов + верификация кадров на реальном GPU/CI),
+затем Physics/Animation API (Phase 6) и Networking API (Phase 7).
 
 ## Известные ошибки и ограничения
 

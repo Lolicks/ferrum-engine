@@ -28,7 +28,9 @@ pub use ferrum_math as math;
 pub mod builtin;
 pub mod events;
 pub mod fixed_loop;
+pub mod scene;
 
-pub use builtin::{Health, Name, Transform};
+pub use builtin::{ChildOf, Children, Health, Name, Transform};
 pub use events::EventQueue;
 pub use fixed_loop::{Clock, FixedLoop, LoopAdvance, SystemClock};
+pub use scene::{SceneError, attach, detach};

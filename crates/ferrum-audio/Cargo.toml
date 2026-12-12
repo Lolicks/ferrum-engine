@@ -1,0 +1,10 @@
+[package]
+name = "ferrum-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Audio clips, software mixer and backend trait for Ferrum (Level 1, Phase 5)."
+
+[dependencies]
+ferrum-core = { path = "../ferrum-core" }
+ferrum-assets = { path = "../ferrum-assets" }
