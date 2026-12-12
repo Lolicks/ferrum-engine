@@ -7,3 +7,10 @@ description = "Binary serialization, save/load with schema migrations, scenes an
 
 [dependencies]
 ferrum-core = { path = "../ferrum-core" }
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "serialization_roundtrip"
+harness = false

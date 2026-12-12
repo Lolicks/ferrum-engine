@@ -8,3 +8,10 @@ description = "Ferrum extension: simple CPU physics world (spheres/AABBs/planes)
 [dependencies]
 ferrum-core = { path = "../../crates/ferrum-core" }
 ferrum-extension-api = { path = "../../crates/ferrum-extension-api" }
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "physics_step"
+harness = false

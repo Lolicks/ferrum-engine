@@ -916,6 +916,7 @@ dependencies = [
 name = "ferrum-ext-physics"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "ferrum-core",
  "ferrum-extension-api",
 ]
@@ -986,6 +987,7 @@ dependencies = [
 name = "ferrum-serialization"
 version = "1.2.0"
 dependencies = [
+ "criterion",
  "ferrum-core",
 ]
 
