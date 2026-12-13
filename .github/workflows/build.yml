@@ -30,11 +30,12 @@ jobs:
         run: cargo test --workspace
       - name: Test example game (Level 3 standalone workspace)
         run: cargo test --manifest-path games/example-game/Cargo.toml
-      - name: "Run headless demos (§22: 2D / 3D / netplay, assertion-gated)"
+      - name: "Run headless demos (§22: 2D / 3D / netplay / particles, assertion-gated)"
         run: |
           cargo run -p ferrum-example-headless --bin ferrum-demo-2d
           cargo run -p ferrum-example-headless --bin ferrum-demo-3d
           cargo run -p ferrum-example-headless --bin ferrum-demo-net
+          cargo run -p ferrum-example-headless --bin ferrum-demo-2d-particles
       - name: Upload backend artifacts
         uses: actions/upload-artifact@v4
         with:
