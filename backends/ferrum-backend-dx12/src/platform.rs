@@ -1167,10 +1167,16 @@ mod imp {
             }
         }
         let command_list = dx.list.clone();
-        let surf = st.surfaces.get_mut(&surface).unwrap();
+        let Some(surf) = st.surfaces.get_mut(&surface) else {
+            return ERR_INVALID_HANDLE;
+        };
         surf.current_index = current_index;
-        let resource = &surf.backbuffers[current_index as usize];
-        let rtv = surf.rtv_handles[current_index as usize];
+        let (Some(resource), Some(&rtv)) = (
+            surf.backbuffers.get(current_index as usize),
+            surf.rtv_handles.get(current_index as usize),
+        ) else {
+            return ERR_INTERNAL;
+        };
         let (w, h) = (surf.width, surf.height);
         let vp = surf.viewport.unwrap_or((0.0, 0.0, w as f32, h as f32));
         unsafe {
@@ -1208,7 +1214,14 @@ mod imp {
             };
             (surf.current_index, surf.swapchain_base.clone())
         };
-        let resource = st.surfaces[&surface].backbuffers[idx as usize].clone();
+        let Some(resource) = st
+            .surfaces
+            .get(&surface)
+            .and_then(|s| s.backbuffers.get(idx as usize))
+            .cloned()
+        else {
+            return ERR_INVALID_HANDLE;
+        };
         unsafe {
             dx.list.ResourceBarrier(&[transition_barrier(
                 &resource,
@@ -1254,7 +1267,9 @@ mod imp {
         let Some(surf) = st.surfaces.get(&surface) else {
             return ERR_INVALID_HANDLE;
         };
-        let rtv = surf.rtv_handles[surf.current_index as usize];
+        let Some(&rtv) = surf.rtv_handles.get(surf.current_index as usize) else {
+            return ERR_INTERNAL;
+        };
         unsafe {
             dx.list.ClearRenderTargetView(rtv, &[r, g, b, a], None);
         }
