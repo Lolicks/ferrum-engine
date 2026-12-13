@@ -150,36 +150,46 @@ pub fn world_transform_of(world: &World, entity: Entity) -> Option<ferrum_math::
 /// world. Entities in a manually created cycle (bypassing [`attach`])
 /// fall back to identity parents instead of looping forever.
 /// Returns how many entities were updated.
+///
+/// Runs in O(n): children are visited breadth-first from the roots, so a
+/// deep chain is processed once instead of once per sweep.
 pub fn propagate_world_transforms(world: &mut World) -> usize {
+    use std::collections::{HashMap as Map, HashSet, VecDeque};
     let entities = world.entities();
-    let mut done: Vec<Entity> = Vec::with_capacity(entities.len());
+    let mut children: Map<Entity, Vec<Entity>> = Map::new();
+    for &entity in &entities {
+        if let Some(parent) = parent_of(world, entity).filter(|p| world.is_alive(*p)) {
+            children.entry(parent).or_default().push(entity);
+        }
+    }
+    let mut done: HashSet<Entity> = HashSet::with_capacity(entities.len());
+    let mut queue: VecDeque<Entity> = VecDeque::with_capacity(entities.len());
+    for &entity in &entities {
+        let parent = parent_of(world, entity).filter(|p| world.is_alive(*p));
+        if parent.is_none() {
+            queue.push_back(entity);
+        }
+    }
     let mut updated = 0usize;
-    loop {
-        let mut progress = false;
-        for &entity in &entities {
-            if done.contains(&entity) {
-                continue;
-            }
-            let parent = parent_of(world, entity).filter(|p| world.is_alive(*p));
-            if let Some(parent) = parent {
-                if !done.contains(&parent) {
-                    continue; // parent not computed yet this sweep
+    while let Some(entity) = queue.pop_front() {
+        if !done.insert(entity) {
+            continue; // duplicate enqueue (or a cycle member)
+        }
+        let local = local_math_transform(world, entity);
+        let world_tf = match parent_of(world, entity).filter(|p| world.is_alive(*p)) {
+            Some(parent) => world_transform_of(world, parent)
+                .unwrap_or(ferrum_math::Transform::IDENTITY)
+                .compose(&local),
+            None => local,
+        };
+        world.insert(entity, WorldTransform(world_tf));
+        updated += 1;
+        if let Some(kids) = children.get(&entity) {
+            for &kid in kids {
+                if !done.contains(&kid) {
+                    queue.push_back(kid);
                 }
             }
-            let local = local_math_transform(world, entity);
-            let world_tf = match parent {
-                Some(parent) => world_transform_of(world, parent)
-                    .unwrap_or(ferrum_math::Transform::IDENTITY)
-                    .compose(&local),
-                None => local,
-            };
-            world.insert(entity, WorldTransform(world_tf));
-            done.push(entity);
-            updated += 1;
-            progress = true;
-        }
-        if done.len() == entities.len() || !progress {
-            break;
         }
     }
     // Leftover entities sit on a manual cycle: treat parent as identity.
