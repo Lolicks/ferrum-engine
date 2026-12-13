@@ -29,8 +29,8 @@
 
 | # | Пробел | Статус | Примечание |
 |---|---|---|---|
-| C1 | GLB: импортировалась только JSON-информация | **partially fixed** | Теперь извлекается настоящая геометрия всех примитивов (positions/normals/uv/indices u8/u16/u32, stride, strip) в `MeshData`; embedded buffer only. Материалы/текстуры/трансформы узлов/скины/анимации **не** импортируются — задокументировано |
-| C2 | Facade vtable: нет текстур/сэмплеров/descriptor sets/compute/uniform-storage биндингов | **open** | Текущий vtable (buffers, pipelines, draw, present) достаточен для демонстрационного рендера; расширение ABI — отдельное изменение с версионированием, не заглушки |
+| C1 | GLB: импортировалась только JSON-информация | **fixed** | Полный сценовый импорт: геометрия всех примитивов, граф узлов с мировыми трансформами, морфы, PBR-материалы, текстуры/сэмплеры/изображения (embedded + внешние + data-URI), скины и анимации; GLB/glTF 2.0, неподдерживаемое отклоняется явной ошибкой (`ferrum-assets::gltf`) |
+| C2 | Facade vtable: нет текстур/сэмплеров/descriptor sets/compute/uniform-storage биндингов | **partially fixed** | ABI 3 добавил `create_texture_2d`/`create_sampler`/`create_pipeline` с textured pipeline (SRV+sampler таблица) и команды биндинга во всех целевых backend'ах; descriptor sets/compute/uniform-storage биндинги по-прежнему отсутствуют — отдельное версионированное расширение ABI |
 | C3 | Рендер-фичи TAA/SSAO/MSAA/occlusion culling в backend'ах отсутствуют | **open** | Не заявляются как поддерживаемые (см. BACKEND_SUPPORT.md); CPU-модель в `ferrum-render` — планирование и эталонная математика |
 | C4 | Vulkan runtime-кадры не верифицированы на dev-машине (нет loader/ICD) | **open (env)** | Backend компилируется, probe-тесты зелёные; кадр через `ferrum-demo-gpu --backend vulkan` на машине с ICD — `compile-tested only` |
 | C5 | Editor GUI не стартует в headless-VM среде (нет GL/wgpu-адаптера) | **open (env)** | Бинарь собирается; запуск — на обычном десктопе |
@@ -39,7 +39,9 @@
 
 ## Проверено прогонами (не заявления)
 
-- `cargo test --workspace` — 187+ тестов зелёные на момент аудита, далее по этапам.
+- `cargo test --workspace` — 187+ тестов зелёные на момент аудита, далее по этапам
+  (после P5–P29 добавлены крейты `ferrum-shader`, `ferrum-particles`,
+  `ferrum-app`, `ferrum-text`, `ferrum-ui` с собственными тестами).
 - `cargo clippy --workspace --all-targets -- -D warnings` — чисто.
 - Оконные GPU-прогоны: DX11 (120 кадров), DX12 через WARP (60 кадров),
   `simple-3d` на DX11 (120 кадров + скриншот).

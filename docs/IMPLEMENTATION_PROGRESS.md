@@ -41,13 +41,13 @@ VERIFIED ON HARDWARE / BLOCKED.
 | P19 Platform Runtime | PARTIAL | Windows: окно/DPI — winit; iOS: BLOCKED (нет macOS) |
 | P20 Assets | TESTED | База + GLB-расширение |
 | P21 Serialization | TESTED | База 2.0.0 (+EntityIdOutOfRange) |
-| P22 Gameplay API | PARTIAL | ExtensionHost/RunContext; game-loop примеры |
+| P22 Gameplay API | TESTED | `ferrum-app`: AppConfig/App/Frame/FrameMetrics, окно и headless-цикл; ExtensionHost/RunContext |
 | P23 Build CLI | TESTED | `ferrum-build`: ProjectFile с секциями, выбор backend по цели, команды new/init/ci/engine/doctor, шаблоны 2d/3d/cross-platform |
 | P24 GitHub Actions cloud build | TESTED | Reusable workflow `ferrum-build.yml` + game template: Windows DX12/DX11, iOS Metal env, тесты, валидация ассетов, шейдеры, артефакты ZIP/IPA, опциональная подпись/релиз |
-| P25 Editor | PARTIAL | Существующий egui-editor; расширения — по остаточному времени |
-| P26 Profiling | PARTIAL | docs/PERFORMANCE.md (CPU/Facade); GPU-тайминги — где доступны |
-| P27 Diagnostics | PARTIAL | Типизированные ошибки с контекстом; единый код ошибок — по остаточному времени |
-| P28 Testing | IN PROGRESS | Новые тесты по этапам; workflow-валидация — локально (actionlint нет) |
+| P25 Editor | TESTED | Editor GUI (egui) поверх `EditorSession`; в ядре — перенос узлов, поиск, статистика документа |
+| P26 Profiling | TESTED | FrameMetrics (CPU-среднее, draws, vertices) в ferrum-app и debug `/stats`; PERFORMANCE.md с прогонами |
+| P27 Diagnostics | TESTED | Типизированные ошибки с контекстом; debug-протокол `/state`, `/stats`, `/command`, `/screenshot`; демо-гейты в CI |
+| P28 Testing | TESTED | Юнит/интеграционные/демо-гейты/fuzz/sanitizers (TESTING.md); criterion-бенчи рендера и частиц |
 | P29 Demo games | TESTED | simple-2d/simple-3d + headless-демо 2d/3d/net; новое `ferrum-demo-2d-particles` на собственном стеке (sprite batching + частицы) |
 | P30 Benchmarks | TESTED | docs/PERFORMANCE.md обновлён по факту прогонов |
 | P31 Documentation | IN PROGRESS | Все перечисленные документы создаются в этом цикле |
