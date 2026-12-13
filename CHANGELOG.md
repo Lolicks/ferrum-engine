@@ -7,6 +7,45 @@ breaking changes в публичном API Core — только в major-вер
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-13
+
+Additive-релиз: новые возможности поверх 2.0.0, публичный API не
+сломан.
+
+### Added
+
+- CPU software renderer `ferrum-render::software::SoftwareRenderer`:
+  полноценная растеризация без GPU — клиппинг по near-плоскости,
+  perspective-correct интерполяция, z-буфер, backface culling,
+  blend-режимы (Opaque/Mask/Blend/Additive), fog, затенение
+  Unlit/Flat/Phong; меши (indexed/instanced/skinned), `Camera3D`/`Camera2D`,
+  текстуры с мип-цепочкой и трилинейной фильтрацией, спрайты/батчи,
+  тайлмапы, битмап-шрифты, частицы, тени (`ShadowMap` + PCF) и
+  постобработка (tone mapping, bloom, FXAA, vignette, gamma).
+- `ferrum-app`: `Frame::software` (рендерер на каждый кадр, работает без
+  GPU) и `Frame::input` (`InputState`, события окна применяются до
+  колбэка); `App::input_mut()`, тип `FrameCallback`.
+- `ferrum-input`: колесо мыши (`on_mouse_wheel`/`mouse_wheel`), сброс
+  зажатых клавиш/кнопок при потере фокуса окна (`on_focus_lost`).
+- Демо `ferrum-demo-software-render`: настоящий 3D-кадр растеризатором
+  в PPM без GPU.
+- Бенчмарк `ferrum-render --bench software_render` (mesh draw, пост,
+  shadow map) и реальные цифры в `docs/PERFORMANCE.md`.
+
+### Fixed
+
+- `ferrum-app`: headless-прогон выбирал первый доступный GPU-backend
+  (DX11/DX12), который без окна не может создать поверхность; теперь в
+  headless-режиме всегда выбирается null-backend.
+- `ferrum-core`: `SceneDocument::stats()` не компилировался после
+  добавления полей `orphans`/`hidden` в `DocumentStats`.
+- Постобработка растеризатора ускорена в ~3.6× (720p: 1.28 с → 0.35 с):
+  гамма и tone map через 256-входные LUT, сепарабельный bloom,
+  предвычисленная luma для FXAA.
+- clippy `-D warnings` по всему workspace: циклы по индексам каналов,
+  производные `Default`/`impl` в `ferrum-ext-motion`, сложные типы в
+  `ferrum-app`/демо, `.err().expect()` в тестах.
+
 ## [2.0.0] - 2026-12-12
 
 Аудит-релиз: закрыты P0/P1 находки `docs/RELEASE_AUDIT.md`.

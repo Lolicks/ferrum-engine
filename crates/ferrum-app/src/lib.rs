@@ -202,10 +202,14 @@ pub struct RunSummary {
     pub metrics: FrameMetrics,
 }
 
+/// Per-frame user callback: draw into [`Frame`] or return an error
+/// string (which fails the run).
+pub type FrameCallback = dyn FnMut(&mut Frame<'_>) -> Result<(), String> + Send;
+
 /// The application runner. `run` consumes it.
 pub struct App {
     config: AppConfig,
-    on_frame: Box<dyn FnMut(&mut Frame<'_>) -> Result<(), String> + Send>,
+    on_frame: Box<FrameCallback>,
     window: Option<Window>,
     backend: Option<LoadedBackend>,
     surface: u64,
@@ -324,7 +328,14 @@ impl App {
 
     fn select(&self) -> Result<LoadedBackend, String> {
         let kinds = if self.config.backends.is_empty() {
-            preferred_kinds()
+            // Headless runs have no window/surface: the null backend is
+            // the only one that can create an offscreen surface, so it
+            // must win over GPU backends that may also be present.
+            if self.config.headless {
+                vec![KIND_NULL]
+            } else {
+                preferred_kinds()
+            }
         } else {
             self.config.backends.clone()
         };
@@ -598,7 +609,8 @@ mod tests {
         let summary = app.run_headless().expect("headless run").expect("summary");
         assert_eq!(summary.frames, 3);
         assert_eq!(clears.load(std::sync::atomic::Ordering::SeqCst), 3);
-        assert!(summary.backend_kind != 0);
+        // Headless runs always use the null backend (kind 0).
+        assert_eq!(summary.backend_kind, KIND_NULL);
     }
 
     #[test]
@@ -609,7 +621,7 @@ mod tests {
         config.backends = vec![u32::MAX];
         config.backend_dirs = vec!["definitely/missing/dir".into()];
         let app = App::new(config, |_| Ok(()));
-        let err = app.run_headless().err().expect("error");
+        let err = app.run_headless().expect_err("missing backend must fail");
         assert!(
             err.to_string().contains("backend selection failed"),
             "{err}"
@@ -624,7 +636,9 @@ mod tests {
         }
         let config = AppConfig::new("fail", 64, 64).with_frames(5).headless();
         let app = App::new(config, |_| Err("boom".into()));
-        let err = app.run_headless().err().expect("error");
+        let err = app
+            .run_headless()
+            .expect_err("callback error must fail the run");
         assert!(err.to_string().contains("boom"), "{err}");
     }
 }

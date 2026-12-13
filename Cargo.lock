@@ -741,7 +741,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "engine-mcp"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -779,11 +779,11 @@ dependencies = [
 
 [[package]]
 name = "ferrum-alloc"
-version = "2.0.0"
+version = "2.1.0"
 
 [[package]]
 name = "ferrum-app"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ferrum-facade",
  "ferrum-input",
@@ -795,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-assets"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ferrum-jobs",
  "flate2",
@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-audio"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "cpal",
  "ferrum-assets",
@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-backend-dx11"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ferrum-facade",
  "windows 0.62.2",
@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-backend-dx12"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ferrum-facade",
  "windows 0.62.2",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-backend-null"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "criterion",
  "ferrum-facade",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-backend-opengl"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ferrum-facade",
  "glow",
@@ -848,7 +848,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-backend-vulkan"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ash",
  "ash-window",
@@ -859,14 +859,14 @@ dependencies = [
 
 [[package]]
 name = "ferrum-build"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ferrum-assets",
 ]
 
 [[package]]
 name = "ferrum-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ferrum-alloc",
  "ferrum-ecs",
@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-debug-protocol"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ferrum-alloc",
  "serde_json",
@@ -884,7 +884,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-ecs"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "criterion",
  "ferrum-ecs-macros",
@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-ecs-macros"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -905,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-example-headless"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ferrum-alloc",
  "ferrum-core",
@@ -946,25 +946,25 @@ dependencies = [
 
 [[package]]
 name = "ferrum-extension-api"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ferrum-core",
 ]
 
 [[package]]
 name = "ferrum-facade"
-version = "2.0.0"
+version = "2.1.0"
 
 [[package]]
 name = "ferrum-input"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "winit",
 ]
 
 [[package]]
 name = "ferrum-jobs"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "criterion",
  "crossbeam-deque",
@@ -972,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-math"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "criterion",
  "glam",
@@ -981,7 +981,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-particles"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "criterion",
  "ferrum-math",
@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-render"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "criterion",
  "ferrum-assets",
@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-runtime"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ferrum-facade",
  "libloading",
@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-serialization"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "criterion",
  "ferrum-core",
@@ -1019,25 +1019,25 @@ dependencies = [
 
 [[package]]
 name = "ferrum-shader"
-version = "2.0.0"
+version = "2.1.0"
 
 [[package]]
 name = "ferrum-test-utils"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ferrum-alloc",
 ]
 
 [[package]]
 name = "ferrum-text"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ttf-parser",
 ]
 
 [[package]]
 name = "ferrum-ui"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ferrum-input",
  "ferrum-text",
@@ -1045,7 +1045,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-window"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ferrum-facade",
  "raw-window-handle",

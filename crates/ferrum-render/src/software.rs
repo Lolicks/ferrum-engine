@@ -2132,13 +2132,13 @@ impl SoftwareRenderer {
                     if contrast > 40.0 {
                         let mut avg = [0u32; 3];
                         for ni in [i - w, i + w, i + 1, i - 1] {
-                            for c in 0..3 {
-                                avg[c] += src[ni * 4 + c] as u32;
+                            for (c, sum) in avg.iter_mut().enumerate() {
+                                *sum += src[ni * 4 + c] as u32;
                             }
                         }
-                        for c in 0..3 {
+                        for (c, sum) in avg.iter().enumerate() {
                             let o = i * 4 + c;
-                            self.fb.color[o] = ((src[o] as u32 * 2 + avg[c] / 4) / 3) as u8;
+                            self.fb.color[o] = ((src[o] as u32 * 2 + sum / 4) / 3) as u8;
                         }
                     }
                 }
@@ -2154,13 +2154,12 @@ impl SoftwareRenderer {
                 let dy = y as f32 - cy;
                 let dy2 = dy * dy;
                 let row = y * w;
-                for x in 0..w {
-                    let r = (dx2[x] + dy2).sqrt() / max_r;
+                for (x, dx_sq) in dx2.iter().enumerate() {
+                    let r = (dx_sq + dy2).sqrt() / max_r;
                     let darken = 1.0 - fx.vignette * r * r;
                     let i = (row + x) * 4;
-                    for c in 0..3 {
-                        self.fb.color[i + c] =
-                            (self.fb.color[i + c] as f32 * darken).clamp(0.0, 255.0) as u8;
+                    for px in &mut self.fb.color[i..i + 3] {
+                        *px = (*px as f32 * darken).clamp(0.0, 255.0) as u8;
                     }
                 }
             }
@@ -2373,8 +2372,8 @@ pub fn draw_mesh_shadowed(
         let facing = -Vec3::from(shaded.vertices[idx[0]].normal).dot(light_dir);
         if shadow.visibility([world.x, world.y, world.z]) < 0.5 && facing > 0.0 {
             for &i in &idx {
-                for c in 0..3 {
-                    shaded.vertices[i].color[c] *= 0.45;
+                for c in &mut shaded.vertices[i].color[..3] {
+                    *c *= 0.45;
                 }
             }
         }

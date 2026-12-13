@@ -138,25 +138,19 @@ fn normalize_quat(q: &mut [f32]) {
     }
 }
 
+/// One node's local TRS: translation, rotation quaternion (xyzw), scale.
+pub type NodeTrs = ([f32; 3], [f32; 4], [f32; 3]);
+
 /// Per-node local transform pose (TRS), evaluated from a clip.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Pose {
     /// node -> (translation, rotation quat xyzw, scale)
-    pub nodes: HashMap<usize, ([f32; 3], [f32; 4], [f32; 3])>,
+    pub nodes: HashMap<usize, NodeTrs>,
     pub weights: HashMap<usize, Vec<f32>>,
 }
 
-impl Default for Pose {
-    fn default() -> Self {
-        Self {
-            nodes: HashMap::new(),
-            weights: HashMap::new(),
-        }
-    }
-}
-
 impl Pose {
-    pub fn node(&mut self, node: usize) -> &mut ([f32; 3], [f32; 4], [f32; 3]) {
+    pub fn node(&mut self, node: usize) -> &mut NodeTrs {
         self.nodes
             .entry(node)
             .or_insert(([0.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3]))

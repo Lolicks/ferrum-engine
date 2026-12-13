@@ -17,11 +17,15 @@ use ferrum_render::{
     Texture, ToneMap,
 };
 
+/// One cube face: normal plus three corners `a`, `b`, `c` (the fourth is
+/// `a + c - b`).
+type Face = ([f32; 3], [f32; 3], [f32; 3], [f32; 3]);
+
 /// Axis-aligned cube mesh centered at the origin.
 fn cube_mesh(half: f32) -> Mesh {
     let mut vertices = Vec::with_capacity(24);
     let mut indices = Vec::with_capacity(36);
-    let faces: [([f32; 3], [f32; 3], [f32; 3], [f32; 3]); 6] = [
+    let faces: [Face; 6] = [
         (
             [0.0, 0.0, -1.0],
             [-1.0, -1.0, -1.0],
