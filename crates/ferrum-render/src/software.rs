@@ -831,6 +831,7 @@ impl<'a> Rasterizer<'a> {
                                 let p0 = b0 * iw[0] / sum;
                                 let p1 = b1 * iw[1] / sum;
                                 let p2 = b2 * iw[2] / sum;
+                                self.stats.fragments += 1;
                                 self.shade_and_write(
                                     idx,
                                     z,
@@ -842,6 +843,8 @@ impl<'a> Rasterizer<'a> {
                                     lod_step,
                                 );
                             }
+                        } else {
+                            self.stats.depth_rejected += 1;
                         }
                     }
                 }
@@ -1068,9 +1071,9 @@ impl Mesh {
 pub struct MeshDraw<'a> {
     pub model: Mat4,
     pub texture: Option<&'a Texture>,
-    /// Optional second texture multiplied over the base color
-    /// (lightmaps baked into a UV2 channel are approximated by the same
-    /// UV set when only one is available).
+    /// Reserved: a second texture for baked lightmaps. The software
+    /// rasterizer does not apply it yet (no UV2 channel in the vertex
+    /// format); GPU backends may use it.
     pub lightmap: Option<&'a Texture>,
     pub sampler: Sampler,
     pub state: DrawState,
@@ -1487,8 +1490,9 @@ pub enum QualityProfile {
     High,
 }
 
-/// Concrete knobs a [`QualityProfile`] expands to (`Custom` = start
-/// from [`QualityProfile::Balanced`] and tune the fields).
+/// Concrete knobs a [`QualityProfile`] expands to. These are hints for
+/// the game (resolution, budgets, LOD); the renderer itself does not read
+/// them - a game applies them to its own scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct QualitySettings {
     pub width: u32,
@@ -2166,7 +2170,7 @@ pub struct PostFx {
     /// Bloom strength (0 = off): bright-pass + blur added back.
     pub bloom: f32,
     pub bloom_threshold: f32,
-    /// FXAA-style edge smoothing.
+    /// FXAA-lite edge smoothing (luma-contrast blend, not full FXAA).
     pub fxaa: bool,
     /// Vignette darkening at the corners.
     pub vignette: f32,
@@ -2864,6 +2868,29 @@ mod tests {
         let center = renderer.framebuffer().pixel(32, 32);
         assert_eq!(center, [255, 255, 255, 255]);
         assert!(renderer.stats().triangles >= 2);
+    }
+
+    #[test]
+    fn stats_count_fragments_and_depth_rejections() {
+        let mut fb = Framebuffer::new(8, 8);
+        fb.clear([0, 0, 0, 255]);
+        let mut r = Rasterizer::new(&mut fb);
+        r.set_state(DrawState::default());
+        // Two identical triangles: the second one is fully depth-rejected.
+        let v = |x: f32, y: f32| {
+            let mut c = ClipVertex::new([x, y, 0.25, 1.0]);
+            c.uv = [0.0, 0.0];
+            c
+        };
+        r.draw_triangle(v(-0.5, -0.5), v(0.5, -0.5), v(0.5, 0.5));
+        let after_first = r.stats();
+        r.draw_triangle(v(-0.5, -0.5), v(0.5, -0.5), v(0.5, 0.5));
+        let after_second = r.stats();
+        assert!(after_first.fragments > 0, "fragments must be counted");
+        assert_eq!(
+            after_second.depth_rejected, after_first.fragments,
+            "the identical second triangle is depth-rejected"
+        );
     }
 
     #[test]

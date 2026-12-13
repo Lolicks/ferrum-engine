@@ -337,7 +337,8 @@ pub struct Emitter {
     pub texture: u64,
     /// Continuous spawn rate (particles/second).
     pub rate: f32,
-    /// Extra particles spawned on `burst()`.
+    /// Count used by an explicit `ParticleSystem::burst` call (it is not
+    /// spawned automatically when the emitter starts).
     pub burst: u32,
     pub speed: (f32, f32),
     pub lifetime: (f32, f32),
@@ -634,14 +635,16 @@ impl EffectDesc {
         let mut system = ParticleSystem::new(capacity, seed);
         for desc in &self.emitters {
             system.add_emitter(desc.to_emitter());
+            // Forces are global to the system: two emitters with the same
+            // gravity must not apply it twice.
             if desc.gravity != [0.0; 3] {
-                system.forces.push(Force::Gravity(Vec3::new(
-                    desc.gravity[0],
-                    desc.gravity[1],
-                    desc.gravity[2],
-                )));
+                let gravity =
+                    Force::Gravity(Vec3::new(desc.gravity[0], desc.gravity[1], desc.gravity[2]));
+                if !system.forces.contains(&gravity) {
+                    system.forces.push(gravity);
+                }
             }
-            if desc.drag > 0.0 {
+            if desc.drag > 0.0 && !system.forces.contains(&Force::Drag(desc.drag)) {
                 system.forces.push(Force::Drag(desc.drag));
             }
         }
@@ -851,6 +854,24 @@ mod tests {
         let mut system = desc.instantiate(128, 11);
         assert_eq!(system.emitters.len(), 2);
         assert_eq!(system.forces.len(), 3, "gravity+drag, gravity");
+        // Два эмиттера с одинаковой гравитацией не должны применять её дважды.
+        let same = EffectDesc {
+            name: "twins".into(),
+            emitters: vec![
+                EmitterDesc {
+                    gravity: [0.0, -9.8, 0.0],
+                    drag: 0.5,
+                    ..EmitterDesc::default()
+                },
+                EmitterDesc {
+                    gravity: [0.0, -9.8, 0.0],
+                    drag: 0.5,
+                    ..EmitterDesc::default()
+                },
+            ],
+        };
+        let deduped = same.instantiate(64, 3);
+        assert_eq!(deduped.forces.len(), 2, "gravity and drag deduplicated");
         system.burst(0, 30);
         assert_eq!(system.live_count(), 30);
         let e = &system.emitters[0];

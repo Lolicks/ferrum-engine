@@ -4,7 +4,9 @@
 use ferrum_ecs::{Component, World};
 use ferrum_input::InputState;
 use ferrum_math::Vec3;
-use ferrum_serialization::{BinReader, BinWriter, ComponentRegistry, LoadError, ReadError, load_scene};
+use ferrum_serialization::{
+    BinReader, BinWriter, ComponentRegistry, LoadError, ReadError, load_scene,
+};
 
 use crate::save::SaveFile;
 use crate::ui::Hud;
@@ -57,7 +59,11 @@ scene_component!(
         w.write_f32(c.0.y);
         w.write_f32(c.0.z);
     },
-    |r: &mut BinReader| Ok(Position(Vec3::new(r.read_f32()?, r.read_f32()?, r.read_f32()?)))
+    |r: &mut BinReader| Ok(Position(Vec3::new(
+        r.read_f32()?,
+        r.read_f32()?,
+        r.read_f32()?
+    )))
 );
 scene_component!(
     Velocity,
@@ -66,10 +72,17 @@ scene_component!(
         w.write_f32(c.0.y);
         w.write_f32(c.0.z);
     },
-    |r: &mut BinReader| Ok(Velocity(Vec3::new(r.read_f32()?, r.read_f32()?, r.read_f32()?)))
+    |r: &mut BinReader| Ok(Velocity(Vec3::new(
+        r.read_f32()?,
+        r.read_f32()?,
+        r.read_f32()?
+    )))
 );
-scene_component!(Player, |_c: &Player, _w: &mut BinWriter| {}, |_r: &mut
-    BinReader| Ok(Player));
+scene_component!(
+    Player,
+    |_c: &Player, _w: &mut BinWriter| {},
+    |_r: &mut BinReader| Ok(Player)
+);
 scene_component!(
     Collectible,
     |c: &Collectible, w: &mut BinWriter| w.write_u32(c.score),
@@ -114,9 +127,9 @@ pub fn parse_project_toml(text: &str) -> Result<GameConfig, String> {
         match key {
             "entry_scene" => config.entry_scene = value.to_string(),
             "max_frames" => {
-                config.max_frames = value
-                    .parse()
-                    .map_err(|_| format!("ferrum.toml:{}: max_frames is not a number", line_no + 1))?;
+                config.max_frames = value.parse().map_err(|_| {
+                    format!("ferrum.toml:{}: max_frames is not a number", line_no + 1)
+                })?;
             }
             _ => {}
         }

@@ -468,7 +468,10 @@ impl Drop for JobSystem {
         self.shutdown.store(true, Ordering::SeqCst);
         if let Ok(mut handles) = self.handles.lock() {
             for h in handles.drain(..) {
-                let _ = h.join();
+                // Паника воркера не должна теряться молча при завершении.
+                if h.join().is_err() {
+                    eprintln!("ferrum-jobs: a worker thread panicked during shutdown");
+                }
             }
         }
     }

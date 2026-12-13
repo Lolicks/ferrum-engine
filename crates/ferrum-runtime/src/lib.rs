@@ -26,6 +26,12 @@ pub enum LoadError {
     NullVTable {
         path: PathBuf,
     },
+    /// The vtable has a null function pointer (the facade contract says
+    /// every field is non-null; a null one would be UB on first call).
+    NullVTableField {
+        path: PathBuf,
+        field: &'static str,
+    },
     AbiMismatch {
         path: PathBuf,
         found: u32,
@@ -50,6 +56,11 @@ impl std::fmt::Display for LoadError {
             Self::NullVTable { path } => {
                 write!(f, "{}: entry returned null vtable", path.display())
             }
+            Self::NullVTableField { path, field } => write!(
+                f,
+                "{}: vtable field `{field}` is null (facade contract violated)",
+                path.display()
+            ),
             Self::AbiMismatch {
                 path,
                 found,
@@ -291,6 +302,54 @@ impl Drop for LoadedBackend {
 }
 
 /// Имя файла библиотеки backend'а для текущей платформы.
+/// Name of the first null function pointer in the vtable, if any.
+fn null_vtable_field(v: &BackendVTable) -> Option<&'static str> {
+    // Функциональные указатели приводятся к сырому указателю и проверяются
+    // на null: так покрываются все поля таблицы без дублирования списка.
+    macro_rules! check {
+        ($($field:ident),* $(,)?) => {
+            $(
+                {
+                    let p = v.$field as *const ();
+                    if p.is_null() {
+                        return Some(stringify!($field));
+                    }
+                }
+            )*
+        };
+    }
+    check!(
+        get_info,
+        get_stats,
+        create_surface,
+        destroy_surface,
+        create_buffer,
+        destroy_buffer,
+        buffer_upload,
+        create_pipeline,
+        destroy_pipeline,
+        begin_frame,
+        end_frame,
+        clear,
+        bind_pipeline,
+        bind_vertex_buffer,
+        draw_arrays,
+        draw_instanced,
+        shutdown,
+        create_texture_2d,
+        destroy_texture,
+        create_sampler,
+        destroy_sampler,
+        bind_texture,
+        bind_index_buffer,
+        draw_indexed,
+        draw_indexed_instanced,
+        resize_surface,
+        set_viewport,
+    );
+    None
+}
+
 pub fn library_filename(kind: u32) -> String {
     let base = match kind {
         KIND_NULL => "ferrum_backend_null",
@@ -337,6 +396,14 @@ pub fn load_backend(path: &Path) -> Result<LoadedBackend, LoadError> {
     }
     // SAFETY: backend вернул статическую таблицу по контракту фасада.
     let vtable = unsafe { &*vtable_ptr };
+    // Контракт фасада: все поля ненулевые. Нарушение иначе дало бы UB на
+    // первом вызове, поэтому проверяем до вызова get_info.
+    if let Some(field) = null_vtable_field(vtable) {
+        return Err(LoadError::NullVTableField {
+            path: path.to_path_buf(),
+            field,
+        });
+    }
     let mut info = BackendInfo::default();
     let code = unsafe { (vtable.get_info)(&mut info) };
     if code != ERR_OK {
@@ -448,6 +515,55 @@ pub fn select_backend(dirs: &[PathBuf], priority: &[u32]) -> Result<BackendSelec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn null_vtable_field_is_detected() {
+        use ferrum_facade::*;
+        // Полная таблица (все слоты заполнены заглушками) проходит проверку.
+        let full = BackendVTable {
+            get_info: |info: *mut BackendInfo| {
+                unsafe { *info = BackendInfo::default() };
+                ERR_OK
+            },
+            get_stats: stub_get_stats,
+            create_surface: stub_create_surface,
+            destroy_surface: |_s: u64| ERR_UNSUPPORTED,
+            create_buffer: stub_create_buffer,
+            destroy_buffer: |_b: u64| ERR_UNSUPPORTED,
+            buffer_upload: stub_buffer_upload,
+            create_pipeline: stub_create_pipeline,
+            destroy_pipeline: stub_destroy_pipeline,
+            begin_frame: |_s: u64| ERR_UNSUPPORTED,
+            end_frame: |_s: u64| ERR_UNSUPPORTED,
+            clear: |_s: u64, _r: f32, _g: f32, _b: f32, _a: f32| ERR_UNSUPPORTED,
+            bind_pipeline: |_p: u64| ERR_UNSUPPORTED,
+            bind_vertex_buffer: stub_bind_vertex_buffer,
+            draw_arrays: |_s: u64, _f: u32, _c: u32| ERR_UNSUPPORTED,
+            draw_instanced: stub_draw_instanced,
+            shutdown: stub_shutdown,
+            create_texture_2d: stub_create_texture_2d,
+            destroy_texture: stub_destroy_texture,
+            create_sampler: stub_create_sampler,
+            destroy_sampler: stub_destroy_sampler,
+            bind_texture: stub_bind_texture,
+            bind_index_buffer: stub_bind_index_buffer,
+            draw_indexed: stub_draw_indexed,
+            draw_indexed_instanced: stub_draw_indexed_instanced,
+            resize_surface: stub_resize_surface,
+            set_viewport: stub_set_viewport,
+        };
+        assert_eq!(null_vtable_field(&full), None);
+        // Нулевой обязательный указатель называется ошибкой, а не UB.
+        let broken = BackendVTable {
+            draw_arrays: unsafe {
+                std::mem::transmute::<*const (), unsafe extern "C" fn(u64, u32, u32) -> i32>(
+                    std::ptr::null(),
+                )
+            },
+            ..full
+        };
+        assert_eq!(null_vtable_field(&broken), Some("draw_arrays"));
+    }
 
     #[test]
     fn library_filenames_match_platform_conventions() {

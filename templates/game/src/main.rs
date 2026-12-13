@@ -21,8 +21,11 @@ fn main() {
     game.restore(&save::SaveFile::load(&save_path));
 
     let mut input = InputState::new(InputMap::new());
-    let mut fixed = FixedLoop::new(Duration::from_secs_f64(1.0 / 60.0), Duration::from_millis(250))
-        .with_max_steps(8);
+    let mut fixed = FixedLoop::new(
+        Duration::from_secs_f64(1.0 / 60.0),
+        Duration::from_millis(250),
+    )
+    .with_max_steps(8);
     let frame_dt = Duration::from_secs_f64(1.0 / 60.0);
     let mut hud = Hud::default();
 
@@ -39,7 +42,10 @@ fn main() {
             }
         }
         if frame % 60 == 0 {
-            let _ = save::SaveFile::from_game(&game).save(&save_path);
+            // Autosave: a failure must be visible, not silently dropped.
+            if let Err(e) = save::SaveFile::from_game(&game).save(&save_path) {
+                eprintln!("autosave failed: {e}");
+            }
         }
     }
     if let Err(e) = save::SaveFile::from_game(&game).save(&save_path) {

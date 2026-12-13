@@ -47,7 +47,10 @@ impl SaveFile {
             Ok(v) => {
                 let version = v.get("version").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
                 if version == 0 || version > SAVE_VERSION {
-                    eprintln!("save {} has unsupported version {version}; starting fresh", path.display());
+                    eprintln!(
+                        "save {} has unsupported version {version}; starting fresh",
+                        path.display()
+                    );
                     return Self {
                         version: SAVE_VERSION,
                         ..Self::default()

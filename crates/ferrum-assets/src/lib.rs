@@ -2456,11 +2456,14 @@ impl AssetRegistry {
                 });
             });
         }
+        // Задача гарантированно завершилась до выхода из scope, но паника
+        // внутри импорта не должна ронять вызывающего: это данные с диска,
+        // а не инвариант движка.
         let result = slot
             .lock()
-            .unwrap()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
-            .expect("job must produce a result");
+            .unwrap_or_else(|| Err(AssetError::Decode("asset import job panicked".into())));
         let asset = result?;
         let stamp = file_stamp(Path::new(path));
         if let Some(entry) = self.entries.get_mut(&id) {
@@ -2564,6 +2567,10 @@ pub struct StreamingAssetLoader {
     states: HashMap<LoadTicket, LoadState>,
     tokens: HashMap<LoadTicket, ferrum_jobs::CancellationToken>,
     ticket_asset: HashMap<LoadTicket, AssetId>,
+    /// Terminal state of released tickets (bounded ring of the last few),
+    /// so `state()` still answers right after a ticket is released.
+    finished: HashMap<LoadTicket, LoadState>,
+    finished_order: std::collections::VecDeque<LoadTicket>,
     next_ticket: u64,
 }
 
@@ -2606,7 +2613,25 @@ impl StreamingAssetLoader {
             states: HashMap::new(),
             tokens: HashMap::new(),
             ticket_asset: HashMap::new(),
+            finished: HashMap::new(),
+            finished_order: std::collections::VecDeque::new(),
             next_ticket: 1,
+        }
+    }
+
+    /// Record a terminal state and release the ticket's bookkeeping.
+    /// The last [`FINISHED_MEMORY`] terminal states stay queryable.
+    fn finish(&mut self, ticket: LoadTicket, state: LoadState) {
+        const FINISHED_MEMORY: usize = 64;
+        self.states.remove(&ticket);
+        self.tokens.remove(&ticket);
+        self.ticket_asset.remove(&ticket);
+        self.finished.insert(ticket, state);
+        self.finished_order.push_back(ticket);
+        while self.finished_order.len() > FINISHED_MEMORY {
+            if let Some(old) = self.finished_order.pop_front() {
+                self.finished.remove(&old);
+            }
         }
     }
 
@@ -2648,13 +2673,19 @@ impl StreamingAssetLoader {
         (ticket, asset)
     }
 
+    /// State of a ticket. Terminal tickets are released from the internal
+    /// maps after `poll`; the returned terminal state is remembered here
+    /// so it is still reported once after release.
     pub fn state(&self, ticket: LoadTicket) -> Option<LoadState> {
         if let Some(token) = self.tokens.get(&ticket) {
             if token.is_cancelled() {
                 return Some(LoadState::Cancelled);
             }
         }
-        self.states.get(&ticket).cloned()
+        if let Some(state) = self.states.get(&ticket) {
+            return Some(state.clone());
+        }
+        self.finished.get(&ticket).cloned()
     }
 
     /// Request cancellation of a queued/loading ticket. Returns false for
@@ -2685,17 +2716,17 @@ impl StreamingAssetLoader {
                     }
                 }
                 DoneMsg::Cancelled(ticket) => {
-                    self.states.insert(ticket, LoadState::Cancelled);
+                    self.finish(ticket, LoadState::Cancelled);
                     completed += 1;
                 }
                 DoneMsg::Finished(ticket, result) => {
                     let cancelled = self.tokens.get(&ticket).is_some_and(|t| t.is_cancelled());
                     if cancelled {
-                        self.states.insert(ticket, LoadState::Cancelled);
+                        self.finish(ticket, LoadState::Cancelled);
                         completed += 1;
                         continue;
                     }
-                    match (result, self.ticket_asset.get(&ticket).copied()) {
+                    let state = match (result, self.ticket_asset.get(&ticket).copied()) {
                         (Ok(asset), Some(asset_id)) => {
                             if let Some(path) = self.registry.path_of(asset_id).map(str::to_string)
                             {
@@ -2705,16 +2736,12 @@ impl StreamingAssetLoader {
                                     entry.stamp = stamp;
                                 }
                             }
-                            self.states.insert(ticket, LoadState::Ready(asset_id));
+                            LoadState::Ready(asset_id)
                         }
-                        (Ok(_), None) => {
-                            self.states
-                                .insert(ticket, LoadState::Failed("unknown ticket".into()));
-                        }
-                        (Err(e), _) => {
-                            self.states.insert(ticket, LoadState::Failed(e.to_string()));
-                        }
-                    }
+                        (Ok(_), None) => LoadState::Failed("unknown ticket".into()),
+                        (Err(e), _) => LoadState::Failed(e.to_string()),
+                    };
+                    self.finish(ticket, state);
                     completed += 1;
                 }
             }
@@ -3446,6 +3473,11 @@ mod tests {
             other => panic!("expected streamed mesh, got {other:?}"),
         }
         assert_eq!(loader.pending_count(), 0);
+        // Bookkeeping of the finished ticket is released, but its terminal
+        // state stays queryable (short memory of finished tickets).
+        assert_eq!(loader.states.len(), 0);
+        assert_eq!(loader.tokens.len(), 0);
+        assert!(matches!(loader.state(ticket), Some(LoadState::Ready(_))));
         loader.shutdown();
         let _ = std::fs::remove_file(&path);
     }
