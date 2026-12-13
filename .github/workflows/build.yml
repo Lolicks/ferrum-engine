@@ -52,12 +52,35 @@ jobs:
           cargo run -p ferrum-example-headless --bin ferrum-demo-3d
           cargo run -p ferrum-example-headless --bin ferrum-demo-net
           cargo run -p ferrum-example-headless --bin ferrum-demo-2d-particles
+      - name: Build runnable executables (release)
+        run: |
+          cargo build --release -p ferrum-example-headless --bins
+          cargo build --release --manifest-path games/simple-2d/Cargo.toml
+          cargo build --release --manifest-path games/simple-3d/Cargo.toml
       - name: Upload backend artifacts
         uses: actions/upload-artifact@v4
         with:
           name: backends-windows
           path: |
             target/release/*ferrum_backend*
+          if-no-files-found: warn
+      - name: Upload engine executables
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-windows
+          # Self-contained CPU demos (no backend DLL needed) plus the GPU
+          # games that load the backend DLLs from the same directory.
+          path: |
+            target/release/ferrum-demo-software-window.exe
+            target/release/ferrum-demo-software-render.exe
+            target/release/ferrum-demo-2d.exe
+            target/release/ferrum-demo-3d.exe
+            target/release/ferrum-demo-net.exe
+            target/release/ferrum-demo-2d-particles.exe
+            target/release/ferrum-example-headless.exe
+            target/release/ferrum-demo-gpu.exe
+            games/simple-2d/target/release/simple-2d-game.exe
+            games/simple-3d/target/release/simple-3d-game.exe
           if-no-files-found: warn
 
   lint:
