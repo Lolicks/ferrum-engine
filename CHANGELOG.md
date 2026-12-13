@@ -7,6 +7,50 @@ breaking changes в публичном API Core — только в major-вер
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-14
+
+Patch-релиз: исправления корректности и оптимизации Software Renderer,
+найденные при разработке внешней игры на публичном API.
+
+### Fixed
+
+- `ferrum-render`: 2D-спрайты передавали пиксельные координаты как
+  clip-space (спрайт отсекался) и треугольники с отрицательной площадью
+  (y-down экран) молча не растеризовались. Теперь пиксели переводятся
+  в NDC через viewport, а при выключенном cull растеризуется любая
+  намотка; регрессионные тесты.
+- `ferrum-ext-physics`: плоскость больше не раздувает ячейку spatial
+  hash broadphase до всего мира (иначе снова O(n²)); тест.
+- `ferrum-app`: неизвестное значение `FERRUM_GAME_BACKEND` даёт явную
+  ошибку выбора backend'а вместо молчаливого null; doc ссылается на
+  `renderer_from_env`.
+- `ferrum-assets`: `request_load` не паникует при панике задачи импорта
+  (типизированная ошибка); `StreamingAssetLoader` освобождает
+  терминальные тикеты (states/tokens/ticket_asset), сохраняя
+  последние 64 состояния доступными через `state()`.
+- `ferrum-particles`: силы из нескольких эмиттеров дедуплицируются
+  (гравитация не применяется дважды); doc `Emitter::burst` соответствует
+  поведению.
+- `ferrum-jobs`: паника воркера при завершении сообщается, а не
+  теряется.
+- `ferrum-runtime`: `load_backend` проверяет, что все слоты vtable
+  ненулевые до первого вызова (иначе UB), новый
+  `LoadError::NullVTableField`.
+- `ferrum-render`: `SoftwareStats::fragments`/`depth_rejected` реально
+  заполняются; doc-расхождения (`MeshDraw::lightmap`, `QualitySettings`,
+  FXAA-lite) исправлены.
+- `templates/game`: ошибка автосохранения выводится; шаблон
+  соответствует `cargo fmt`.
+
+### Changed
+
+- `ferrum-render` (Software Renderer, горячий путь): без клонирования
+  текстур в `mip_chain`/`sample_texture`/`draw_batch`; без лишнего прохода
+  и `normalize` в `draw_skybox`; без клона меша и мёртвого `mvp` в
+  `draw_mesh_shadowed`; свет нормализуется один раз на кадр, целочисленный
+  `powi_fast` вместо `powf`; fast path в `clip_polygon`; FXAA без клона
+  кадра; виньетка без `sqrt` на пиксель.
+
 ## [2.2.0] - 2026-12-13
 
 Windows-first итерация: Software Renderer стал полноценным runtime,
