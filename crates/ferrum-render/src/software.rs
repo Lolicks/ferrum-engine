@@ -1372,8 +1372,6 @@ pub struct SoftwareLodLevel {
     pub mesh_index: usize,
 }
 
-/// LOD ladder for one object, sorted by distance.
-#[derive(Debug, Clone, Default, PartialEq)]
 /// Quality preset for the CPU renderer. Low-End targets weak CPUs
 /// (e.g. Intel i3-2310M): small resolution, cheap lighting and effect
 /// budgets. Presets never clamp a GPU backend: they are applied by the
