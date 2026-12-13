@@ -68,6 +68,19 @@ VM-окружение шумное: относитесь к значениям �
 (16.7 ms), но масштабируется квадратично — для тысяч тел нужен
 spatial hash/grid (запланировано, не заявлено выполненным).
 
+### Рендер/частицы (добавлено, цифры заполняются прогоном CI job `bench`)
+
+| Бенч | Что измеряет | Медиана |
+|---|---|---|
+| `render/sprite_prepare_4_textures/{1000,10000}` | группировка спрайтов по 4 текстурам + геометрия | — |
+| `render/sprite_prepare_4000_textures` | худший случай: 4000 текстур на 4000 спрайтов | — |
+| `particles/update_10k` | шаг 10k частиц с силами и кривыми | — |
+| `particles/to_sprites_10k` | конвертация живых частиц в спрайты | — |
+
+Значения намеренно не выдуманы: таблица заполняется из прогона
+`cargo bench -p ferrum-render --bench sprite_batch` и
+`cargo bench -p ferrum-particles --bench particle_step`.
+
 ## Не измерено в этом цикле
 
 - Холодный старт (инициализация + первый кадр): в бюджете нет цифры —
@@ -87,6 +100,8 @@ cargo bench -p ferrum-math --bench batch -- --sample-size 20 --measurement-time 
 cargo bench -p ferrum-backend-null --bench facade_overhead -- --sample-size 20 --measurement-time 3 --warm-up-time 1
 cargo bench -p ferrum-serialization --bench serialization_roundtrip -- --sample-size 20 --measurement-time 3 --warm-up-time 1
 cargo bench -p ferrum-ext-physics --bench physics_step -- --sample-size 20 --measurement-time 3 --warm-up-time 1
+cargo bench -p ferrum-render --bench sprite_batch -- --sample-size 20 --measurement-time 3 --warm-up-time 1
+cargo bench -p ferrum-particles --bench particle_step -- --sample-size 20 --measurement-time 3 --warm-up-time 1
 ```
 
 (Точечные `--bench <name>` обязательны: глобальные criterion-флаги

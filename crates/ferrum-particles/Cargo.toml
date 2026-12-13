@@ -8,3 +8,10 @@ description = "Particle system: pooled simulation, emitters, lifetime curves and
 [dependencies]
 ferrum-render = { path = "../ferrum-render" }
 ferrum-math = { path = "../ferrum-math" }
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "particle_step"
+harness = false
