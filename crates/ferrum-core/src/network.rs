@@ -1112,7 +1112,9 @@ mod tests {
         pump_until(|| !receiver.poll().is_empty());
         assert_eq!(receiver.stats().peers, 2, "third address must be dropped");
         // A tracked peer keeps working after the cap is reached.
-        senders[0].send_to(&[1u8, 0, 0, 0, b'y'], recv_addr).unwrap();
+        senders[0]
+            .send_to(&[1u8, 0, 0, 0, b'y'], recv_addr)
+            .unwrap();
         let mut got = false;
         pump_until(|| {
             for ev in receiver.poll() {

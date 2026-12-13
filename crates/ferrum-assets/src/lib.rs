@@ -312,7 +312,9 @@ pub fn parse_obj_text_limited(text: &str, max_elements: usize) -> Result<MeshDat
     let mut corners: Vec<[u32; 3]> = Vec::new();
     let decode = |m: &str| AssetError::Decode(m.to_string());
     let over_limit = |what: &str| {
-        AssetError::Decode(format!("OBJ {what} exceeds the {max_elements}-element limit"))
+        AssetError::Decode(format!(
+            "OBJ {what} exceeds the {max_elements}-element limit"
+        ))
     };
     for (lineno, raw_line) in text.lines().enumerate() {
         let line = raw_line.trim();
@@ -2875,11 +2877,8 @@ mod tests {
         let err = parse_obj_text_limited("v 0 0 0\nv 1 0 0\nv 1 1 0\n", 2).unwrap_err();
         assert!(format!("{err}").contains("limit"), "{err}");
         // A quad expands to 2 triangles = 6 corners; cap 5 trips it.
-        let err = parse_obj_text_limited(
-            "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n",
-            5,
-        )
-        .unwrap_err();
+        let err = parse_obj_text_limited("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n", 5)
+            .unwrap_err();
         assert!(format!("{err}").contains("limit"), "{err}");
         // Under the cap everything parses.
         let mesh =
