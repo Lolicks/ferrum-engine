@@ -115,6 +115,13 @@ impl UdpTransport {
 
 const SEQ_LEN: usize = 4;
 
+/// Sender sequence numbers wrap at u32, so "newer" means "ahead in the
+/// wrapping sense", not numerically greater (RFC 1982 serial arithmetic).
+fn seq_is_newer(seq: u32, reference: u32) -> bool {
+    let diff = seq.wrapping_sub(reference);
+    diff != 0 && diff < (1 << 31)
+}
+
 impl Transport for UdpTransport {
     fn poll(&mut self) -> Vec<NetworkEvent> {
         let mut events = Vec::new();
@@ -135,13 +142,18 @@ impl Transport for UdpTransport {
                         expected: 0,
                         seen_any: false,
                     });
-                    if state.seen_any && seq < state.expected {
+                    if state.seen_any && !seq_is_newer(seq, state.expected.wrapping_sub(1)) {
                         continue; // дубликат/устаревший пакет
                     }
-                    if state.seen_any && seq > state.expected {
-                        self.stats.lost_estimate += (seq - state.expected) as u64;
+                    if state.seen_any {
+                        let gap = seq.wrapping_sub(state.expected);
+                        // A forged far-ahead seq must not inflate the loss
+                        // estimate by billions; count real gaps only.
+                        if gap < 4096 {
+                            self.stats.lost_estimate += gap as u64;
+                        }
                     }
-                    state.expected = seq + 1;
+                    state.expected = seq.wrapping_add(1);
                     state.seen_any = true;
                     self.stats.received_packets += 1;
                     self.stats.received_bytes += n as u64;
@@ -984,6 +996,84 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         panic!("condition not met within pump budget");
+    }
+
+    #[test]
+    fn seq_comparison_wraps_like_the_sender() {
+        // Normal progress.
+        assert!(seq_is_newer(5, 4));
+        assert!(!seq_is_newer(4, 4));
+        assert!(!seq_is_newer(3, 4));
+        // Across the u32 wrap: 0 comes right after u32::MAX.
+        assert!(seq_is_newer(0, u32::MAX));
+        assert!(seq_is_newer(2, u32::MAX - 1));
+        assert!(!seq_is_newer(u32::MAX, 0));
+        // A far-future forged seq is treated as old, not as a huge jump.
+        assert!(!seq_is_newer(1 << 31, 0));
+    }
+
+    #[test]
+    fn udp_peer_survives_sequence_wrap() {
+        // Drive the receive path across the wrap by sending a hand-made
+        // envelope: seq = u32::MAX then seq = 0 must both be accepted.
+        let mut receiver = UdpTransport::bind("127.0.0.1:0").unwrap();
+        let recv_addr = receiver.local_addr().unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let envelope = |seq: u32, body: &[u8]| {
+            let mut packet = seq.to_le_bytes().to_vec();
+            packet.extend_from_slice(body);
+            packet
+        };
+        let mut accepted: Vec<Vec<u8>> = Vec::new();
+        for seq in [u32::MAX - 1, u32::MAX, 0, 1] {
+            sender.send_to(&envelope(seq, b"x"), recv_addr).unwrap();
+            pump_until(|| {
+                let mut progressed = false;
+                for ev in receiver.poll() {
+                    if let NetworkEvent::Packet { payload, .. } = ev {
+                        accepted.push(payload);
+                        progressed = true;
+                    }
+                }
+                progressed
+            });
+        }
+        assert_eq!(accepted.len(), 4, "all packets across the wrap");
+        assert_eq!(receiver.stats().lost_estimate, 0, "no fake loss at wrap");
+    }
+
+    #[test]
+    fn forged_far_ahead_seq_does_not_inflate_loss() {
+        let mut receiver = UdpTransport::bind("127.0.0.1:0").unwrap();
+        let recv_addr = receiver.local_addr().unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut packet = 10u32.to_le_bytes().to_vec();
+        packet.push(b'a');
+        sender.send_to(&packet, recv_addr).unwrap();
+        pump_until(|| !receiver.poll().is_empty());
+        // Untrusted peer claims seq 0xBFFFFFFF: treated as old, dropped.
+        packet = 0xBFFF_FFFFu32.to_le_bytes().to_vec();
+        packet.push(b'b');
+        sender.send_to(&packet, recv_addr).unwrap();
+        // A legitimate next packet still arrives and proves the forged one
+        // was drained (not queued forever) and cost nothing.
+        packet = 11u32.to_le_bytes().to_vec();
+        packet.push(b'c');
+        sender.send_to(&packet, recv_addr).unwrap();
+        let mut saw_legit = false;
+        pump_until(|| {
+            for ev in receiver.poll() {
+                if let NetworkEvent::Packet { payload, .. } = ev {
+                    if payload == b"c" {
+                        saw_legit = true;
+                        return true;
+                    }
+                }
+            }
+            false
+        });
+        assert!(saw_legit);
+        assert_eq!(receiver.stats().lost_estimate, 0);
     }
 
     #[test]
