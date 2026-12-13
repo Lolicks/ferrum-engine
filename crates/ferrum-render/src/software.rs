@@ -1525,9 +1525,11 @@ impl SoftwareRenderer {
 
     /// Mip chain for a texture handle, built on first use.
     pub fn mip_chain(&mut self, handle: u64) -> Option<&[Texture]> {
+        // Заимствуем текстуру (не клонируем её пиксели): цепочка строится
+        // только один раз, затем отдаётся из кэша.
         if !self.mips.contains_key(&handle) {
-            let tex = self.textures.get(&handle)?.clone();
-            self.mips.insert(handle, tex.mip_chain());
+            let chain = self.textures.get(&handle)?.mip_chain();
+            self.mips.insert(handle, chain);
         }
         self.mips.get(&handle).map(|v| v.as_slice())
     }
@@ -1541,11 +1543,17 @@ impl SoftwareRenderer {
         lod: f32,
         sampler: Sampler,
     ) -> Rgba {
-        let Some(tex) = self.textures.get(&handle).cloned() else {
+        if !self.mips.contains_key(&handle) {
+            let Some(tex) = self.textures.get(&handle) else {
+                return [255, 255, 255, 255];
+            };
+            let chain = tex.mip_chain();
+            self.mips.insert(handle, chain);
+        }
+        let Some(tex) = self.textures.get(&handle) else {
             return [255, 255, 255, 255];
         };
-        self.mips.entry(handle).or_insert_with(|| tex.mip_chain());
-        let levels = self.mips.get(&handle).expect("mips inserted");
+        let levels = self.mips.get(&handle).expect("mips inserted above");
         tex.sample_trilinear(levels, u, v, lod, sampler.address)
     }
 
@@ -1816,51 +1824,29 @@ impl SoftwareRenderer {
         let w = self.fb.width;
         let h = self.fb.height;
         let inv_vp = camera.view_projection.inverse();
-        let mut raster = Rasterizer::new(&mut self.fb);
-        raster.set_state(DrawState {
-            shading: Shading::Unlit,
-            blend: Blend::Opaque,
-            cull: false,
-            write_depth: false,
-            ..DrawState::default()
-        });
-        // Two triangles covering NDC, each pixel gets its view ray.
-        let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
-        let quad = [0usize, 1, 2, 0, 2, 3];
-        for tri in quad.chunks_exact(3) {
-            let mut verts = [ClipVertex::new([0.0; 4]); 3];
-            for (k, &ci) in tri.iter().enumerate() {
-                let (x, y) = corners[ci];
-                let near = inv_vp * Vec4::new(x, y, 0.0, 1.0);
-                let far = inv_vp * Vec4::new(x, y, 1.0, 1.0);
+        let Some(faces) = faces else {
+            // Без кубмапа не нужен даже проход растеризации: сплошной фон
+            // цвета вершин по умолчанию.
+            let fill = ClipVertex::new([0.0; 4]).color.map(to_u8);
+            self.fb.clear(fill);
+            self.mark_dirty(0, 0, w, h);
+            return;
+        };
+        // После деления на w направление нелинейно по экрану, поэтому
+        // считаем его точно на пиксель; убраны только бесполезный проход
+        // растеризации и normalize (cube_face_uv делит на компоненты).
+        for y in 0..h {
+            let ny = 1.0 - (y as f32 + 0.5) / h as f32 * 2.0;
+            for x in 0..w {
+                let nx = (x as f32 + 0.5) / w as f32 * 2.0 - 1.0;
+                let near = inv_vp * Vec4::new(nx, ny, 0.0, 1.0);
+                let far = inv_vp * Vec4::new(nx, ny, 1.0, 1.0);
                 let near = near.truncate() / near.w;
                 let far = far.truncate() / far.w;
-                let dir = (far - near).normalize();
-                let mut v = ClipVertex::new([x, y, 1.0, 1.0]);
-                v.normal = [dir.x, dir.y, dir.z];
-                v.world = camera.position;
-                verts[k] = v;
-            }
-            raster.draw_triangle(verts[0], verts[1], verts[2]);
-        }
-        // After the raster pass the depth buffer is untouched (no depth
-        // write); sample the direction per pixel directly for the faces.
-        if let Some(faces) = faces {
-            for y in 0..h {
-                for x in 0..w {
-                    let nx = (x as f32 + 0.5) / w as f32 * 2.0 - 1.0;
-                    let ny = 1.0 - (y as f32 + 0.5) / h as f32 * 2.0;
-                    let near = inv_vp * Vec4::new(nx, ny, 0.0, 1.0);
-                    let far = inv_vp * Vec4::new(nx, ny, 1.0, 1.0);
-                    let near = near.truncate() / near.w;
-                    let far = far.truncate() / far.w;
-                    let d = (far - near).normalize();
-                    let (face, u, v) = cube_face_uv(d);
-                    let tex = faces[face];
-                    let texel = tex.sample_nearest(u, v, TEXADDR_CLAMP);
-                    let i = ((y * w + x) * 4) as usize;
-                    self.fb.color[i..i + 4].copy_from_slice(&texel);
-                }
+                let (face, u, v) = cube_face_uv(far - near);
+                let texel = faces[face].sample_nearest(u, v, TEXADDR_CLAMP);
+                let i = ((y * w + x) * 4) as usize;
+                self.fb.color[i..i + 4].copy_from_slice(&texel);
             }
         }
         self.mark_dirty(0, 0, w, h);
