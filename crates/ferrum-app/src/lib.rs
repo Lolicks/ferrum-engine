@@ -59,37 +59,55 @@ pub enum RendererChoice {
 /// Backend preference: tried in order until one loads.
 ///
 /// `FERRUM_GAME_BACKEND` accepts `dx12`, `dx11`, `null` (GPU modes) and
-/// `software` (CPU renderer, no backend needed). An unknown value is a
-/// clear error from [`backend_from_env`], never a silent fallback.
+/// `software` (CPU renderer, no backend needed). An unknown value yields
+/// an empty preference list, so backend selection fails with `NoBackend`
+/// and the attempted kinds (a clear error, never a silent null fallback);
+/// [`renderer_from_env`] reports it as an error too.
 pub fn preferred_kinds() -> Vec<u32> {
-    match std::env::var("FERRUM_GAME_BACKEND").as_deref() {
-        Ok("dx12") => vec![KIND_DX12],
-        Ok("dx11") => vec![KIND_DX11],
-        Ok("null") | Ok("software") => vec![KIND_NULL],
-        Ok(_) => vec![KIND_NULL],
-        _ => {
-            #[cfg(windows)]
-            {
-                vec![KIND_DX12, KIND_DX11, KIND_NULL]
-            }
-            #[cfg(not(windows))]
-            {
-                vec![KIND_NULL]
-            }
-        }
+    match std::env::var("FERRUM_GAME_BACKEND") {
+        Ok(value) => kinds_for_backend_value(&value),
+        Err(_) => default_kinds(),
+    }
+}
+
+/// Backend kinds for one `FERRUM_GAME_BACKEND` value (pure, testable).
+fn kinds_for_backend_value(value: &str) -> Vec<u32> {
+    match value {
+        "dx12" => vec![KIND_DX12],
+        "dx11" => vec![KIND_DX11],
+        // Explicit "no backend" for CPU rendering.
+        "null" | "software" => vec![KIND_NULL],
+        _ => Vec::new(),
+    }
+}
+
+fn default_kinds() -> Vec<u32> {
+    #[cfg(windows)]
+    {
+        vec![KIND_DX12, KIND_DX11, KIND_NULL]
+    }
+    #[cfg(not(windows))]
+    {
+        vec![KIND_NULL]
     }
 }
 
 /// Renderer choice requested through `FERRUM_GAME_BACKEND` (explicit
 /// values only; the automatic default is GPU).
 pub fn renderer_from_env() -> Result<Option<RendererChoice>, String> {
-    match std::env::var("FERRUM_GAME_BACKEND").as_deref() {
-        Ok("software") => Ok(Some(RendererChoice::Software)),
-        Ok("dx12") | Ok("dx11") | Ok("null") => Ok(Some(RendererChoice::Gpu)),
-        Ok(other) => Err(format!(
+    match std::env::var("FERRUM_GAME_BACKEND") {
+        Ok(value) => renderer_for_backend_value(&value),
+        Err(_) => Ok(None),
+    }
+}
+
+fn renderer_for_backend_value(value: &str) -> Result<Option<RendererChoice>, String> {
+    match value {
+        "software" => Ok(Some(RendererChoice::Software)),
+        "dx12" | "dx11" | "null" => Ok(Some(RendererChoice::Gpu)),
+        other => Err(format!(
             "FERRUM_GAME_BACKEND='{other}' is not a renderer: use dx12|dx11|null|software"
         )),
-        Err(_) => Ok(None),
     }
 }
 
@@ -831,6 +849,21 @@ mod tests {
         assert!(
             err.to_string().contains("backend selection failed"),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn unknown_backend_env_is_not_a_silent_null_fallback() {
+        // Чистая функция: разбор значения без global env (тесты идут
+        // параллельно и не должны трогать переменные окружения).
+        let kinds = kinds_for_backend_value("definitely-not-a-renderer");
+        let renderer = renderer_for_backend_value("definitely-not-a-renderer");
+        assert!(kinds.is_empty(), "unknown value must not map to KIND_NULL");
+        assert!(renderer.is_err(), "unknown value must be an error");
+        assert_eq!(kinds_for_backend_value("dx12"), vec![KIND_DX12]);
+        assert_eq!(
+            renderer_for_backend_value("software"),
+            Ok(Some(RendererChoice::Software))
         );
     }
 

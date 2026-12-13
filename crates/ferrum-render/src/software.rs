@@ -1896,24 +1896,35 @@ impl SoftwareRenderer {
             ),
         ];
         let tint = sprite.color;
+        // Позиции выше заданы в ПИКСЕЛЯХ, а растеризатор ожидает clip-space:
+        // переводим пиксели в NDC через viewport (y инвертируется, NDC — y-up).
+        let vp = self.viewport;
+        let to_ndc = |(x, y): (f32, f32)| -> (f32, f32) {
+            (
+                (x - vp.x) / vp.width * 2.0 - 1.0,
+                1.0 - (y - vp.y) / vp.height * 2.0,
+            )
+        };
+        // Состояние одинаково для обоих треугольников: один Rasterizer на спрайт.
+        let mut raster = Rasterizer::new(&mut self.fb);
+        raster.set_viewport(vp);
+        raster.set_texture(Some(texture));
+        raster.set_sampler(sampler);
+        raster.set_state(DrawState {
+            shading: Shading::Unlit,
+            blend: Blend::Alpha,
+            cull: false,
+            write_depth: false,
+            ..DrawState::default()
+        });
         for (pos, uv) in tris {
             let mut verts = [ClipVertex::new([0.0; 4]); 3];
             for k in 0..3 {
-                verts[k] = ClipVertex::new([pos[k].0, pos[k].1, 0.0, 1.0]);
+                let (nx, ny) = to_ndc(pos[k]);
+                verts[k] = ClipVertex::new([nx, ny, 0.0, 1.0]);
                 verts[k].uv = [uv[k].0, uv[k].1];
                 verts[k].color = tint;
             }
-            let mut raster = Rasterizer::new(&mut self.fb);
-            raster.set_viewport(self.viewport);
-            raster.set_texture(Some(texture));
-            raster.set_sampler(sampler);
-            raster.set_state(DrawState {
-                shading: Shading::Unlit,
-                blend: Blend::Alpha,
-                cull: false,
-                write_depth: false,
-                ..DrawState::default()
-            });
             raster.draw_triangle(verts[0], verts[1], verts[2]);
         }
         let x = px.floor().max(0.0) as u32;
@@ -2780,5 +2791,45 @@ mod tests {
         let center = renderer.framebuffer().pixel(32, 32);
         assert_eq!(center, [255, 255, 255, 255]);
         assert!(renderer.stats().triangles >= 2);
+    }
+
+    #[test]
+    fn sprite_pixel_coordinates_reach_the_framebuffer() {
+        // Регрессия: draw_sprite передавал пиксели как clip-space, и спрайт
+        // в (8, 8) отсекался right-плоскостью (w = 1).
+        let mut renderer = SoftwareRenderer::new(64, 64);
+        renderer.clear([0, 0, 0, 255]);
+        let white = Texture::solid(2, 2, [255, 255, 255, 255]);
+        renderer.draw_sprite(
+            &white,
+            &SoftwareSprite::new([8.0, 8.0], [16.0, 16.0]),
+            Sampler::default(),
+        );
+        // Пиксель в центре спрайта (16, 16) закрашен, далёкий угол — нет.
+        assert_eq!(renderer.framebuffer().pixel(16, 16), [255, 255, 255, 255]);
+        assert_eq!(renderer.framebuffer().pixel(60, 60), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn sprite_with_negative_area_is_not_dropped() {
+        // Порядок вершин спрайта даёт отрицательную площадь в y-down экране;
+        // при cull = false он обязан растеризоваться.
+        let mut renderer = SoftwareRenderer::new(64, 64);
+        renderer.clear([0, 0, 0, 255]);
+        let white = Texture::solid(2, 2, [255, 255, 255, 255]);
+        renderer.draw_sprite(
+            &white,
+            &SoftwareSprite {
+                rotation: 0.7,
+                ..SoftwareSprite::new([20.0, 20.0], [20.0, 12.0])
+            },
+            Sampler::default(),
+        );
+        let lit = renderer
+            .pixels()
+            .chunks_exact(4)
+            .filter(|p| p[0] > 0)
+            .count();
+        assert!(lit > 0, "rotated sprite left no pixels");
     }
 }

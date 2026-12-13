@@ -420,9 +420,14 @@ impl SimplePhysicsWorld {
         for i in 0..n {
             if let Some(body) = &self.bodies[i] {
                 let (min, max) = Self::body_bounds(body);
-                let extent = (max - min).max_element().min(1.0e29);
-                if extent.is_finite() {
-                    max_extent = max_extent.max(extent);
+                // Плоскости бесконечны: их «габарит» не должен задавать
+                // размер ячейки (иначе сетка вырождается в одну ячейку и
+                // broadphase снова O(n^2)). Их пары добавляются перебором.
+                if !matches!(body.desc.shape, CollisionShape::Plane { .. }) {
+                    let extent = (max - min).max_element();
+                    if extent.is_finite() {
+                        max_extent = max_extent.max(extent);
+                    }
                 }
                 bounds[i] = Some((min, max));
             }
@@ -1451,6 +1456,34 @@ mod tests {
         let pairs = world.broadphase_pairs();
         let (a, b) = (floor as usize, far as usize);
         assert!(pairs.contains(&(a.min(b), a.max(b))));
+    }
+
+    #[test]
+    fn plane_does_not_inflate_the_grid_cell() {
+        // Регрессия: грань плоскости ±1e30 задавала размер ячейки, все тела
+        // попадали в одну ячейку и broadphase вырождался в O(n^2).
+        let mut with_plane = SimplePhysicsWorld::with_gravity(Vec3::ZERO);
+        with_plane.add_body(
+            BodyDesc::new(CollisionShape::Plane {
+                normal: Vec3::Y,
+                constant: 0.0,
+            }),
+            Vec3::ZERO,
+        );
+        let mut without_plane = SimplePhysicsWorld::with_gravity(Vec3::ZERO);
+        for i in 0..40 {
+            let p = Vec3::new((i % 10) as f32 * 2.0, (i / 10) as f32, (i % 3) as f32);
+            let desc = BodyDesc::new(CollisionShape::Sphere { radius: 0.5 });
+            with_plane.add_body(desc, p);
+            without_plane.add_body(desc, p);
+        }
+        let n = 40usize;
+        let with = with_plane.broadphase_pairs().len();
+        let without = without_plane.broadphase_pairs().len();
+        // Плоскость добавляет ровно n пар (со всеми телами), а сетка по шарам
+        // должна остаться такой же мелкой.
+        assert_eq!(with, without + n, "with={with} without={without}");
+        assert!(without < n * (n - 1) / 2, "grid must prune distant pairs");
     }
 
     #[test]
