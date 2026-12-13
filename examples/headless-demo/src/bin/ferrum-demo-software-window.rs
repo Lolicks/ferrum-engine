@@ -13,8 +13,8 @@
 use ferrum_app::{App, AppConfig, Frame};
 use ferrum_core::math::{Mat4, Vec3};
 use ferrum_render::{
-    Camera3D, DrawState, LightSample, Mesh, MeshDraw, MeshVertex, Particle, ParticleSystem, Shading,
-    Texture,
+    Camera3D, DrawState, LightSample, Mesh, MeshDraw, MeshVertex, Particle, ParticleSystem,
+    Shading, Texture,
 };
 
 /// Axis-aligned cube mesh centered at the origin.
