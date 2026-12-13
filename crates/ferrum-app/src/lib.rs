@@ -16,18 +16,21 @@
 //! Every [`Frame`] also carries a CPU [`SoftwareRenderer`] sized to the
 //! viewport, so a game can draw real pixels without any GPU backend
 //! (`Frame::software`) and upload them as a texture if it wants them on
-//! screen.
+//! screen, plus the frame's [`InputState`] (`Frame::input`) fed from
+//! window events (keys, mouse, wheel, focus loss).
 
 use std::time::{Duration, Instant};
 
 use ferrum_facade::{FacadeError, KIND_DX11, KIND_DX12, KIND_NULL, SurfaceDesc};
+use ferrum_input::{InputMap, InputState};
 use ferrum_render::SoftwareRenderer;
 use ferrum_runtime::{LoadedBackend, select_backend};
 use ferrum_window::info_for_window;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::PhysicalKey;
 use winit::window::{Window, WindowAttributes, WindowId};
 
 /// Backend preference: tried in order until one loads.
@@ -170,6 +173,9 @@ pub struct Frame<'a> {
     /// CPU software renderer sized to the viewport: draw here when no
     /// GPU backend is available (headless CI, servers, tests).
     pub software: &'a mut SoftwareRenderer,
+    /// Keyboard/mouse/gamepad state for this frame (edges already
+    /// cleared; window events were applied before the callback).
+    pub input: &'a InputState,
 }
 
 impl Frame<'_> {
@@ -211,6 +217,7 @@ pub struct App {
     user_quit: bool,
     summary: Option<RunSummary>,
     metrics: FrameMetrics,
+    input: InputState,
 }
 
 impl App {
@@ -232,7 +239,14 @@ impl App {
             user_quit: false,
             summary: None,
             metrics: FrameMetrics::default(),
+            input: InputState::new(InputMap::new()),
         }
+    }
+
+    /// Input state the app feeds from window events; bind actions here
+    /// before running.
+    pub fn input_mut(&mut self) -> &mut InputState {
+        &mut self.input
     }
 
     /// Last run summary (frame-limited runs).
@@ -382,6 +396,8 @@ impl App {
         let frame_start = Instant::now();
         let (w, h) = (self.viewport.0.max(1), self.viewport.1.max(1));
         let mut software = SoftwareRenderer::new(w, h);
+        // Edges (just pressed/released) live for exactly one frame.
+        self.input.begin_frame();
         let mut frame = Frame {
             backend,
             surface: self.surface,
@@ -391,6 +407,7 @@ impl App {
             index: self.frames,
             metrics: self.metrics,
             software: &mut software,
+            input: &self.input,
         };
         if let Err(message) = (self.on_frame)(&mut frame) {
             return Err(message.into());
@@ -460,6 +477,28 @@ impl ApplicationHandler for App {
                     window.request_redraw();
                 }
             }
+            WindowEvent::KeyboardInput { event: key, .. } => {
+                if let PhysicalKey::Code(code) = key.physical_key {
+                    self.input
+                        .on_key_event(code, key.state == ElementState::Pressed);
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                self.input
+                    .on_mouse_button(button, state == ElementState::Pressed);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.input
+                    .on_cursor_moved(position.x as f32, position.y as f32);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x, y),
+                    MouseScrollDelta::PixelDelta(p) => (p.x as f32, p.y as f32),
+                };
+                self.input.on_mouse_wheel(dx, dy);
+            }
+            WindowEvent::Focused(false) => self.input.on_focus_lost(),
             WindowEvent::RedrawRequested => self.draw(event_loop),
             _ => {}
         }

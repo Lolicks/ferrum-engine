@@ -786,6 +786,7 @@ name = "ferrum-app"
 version = "2.0.0"
 dependencies = [
  "ferrum-facade",
+ "ferrum-input",
  "ferrum-render",
  "ferrum-runtime",
  "ferrum-window",

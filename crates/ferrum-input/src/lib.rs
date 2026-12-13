@@ -172,6 +172,8 @@ pub struct InputState {
     mouse_position: (f32, f32),
     mouse_seen: bool,
     mouse_delta: (f32, f32),
+    /// Wheel scroll accumulated since the last frame boundary.
+    mouse_wheel: (f32, f32),
     touches: HashMap<u64, (f32, f32)>,
     analog: HashMap<ActionId, f32>,
 }
@@ -193,6 +195,7 @@ impl InputState {
             mouse_position: (0.0, 0.0),
             mouse_seen: false,
             mouse_delta: (0.0, 0.0),
+            mouse_wheel: (0.0, 0.0),
             touches: HashMap::new(),
             analog: HashMap::new(),
         }
@@ -224,7 +227,8 @@ impl InputState {
         self.contexts.pop()
     }
 
-    /// Start a new frame: clear just-pressed/released edges and mouse delta.
+    /// Start a new frame: clear just-pressed/released edges, mouse delta
+    /// and wheel accumulation.
     pub fn begin_frame(&mut self) {
         self.just_pressed.clear();
         self.just_released.clear();
@@ -233,6 +237,7 @@ impl InputState {
         self.just_pressed_buttons.clear();
         self.just_released_buttons.clear();
         self.mouse_delta = (0.0, 0.0);
+        self.mouse_wheel = (0.0, 0.0);
     }
 
     /// Single edge bookkeeping shared by keyboard, mouse and gamepad.
@@ -331,6 +336,34 @@ impl InputState {
         self.mouse_seen = true;
     }
 
+    /// Wheel/trackpad scroll event (accumulated until the next
+    /// [`InputState::begin_frame`]).
+    pub fn on_mouse_wheel(&mut self, dx: f32, dy: f32) {
+        self.mouse_wheel.0 += dx;
+        self.mouse_wheel.1 += dy;
+    }
+
+    /// Window lost focus (alt-tab, another window): drop every held key
+    /// and button so nothing stays "stuck down" while the window is not
+    /// receiving events. Touches remain tracked; actions that were held
+    /// get a release edge so games can react.
+    pub fn on_focus_lost(&mut self) {
+        let keys: Vec<KeyCode> = self.pressed_keys.drain().collect();
+        for code in keys {
+            self.just_released_keys.insert(code);
+            if let Some(action) = self.map.resolve_key(&self.contexts, code) {
+                self.set_action_down(action, false);
+            }
+        }
+        let buttons: Vec<MouseButton> = self.pressed_buttons.drain().collect();
+        for button in buttons {
+            self.just_released_buttons.insert(button);
+            if let Some(action) = self.map.resolve_button(&self.contexts, button) {
+                self.set_action_down(action, false);
+            }
+        }
+    }
+
     pub fn on_touch(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32) {
         match phase {
             TouchPhase::Started | TouchPhase::Moved => {
@@ -387,6 +420,12 @@ impl InputState {
 
     pub fn mouse_delta(&self) -> (f32, f32) {
         self.mouse_delta
+    }
+
+    /// Wheel scroll accumulated this frame: `(horizontal, vertical)`,
+    /// positive y usually means scrolling up.
+    pub fn mouse_wheel(&self) -> (f32, f32) {
+        self.mouse_wheel
     }
 
     pub fn touch_count(&self) -> usize {
@@ -554,6 +593,37 @@ mod tests {
         let pads = input.poll_gamepad_source(&mut FakeSource, 0.15);
         assert_eq!(pads.len(), 1);
         assert!(input.is_down(FIRE));
+    }
+
+    #[test]
+    fn wheel_accumulates_and_clears_per_frame() {
+        let mut input = setup();
+        input.on_mouse_wheel(0.0, 1.0);
+        input.on_mouse_wheel(0.0, 1.0);
+        input.on_mouse_wheel(-0.5, 0.0);
+        assert_eq!(input.mouse_wheel(), (-0.5, 2.0));
+        input.begin_frame();
+        assert_eq!(input.mouse_wheel(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn focus_lost_releases_held_input() {
+        let mut input = setup();
+        input.on_key_event(KeyCode::KeyW, true);
+        input.on_mouse_button(MouseButton::Left, true);
+        assert!(input.is_down(MOVE_UP));
+        assert!(input.is_down(FIRE));
+        input.begin_frame();
+        input.on_focus_lost();
+        assert!(!input.is_down(MOVE_UP), "held key must be released");
+        assert!(!input.is_down(FIRE), "held button must be released");
+        assert!(input.just_released(MOVE_UP), "games see a release edge");
+        assert!(input.just_released(FIRE));
+        assert!(!input.key_down(KeyCode::KeyW));
+        assert!(!input.mouse_down(MouseButton::Left));
+        // Events arriving afterwards work normally again.
+        input.on_key_event(KeyCode::KeyW, true);
+        assert!(input.is_down(MOVE_UP));
     }
 
     #[test]
