@@ -294,14 +294,26 @@ fn resolve_obj_index(token: &str, count: usize) -> Result<u32, AssetError> {
     Ok(resolved as u32)
 }
 
+/// Element cap for text meshes (OBJ): a hostile file with billions of
+/// lines must fail cleanly instead of exhausting memory.
+pub const MAX_OBJ_ELEMENTS: usize = 16 * 1024 * 1024;
+
 /// Parse OBJ text (v/vt/vn/f, fan triangulation, negative relative indices).
 /// Materials (mtllib/usemtl) are ignored in this MVP.
 pub fn parse_obj_text(text: &str) -> Result<MeshData, AssetError> {
+    parse_obj_text_limited(text, MAX_OBJ_ELEMENTS)
+}
+
+/// [`parse_obj_text`] with an explicit element cap (tests use small caps).
+pub fn parse_obj_text_limited(text: &str, max_elements: usize) -> Result<MeshData, AssetError> {
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut corners: Vec<[u32; 3]> = Vec::new();
     let decode = |m: &str| AssetError::Decode(m.to_string());
+    let over_limit = |what: &str| {
+        AssetError::Decode(format!("OBJ {what} exceeds the {max_elements}-element limit"))
+    };
     for (lineno, raw_line) in text.lines().enumerate() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -318,6 +330,9 @@ pub fn parse_obj_text(text: &str) -> Result<MeshData, AssetError> {
                         lineno + 1
                     )));
                 }
+                if positions.len() >= max_elements {
+                    return Err(over_limit("positions"));
+                }
                 positions.push([v[0], v[1], v[2]]);
             }
             Some("vt") => {
@@ -325,6 +340,9 @@ pub fn parse_obj_text(text: &str) -> Result<MeshData, AssetError> {
                 let v = nums.map_err(|_| decode(&format!("line {}: bad uv", lineno + 1)))?;
                 if v.len() < 2 {
                     return Err(decode(&format!("line {}: uv needs 2 floats", lineno + 1)));
+                }
+                if uvs.len() >= max_elements {
+                    return Err(over_limit("uvs"));
                 }
                 uvs.push([v[0], v[1]]);
             }
@@ -336,6 +354,9 @@ pub fn parse_obj_text(text: &str) -> Result<MeshData, AssetError> {
                         "line {}: normal needs 3 floats",
                         lineno + 1
                     )));
+                }
+                if normals.len() >= max_elements {
+                    return Err(over_limit("normals"));
                 }
                 normals.push([v[0], v[1], v[2]]);
             }
@@ -359,6 +380,11 @@ pub fn parse_obj_text(text: &str) -> Result<MeshData, AssetError> {
                         "line {}: face needs >= 3 vertices",
                         lineno + 1
                     )));
+                }
+                // A polygon with N corners produces N-2 triangles: check
+                // before pushing so a single huge face cannot overflow.
+                if corners.len() + (face.len() - 2) * 3 > max_elements {
+                    return Err(over_limit("triangle corners"));
                 }
                 for i in 1..face.len() - 1 {
                     corners.push(face[0]);
@@ -2834,6 +2860,25 @@ mod tests {
         assert_eq!(mesh.corners[7], [1, 1, 0]);
         assert!(parse_obj_text("v 0 0\n").is_err());
         assert!(parse_obj_text("f 1 2 3\n").is_err());
+    }
+
+    #[test]
+    fn obj_parser_enforces_element_limit() {
+        // Small caps: the limit logic is identical, the test stays fast
+        // (the parser runs unoptimized in the test profile).
+        let err = parse_obj_text_limited("v 0 0 0\nv 1 0 0\nv 1 1 0\n", 2).unwrap_err();
+        assert!(format!("{err}").contains("limit"), "{err}");
+        // A quad expands to 2 triangles = 6 corners; cap 5 trips it.
+        let err = parse_obj_text_limited(
+            "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n",
+            5,
+        )
+        .unwrap_err();
+        assert!(format!("{err}").contains("limit"), "{err}");
+        // Under the cap everything parses.
+        let mesh =
+            parse_obj_text_limited("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n", 6).unwrap();
+        assert_eq!(mesh.corners.len(), 6);
     }
 
     #[test]
