@@ -1498,8 +1498,13 @@ pub fn begin_frame_impl(surface: u64) -> i32 {
         }
         Err(code) => return code,
     };
-    let surf = st.surfaces.get_mut(&surface).unwrap();
-    let cmd = surf.resources.command_buffers[image_idx as usize];
+    let Some(surf) = st.surfaces.get_mut(&surface) else {
+        return ERR_INVALID_HANDLE;
+    };
+    let Some(&cmd) = surf.resources.command_buffers.get(image_idx as usize) else {
+        // Image index from a swapchain that was just recreated.
+        return ERR_SURFACE_LOST;
+    };
     if unsafe {
         gpu.device
             .reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())
