@@ -214,8 +214,14 @@ pub struct ParticlePool {
     live: usize,
 }
 
+/// Hard cap on pool capacity: effect data is untrusted input, and the
+/// pool allocates two vectors of `capacity` slots up front.
+pub const MAX_PARTICLE_CAPACITY: usize = 1 << 20;
+
 impl ParticlePool {
+    /// Create a pool; `capacity` is clamped to [`MAX_PARTICLE_CAPACITY`].
     pub fn new(capacity: usize) -> Self {
+        let capacity = capacity.min(MAX_PARTICLE_CAPACITY);
         Self {
             particles: vec![None; capacity],
             free: (0..capacity).rev().collect(),
