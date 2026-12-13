@@ -76,6 +76,10 @@ pub fn expand_includes(path: &Path, search_dirs: &[PathBuf]) -> Result<ShaderSou
     })
 }
 
+/// Nesting cap: a long include chain (a -> b -> c -> ...) is legal but
+/// recursive, so it must not overflow the stack.
+const MAX_INCLUDE_DEPTH: usize = 64;
+
 fn expand_file(
     path: &Path,
     search_dirs: &[PathBuf],
@@ -83,6 +87,12 @@ fn expand_file(
     stack: &mut Vec<PathBuf>,
     deps: &mut Vec<PathBuf>,
 ) -> Result<String, ShaderError> {
+    if stack.len() >= MAX_INCLUDE_DEPTH {
+        return Err(ShaderError::new(format!(
+            "include nesting deeper than {MAX_INCLUDE_DEPTH} at {}",
+            path.display()
+        )));
+    }
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     if stack.contains(&canonical) {
         return Err(ShaderError::new(format!(
@@ -555,6 +565,24 @@ mod tests {
         let err = expand_includes(&dir.join("c.hlsl"), &[]).unwrap_err();
         assert!(err.message.contains("not found"), "{err}");
         assert_eq!(err.line, Some(1));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn include_depth_is_capped() {
+        let dir = temp_dir("depth");
+        // A chain longer than the cap: f0 includes f1 includes f2 ...
+        let n = MAX_INCLUDE_DEPTH + 5;
+        for i in 0..n {
+            let body = if i + 1 < n {
+                format!("#include \"f{}.hlsl\"\n", i + 1)
+            } else {
+                "// end\n".to_string()
+            };
+            std::fs::write(dir.join(format!("f{i}.hlsl")), body).unwrap();
+        }
+        let err = expand_includes(&dir.join("f0.hlsl"), &[]).unwrap_err();
+        assert!(err.message.contains("nesting"), "{err}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
