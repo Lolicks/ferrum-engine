@@ -2896,6 +2896,30 @@ mod tests {
     }
 
     #[test]
+    fn parsers_never_panic_on_random_input() {
+        // Deterministic fuzz-lite (xorshift): the real cargo-fuzz targets
+        // need nightly, this keeps a regression net on stable CI.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for len in [0usize, 1, 4, 16, 64, 256, 1024] {
+            for _ in 0..40 {
+                let data: Vec<u8> = (0..len).map(|_| (next() & 0xFF) as u8).collect();
+                let text = String::from_utf8_lossy(&data);
+                let _ = parse_wav(&data);
+                let _ = parse_obj_text(&text);
+                let _ = parse_tga(&data);
+                let _ = parse_svg_subset(&text);
+                let _ = parse_glb_mesh(&data);
+            }
+        }
+    }
+
+    #[test]
     fn glb_header_parses_json_chunk() {
         let json = r#"{"asset":{"version":"2.0"},"meshes":[{"name":"Body"},{"name":"Wheel"}],"nodes":[{},{}],"images":[{}],"accessors":[{},{},{}]}"#;
         let mut bytes = Vec::new();
