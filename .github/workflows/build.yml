@@ -2,6 +2,11 @@ name: build
 
 # Target platforms (spec §1): Windows DX12/DX11, iOS/iPadOS Metal, Null
 # headless. Non-target platforms are not built or tested here.
+#
+# Автоматические прогоны (push/pull_request/schedule) собирают ТОЛЬКО под
+# Windows (job `windows` + `lint`). Остальные платформы (linux/macos/ios/
+# android/wasm) запускаются лишь вручную через workflow_dispatch с
+# include_platform_jobs=true, пока владелец не включит их постоянно.
 
 on:
   push:
@@ -9,12 +14,27 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      include_platform_jobs:
+        description: "Run non-Windows platform jobs (linux, macos, ios, android, wasm)"
+        type: boolean
+        default: false
+      include_soak_jobs:
+        description: "Run fuzz + sanitizer soak jobs"
+        type: boolean
+        default: false
   schedule:
     # Weekly fuzz+sanitizer soak (see fuzz/sanitizers jobs below).
     - cron: "0 5 * * 1"
 
 permissions:
   contents: read
+
+env:
+  # Одна переменная вместо if в каждом джобе: авто-прогоны (push/PR/schedule)
+  # её не задают и видят "false".
+  INCLUDE_PLATFORM_JOBS: ${{ inputs.include_platform_jobs || false }}
+  INCLUDE_SOAK_JOBS: ${{ inputs.include_soak_jobs || false }}
 
 jobs:
   windows:
@@ -60,6 +80,7 @@ jobs:
 
   linux:
     name: linux (null backend, MSRV, tiers)
+    if: env.INCLUDE_PLATFORM_JOBS == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -76,6 +97,7 @@ jobs:
 
   macos:
     name: macos (Metal/iOS build environment)
+    if: env.INCLUDE_PLATFORM_JOBS == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -88,6 +110,7 @@ jobs:
 
   ios:
     name: ios (xcframework)
+    if: env.INCLUDE_PLATFORM_JOBS == 'true'
     # macos-14 resolves to a configuration this account does not support;
     # macos-latest is the runner that actually boots here.
     runs-on: macos-latest
@@ -108,6 +131,7 @@ jobs:
 
   wasm:
     name: wasm (core crates, wasm32-unknown-unknown)
+    if: env.INCLUDE_PLATFORM_JOBS == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -120,6 +144,7 @@ jobs:
 
   android:
     name: android (backend-vulkan cross-compile check)
+    if: env.INCLUDE_PLATFORM_JOBS == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -132,7 +157,7 @@ jobs:
 
   fuzz:
     name: fuzz parsers (cargo-fuzz, 90s/target)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || env.INCLUDE_SOAK_JOBS == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -157,7 +182,7 @@ jobs:
 
   sanitizers:
     name: sanitizers (ASan, nightly)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || env.INCLUDE_SOAK_JOBS == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -176,7 +201,7 @@ jobs:
 
   bench:
     name: benchmarks (self-hosted, baseline compare)
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: env.INCLUDE_SOAK_JOBS == 'true'
     runs-on: [self-hosted, linux, ferrum-bench]
     steps:
       - uses: actions/checkout@v4
@@ -199,7 +224,9 @@ jobs:
 
   release:
     name: github release
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Только по тегу и только когда платформенные джобы реально запускались
+    # (иначе needs на skipped ios не даст релизу стартовать).
+    if: startsWith(github.ref, 'refs/tags/v') && env.INCLUDE_PLATFORM_JOBS == 'true'
     needs: [windows, ios]
     runs-on: ubuntu-latest
     permissions:
