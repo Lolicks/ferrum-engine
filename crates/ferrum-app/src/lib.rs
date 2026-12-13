@@ -32,12 +32,15 @@
 use std::time::{Duration, Instant};
 
 pub mod gdi;
+pub mod present;
 
 use ferrum_facade::{FacadeError, KIND_DX11, KIND_DX12, KIND_NULL, SurfaceDesc};
 use ferrum_input::{InputMap, InputState};
 use ferrum_render::SoftwareRenderer;
 use ferrum_runtime::{LoadedBackend, select_backend};
 use ferrum_window::info_for_window;
+use gdi::GdiPresenter;
+use present::{GpuPresenter, Presenter};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
@@ -49,11 +52,24 @@ use winit::window::{Window, WindowAttributes, WindowId};
 /// between CPU and GPU rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RendererChoice {
-    /// Dynamically loaded GPU backend (DX11/DX12/... or null headless).
+    /// Pick from what is available: the software frame is presented through
+    /// the GPU backend when one is configured, otherwise through GDI (or
+    /// the plain GPU path when the game draws through `Frame::backend`).
     #[default]
+    Auto,
+    /// Dynamically loaded GPU backend (DX11/DX12/... or null headless).
     Gpu,
     /// CPU software renderer; works without any GPU backend.
     Software,
+}
+
+/// Effective renderer after applying `FERRUM_GAME_BACKEND` on top of the
+/// configured choice (env wins; unknown values were rejected earlier).
+fn effective_renderer(
+    configured: RendererChoice,
+    from_env: Option<RendererChoice>,
+) -> RendererChoice {
+    from_env.unwrap_or(configured)
 }
 
 /// Backend preference: tried in order until one loads.
@@ -154,7 +170,7 @@ impl Default for AppConfig {
             title: "Ferrum Engine".into(),
             width: 800,
             height: 600,
-            renderer: RendererChoice::Gpu,
+            renderer: RendererChoice::Auto,
             backends: Vec::new(),
             backend_dirs: Vec::new(),
             target_frames: 0,
@@ -187,6 +203,20 @@ impl AppConfig {
     /// Render with the CPU software renderer (no GPU backend required).
     pub fn with_software_renderer(mut self) -> Self {
         self.renderer = RendererChoice::Software;
+        self
+    }
+
+    /// Force the GPU renderer (the default `Auto` already picks it when a
+    /// backend is available).
+    pub fn with_gpu_renderer(mut self) -> Self {
+        self.renderer = RendererChoice::Gpu;
+        self
+    }
+
+    /// Restrict backend selection to one kind (`dx11`, `dx12`, `null`).
+    /// Switching renderer is then just this value or the env variable.
+    pub fn with_backend_kind(mut self, kind: u32) -> Self {
+        self.backends = vec![kind];
         self
     }
 
@@ -297,8 +327,8 @@ pub struct App {
     config: AppConfig,
     on_frame: Box<FrameCallback>,
     window: Option<Window>,
-    /// CPU-only window presentation (GDI) in Software mode.
-    presenter: Option<gdi::GdiPresenter>,
+    /// Window presentation of the software frame (GDI or GPU quad).
+    presenter: Option<Presenter>,
     backend: Option<LoadedBackend>,
     surface: u64,
     viewport: (u32, u32),
@@ -359,8 +389,15 @@ impl App {
         self.summary.as_ref()
     }
 
+    /// The choice in effect: `FERRUM_GAME_BACKEND` (when set) wins over the
+    /// configured [`RendererChoice`], so games switch renderers by one value.
+    fn effective_renderer(&self) -> RendererChoice {
+        let from_env = renderer_from_env().ok().flatten();
+        effective_renderer(self.config.renderer, from_env)
+    }
+
     fn software_mode(&self) -> bool {
-        self.config.renderer == RendererChoice::Software
+        self.effective_renderer() == RendererChoice::Software
     }
 
     /// Run with a window, or headless when configured so.
@@ -401,7 +438,7 @@ impl App {
         self.summary = Some(RunSummary {
             frames: self.frames,
             backend_kind: kind,
-            renderer: self.config.renderer,
+            renderer: self.effective_renderer(),
             elapsed: self.started.elapsed(),
             metrics: self.metrics,
         });
@@ -496,11 +533,11 @@ impl App {
             // loaded at all (no hidden GPU dependency); the framebuffer is
             // presented through GDI.
             self.backend = None;
-            self.presenter = Some(gdi::GdiPresenter::new(info.window_handle));
+            self.presenter = Some(Presenter::Gdi(GdiPresenter::new(info.window_handle)));
             self.window = Some(window);
             return;
         }
-        let backend = match self.select() {
+        let mut backend = match self.select() {
             Ok(b) => b,
             Err(e) => {
                 self.window = Some(window);
@@ -515,6 +552,22 @@ impl App {
                     self.window = Some(window);
                     self.fail(event_loop, format!("create_surface failed: {e:?}"));
                     return;
+                }
+            }
+        }
+        // CPU rendering with a backend configured: the software frame is
+        // presented through the backend as a textured full-screen quad, so
+        // the game never writes presentation code.
+        if self.software_mode() {
+            if let Some(backend) = backend.take() {
+                let (w, h) = (self.viewport.0.max(1), self.viewport.1.max(1));
+                match GpuPresenter::new(backend, self.surface, w, h) {
+                    Ok(gpu) => self.presenter = Some(Presenter::Gpu(gpu)),
+                    Err(e) => {
+                        self.window = Some(window);
+                        self.fail(event_loop, e);
+                        return;
+                    }
                 }
             }
         }
@@ -563,7 +616,10 @@ impl App {
             return Err(message.into());
         }
         if let Some(presenter) = &mut self.presenter {
-            presenter.present(&self.software);
+            if let Err(e) = presenter.present(&self.software) {
+                self.failure = Some(format!("present failed: {e}"));
+                return Err(e.into());
+            }
         }
         let cpu_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
         let (draw_calls, vertices_drawn) = self
@@ -717,6 +773,24 @@ mod tests {
     }
 
     #[test]
+    fn renderer_choice_env_wins_over_config() {
+        // Чистая функция: env-значение перекрывает конфиг, отсутствие env
+        // оставляет конфиг.
+        assert_eq!(
+            effective_renderer(RendererChoice::Gpu, Some(RendererChoice::Software)),
+            RendererChoice::Software
+        );
+        assert_eq!(
+            effective_renderer(RendererChoice::Software, Some(RendererChoice::Gpu)),
+            RendererChoice::Gpu
+        );
+        assert_eq!(
+            effective_renderer(RendererChoice::Auto, None),
+            RendererChoice::Auto
+        );
+    }
+
+    #[test]
     fn default_config_is_windowed_and_unlimited() {
         let config = AppConfig::default();
         assert!(!config.headless);
@@ -761,6 +835,7 @@ mod tests {
         assert_eq!(clears.load(std::sync::atomic::Ordering::SeqCst), 3);
         // Headless runs always use the null backend (kind 0).
         assert_eq!(summary.backend_kind, KIND_NULL);
+        // Auto resolves to Gpu when a backend drove the headless run.
         assert_eq!(summary.renderer, RendererChoice::Gpu);
     }
 

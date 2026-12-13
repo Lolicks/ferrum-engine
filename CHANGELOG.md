@@ -7,6 +7,16 @@ breaking changes в публичном API Core — только в major-вер
 
 ## [Unreleased]
 
+### Added
+
+- `ferrum-app`: бесшовная смена рендера. `RendererChoice::Auto`
+  (по умолчанию) вместе с `Gpu`/`Software`; `FERRUM_GAME_BACKEND`
+  перекрывает конфиг; `AppConfig::with_gpu_renderer`/`with_backend_kind`.
+  Presenter (`ferrum-app::present`) выводит Software-кадр либо через
+  GDI, либо через GPU-backend как полноэкранный текстурированный квад
+  (`SpriteRenderer` из `ferrum-render`), кэшируя pipeline/сэмплер/буферы;
+  игра не пишет код презентации. Ошибка вывода больше не игнорируется.
+
 ## [2.2.1] - 2026-12-14
 
 Patch-релиз: исправления корректности и оптимизации Software Renderer,

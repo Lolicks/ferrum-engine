@@ -403,18 +403,21 @@ surface, viewport, `dt`, `elapsed`, индекс кадра, `dpi` (масшта
 окна (CI/серверы) и всегда на null-backend, `--frames=N`/`FERRUM_GAME_FRAMES`
 ограничивает прогон.
 
-### Выбор Renderer: GPU или Software
+### Выбор Renderer: `Auto` / `Gpu` / `Software`
 
-Один и тот же `App`-API для обоих режимов; выбор явный и никогда не
-переключается молча:
+Смена рендера — это **одно значение** (`AppConfig::renderer` или
+`FERRUM_GAME_BACKEND`), а не переписывание кода игры: игра всегда рисует
+в один и тот же API (`Frame::software`, при желании `Frame::backend`),
+а `ferrum-app` сам решает, как кадр попадёт на экран.
 
 ```rust
-use ferrum_app::{App, AppConfig};
+use ferrum_app::{App, AppConfig, RendererChoice};
 
-// CPU-рендеринг в обычном окне: без DirectX/Vulkan/OpenGL и без backend-DLL.
-// На Windows кадр выводится через GDI (StretchDIBits), не через GPU.
+// Auto (по умолчанию): Software-кадр выводится через GPU-backend, если он
+// настроен, иначе через GDI (CPU-only). Gpu/Software форсируют режим.
 let config = AppConfig::new("My Game", 640, 480)
-    .with_software_renderer()
+    .with_software_renderer() // или .with_gpu_renderer(), или RendererChoice::Auto
+    .with_backend_kind(ferrum_facade::KIND_DX11) // какой backend (опционально)
     .with_frames(0);
 App::new(config, |frame| {
     frame.software.clear([0.1, 0.1, 0.2, 1.0]);
@@ -424,12 +427,16 @@ App::new(config, |frame| {
 .run()?;
 ```
 
-- `FERRUM_GAME_BACKEND` принимает `dx12`, `dx11`, `null`, `software`;
-  неизвестное значение — понятная ошибка, а не откат на null.
+- `FERRUM_GAME_BACKEND` (`software|dx11|dx12|null`) имеет приоритет над
+  конфигом; неизвестное значение — понятная ошибка, а не откат на null.
+- Software без backend: кадр выводится через GDI (`StretchDIBits`,
+  только Windows), без DirectX/Vulkan/OpenGL.
+- Software с backend (DX11/DX12/null): кадр загружается текстурой и
+  рисуется полноэкранным квадом через backend (`ferrum-app::present`);
+  Vulkan/OpenGL пока не реализуют текстурный путь ABI 3 и вернут ошибку.
 - В Software-режиме `SoftwareRenderer` создаётся один раз за прогон и
   ресайзится только при реальной смене разрешения: framebuffer, depth,
   текстуры и mip/sampler-кэши переживают кадры.
-- GPU-режим по умолчанию прежний: DX12 → DX11 → null (Windows).
 - Демо: `cargo run --bin ferrum-demo-software-window -p ferrum-example-headless`.
 
 ## 9. Рендер-модель Core
