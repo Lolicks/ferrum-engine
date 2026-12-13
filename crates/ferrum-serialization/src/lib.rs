@@ -330,6 +330,14 @@ impl SerializableComponent for Children {
 
     fn deserialize(r: &mut BinReader) -> Result<Self, ReadError> {
         let count = r.read_u32()? as usize;
+        // Never trust `count` for allocation: each entity needs 8 bytes
+        // and the remaining buffer bounds what can actually be there.
+        if count.saturating_mul(8) > r.remaining() {
+            return Err(ReadError::Truncated {
+                needed: count.saturating_mul(8),
+                remaining: r.remaining(),
+            });
+        }
         let mut out = Vec::with_capacity(count);
         for _ in 0..count {
             out.push(Entity {
@@ -762,6 +770,16 @@ mod tests {
         assert!(loaded.is_alive(e));
         assert_eq!(loaded.get::<PosS>(e), Some(&PosS { x: 1.5, y: -2.5 }));
         assert_eq!(loaded.get::<VelV2>(e), Some(&VelV2 { x: 3.0, y: 4.0 }));
+    }
+
+    #[test]
+    fn children_count_is_bounded_by_remaining_bytes() {
+        // A crafted `count` must not trigger a giant preallocation.
+        let mut payload = u32::MAX.to_le_bytes().to_vec();
+        payload.extend_from_slice(&[0u8; 8]);
+        let mut reader = BinReader::new(&payload);
+        let err = <Children as SerializableComponent>::deserialize(&mut reader).unwrap_err();
+        assert!(matches!(err, ReadError::Truncated { .. }), "{err:?}");
     }
 
     #[test]
