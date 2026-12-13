@@ -38,7 +38,7 @@ members = [
 ]
 
 # Games are standalone workspaces (Level 3, ADR-0006) — never root members.
-exclude = ["games/example-game", "games/simple-3d"]
+exclude = ["games/example-game", "games/simple-2d", "games/simple-3d"]
 
 [workspace.package]
 version = "2.1.0"

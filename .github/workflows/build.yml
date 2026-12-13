@@ -104,6 +104,30 @@ jobs:
           path: target/ios-xcframework/FerrumVulkan.xcframework
           if-no-files-found: warn
 
+  wasm:
+    name: wasm (core crates, wasm32-unknown-unknown)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable + wasm target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Check core crates for wasm32
+        run: bash platforms/wasm/build-wasm.sh
+
+  android:
+    name: android (backend-vulkan cross-compile check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable + Android target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Cross-compile check (no NDK linker needed for check)
+        run: cargo check --target aarch64-linux-android -p ferrum-backend-vulkan
+
   fuzz:
     name: fuzz parsers (cargo-fuzz, 90s/target)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

@@ -304,7 +304,7 @@ let stats = jobs.stats(); // completed/panicked/cancelled…
 `BumpArena` (блоки по умолчанию 64 КиБ, `reset()` — O(1) rewind),
 `StackAllocator` (LIFO), `Pool<T: Default>`, `Slab<T>`, scratch-арена
 через `acquire_scratch()` → `ScratchGuard`. Типичный паттерн — арена
-на кадр: аллокации `alloc_slice`/`alloc_zeroed`/`alloc_layout`, в
+на кадр: аллокации `alloc_slice`/`alloc_default`/`alloc_layout`, в
 конце кадра `reset()`. Диагностика: `TrackingAllocator`
 (`allocations()`, счётчики, `check_no_leaks()` → `Err(balance)` при
 утечке, `reset_counters()`).
@@ -554,8 +554,9 @@ use ferrum_audio::{AudioClip, AudioSource, Mixer, AudioEngine, NullAudioBackend}
 
 let clip = AudioClip::from_pcm16(&samples_i16, 2, 44_100);
 let joined = AudioClip::concat(&[chunk_a, chunk_b]); // Option<Self>: склейка для стриминга чанками
-let mut source = AudioSource::new(Vec3::ZERO);
-source.queue_next(next_chunk);  // gapless: следующий клип без паузы
+let mut source = AudioSource::new(clip);
+source.position = Some(Vec3::ZERO); // spatial-источник: позиция для attenuation
+source.queue_next(next_chunk);     // gapless: следующий клип без паузы
 source.play();
 
 let mut engine = AudioEngine::new(NullAudioBackend::new()); // или другой backend
@@ -647,7 +648,7 @@ use ferrum_serialization::{
 };
 
 let mut reg = ComponentRegistry::new();
-reg.register::<Position>(1)?; // стабильный ID в файле; миграции — по версии компонента
+reg.register::<Position>(); // ID берётся из Component::ID (явный стабильный); миграции — по версии компонента
 
 let bytes = save_world(&world, &reg)?;
 let loaded = load_world(&bytes, &reg)?;
@@ -740,8 +741,8 @@ cargo run -p ferrum-build -- cook     # assets/ -> cooked FER1 (неподдер
 cargo run -p ferrum-build -- plan     # печатные планы команд просто так, без запуска
 ```
 
-Планы платформ программно: `plan_build(cfg, release)` (desktop) и
-`plan_platform_build(cfg, Platform::{Wasm, Android, Ios}, release)` —
+Планы платформ программно: `plan_build(&cfg, &manifest_path)` (desktop) и
+`plan_platform_build(&cfg, &manifest_path, Platform::{Desktop, WebAssembly, Android, Ios})` —
 чистые данные команд, исполнение — CI/скрипты:
 
 - iOS: `platforms/ios/build-xcframework.sh` (staticlib, нужен macOS).

@@ -423,14 +423,13 @@ impl UiContext {
             .position(|&w| w == self.focus)
             .unwrap_or(0);
         let mut next = pos;
-        let forward = key_edge(input, KeyCode::Tab);
-        let backward = key_edge(input, KeyCode::Tab); // reversed below by shift check
+        let tab = key_edge(input, KeyCode::Tab);
         let shift = input.key_down(KeyCode::ShiftLeft) || input.key_down(KeyCode::ShiftRight);
         let down = key_edge(input, KeyCode::ArrowDown) || key_edge(input, KeyCode::ArrowRight);
         let up = key_edge(input, KeyCode::ArrowUp) || key_edge(input, KeyCode::ArrowLeft);
-        if down || (forward && !shift) {
+        if down || (tab && !shift) {
             next = (pos + 1) % self.focusable.len();
-        } else if up || (backward && shift) {
+        } else if up || (tab && shift) {
             next = (pos + self.focusable.len() - 1) % self.focusable.len();
         }
         let activate = key_edge(input, KeyCode::Enter)

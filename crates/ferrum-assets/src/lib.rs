@@ -1964,8 +1964,16 @@ pub fn import_audio_codec(path: &Path) -> Result<AudioClipData, AssetError> {
     parse_audio_codec(&bytes, &ext)
 }
 
-/// Import by file extension. Formats not listed/decodable in this MVP
-/// (fbx, gltf) return UnsupportedFormat honestly.
+/// Import by file extension.
+///
+/// `.glb` goes through the lightweight mesh path ([`import_glb_mesh`]):
+/// every primitive's geometry merged into one [`MeshData`]. For the full
+/// scene (node graph, PBR materials, textures, skins, morphs, animations)
+/// call [`gltf::import_glb_scene`] directly — it returns a
+/// [`gltf::GlbModel`] and is intentionally not part of the registry path,
+/// which stores a single [`LoadedAsset`].
+///
+/// Text `.gltf` manifests are not imported: embed/convert to `.glb`.
 pub fn import_asset(path: &Path) -> Result<LoadedAsset, AssetError> {
     let ext = path
         .extension()

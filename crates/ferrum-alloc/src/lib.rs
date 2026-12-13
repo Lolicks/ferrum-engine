@@ -148,8 +148,9 @@ impl BumpArena {
         Some(unsafe { std::slice::from_raw_parts_mut(ptr, n) })
     }
 
-    /// Allocate and zero-initialize a slice of `n` elements of type `T`.
-    pub fn alloc_zeroed<T: Default>(&mut self, n: usize) -> Option<&mut [T]> {
+    /// Allocate a slice of `n` elements of type `T`, initialized with
+    /// `T::default()` (not necessarily all-zero bytes for arbitrary `T`).
+    pub fn alloc_default<T: Default>(&mut self, n: usize) -> Option<&mut [T]> {
         let slice = self.alloc_slice::<T>(n)?;
         for slot in slice.iter_mut() {
             slot.write(T::default());
@@ -157,6 +158,13 @@ impl BumpArena {
         // SAFETY: только что инициализировали каждый элемент; трансмутация
         // MaybeUninit<T> -> T для полностью инициализированных слотов валидна.
         Some(unsafe { &mut *(slice as *mut [std::mem::MaybeUninit<T>] as *mut [T]) })
+    }
+
+    /// Deprecated alias: the method initializes with `T::default()`, not
+    /// zero bytes, so the name promised more than it did.
+    #[deprecated(note = "use alloc_default: this initializes with T::default(), not zero bytes")]
+    pub fn alloc_zeroed<T: Default>(&mut self, n: usize) -> Option<&mut [T]> {
+        self.alloc_default(n)
     }
 }
 
@@ -584,10 +592,10 @@ mod tests {
     #[test]
     fn bump_respects_alignment() {
         let mut arena = BumpArena::with_block_size(4096);
-        let s = arena.alloc_zeroed::<u128>(16).expect("alloc");
+        let s = arena.alloc_default::<u128>(16).expect("alloc");
         assert_eq!(s.as_ptr() as usize % align_of::<u128>(), 0);
         assert!(s.iter().all(|v| *v == 0));
-        let t = arena.alloc_zeroed::<u64>(7).expect("alloc");
+        let t = arena.alloc_default::<u64>(7).expect("alloc");
         assert_eq!(t.as_ptr() as usize % align_of::<u64>(), 0);
     }
 
@@ -609,9 +617,9 @@ mod tests {
     #[test]
     fn bump_oversize_allocation_gets_own_block() {
         let mut arena = BumpArena::with_block_size(1024);
-        let small = arena.alloc_zeroed::<u8>(16).unwrap();
+        let small = arena.alloc_default::<u8>(16).unwrap();
         assert_eq!(small.len(), 16);
-        let big = arena.alloc_zeroed::<u8>(100_000).unwrap();
+        let big = arena.alloc_default::<u8>(100_000).unwrap();
         assert_eq!(big.len(), 100_000);
         assert!(arena.block_count() >= 2);
     }
@@ -688,18 +696,18 @@ mod tests {
     fn scratch_guard_returns_arena_to_pool() {
         let ptr1 = {
             let mut guard = acquire_scratch();
-            let slice = guard.alloc_zeroed::<u32>(4).unwrap();
+            let slice = guard.alloc_default::<u32>(4).unwrap();
             slice[0] = 42;
             slice.as_ptr()
         };
         let ptr2 = {
             let mut guard = acquire_scratch();
-            let slice = guard.alloc_zeroed::<u32>(4).unwrap();
+            let slice = guard.alloc_default::<u32>(4).unwrap();
             slice.as_ptr()
         };
         assert_eq!(ptr1, ptr2, "scratch arena must be recycled per thread");
         let value = scratch_with(|arena| {
-            arena.alloc_zeroed::<u8>(3).unwrap()[0] = 7;
+            arena.alloc_default::<u8>(3).unwrap()[0] = 7;
             123u32
         });
         assert_eq!(value, 123);

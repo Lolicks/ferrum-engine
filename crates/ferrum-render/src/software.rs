@@ -19,8 +19,7 @@
 //! Depth (`z/w`) is affine in screen space and uses plain `b_i`.
 //!
 //! Optimizations: scanline rasterization, per-texture binding, dirty
-//! regions for 2D, cheap early depth rejection and a tile-binned
-//! multithreaded path for large framebuffers.
+//! regions for 2D and cheap early depth rejection.
 
 use std::collections::HashMap;
 
@@ -2208,12 +2207,18 @@ impl ShadowMap {
     /// Renderer-independent empty map for a light with the given
     /// view-projection matrix.
     pub fn new(size: u32, light_view_projection: Mat4) -> Self {
-        let size = size.max(1);
+        let size = Self::clamped_size(size);
         Self {
             size,
-            depth: vec![1.0; (size * size) as usize],
+            depth: vec![1.0; size as usize * size as usize],
             light_view_projection,
         }
+    }
+
+    /// Размер тени — данные: `size * size` на u32 переполнился бы, а
+    /// аллокация по внешнему числу исчерпала память задолго до этого.
+    fn clamped_size(size: u32) -> u32 {
+        size.clamp(1, MAX_FRAMEBUFFER_DIM)
     }
 
     /// Depth at a texel (1.0 = far).
@@ -2420,6 +2425,18 @@ mod tests {
         assert_eq!(fb.color().len(), MAX_FRAMEBUFFER_DIM as usize * 4);
         let zero = Framebuffer::new(0, 0);
         assert_eq!((zero.width(), zero.height()), (1, 1));
+    }
+
+    #[test]
+    fn shadow_map_size_is_clamped() {
+        // size * size must not overflow u32 or exhaust memory from a hostile
+        // size: the clamp is checked without allocating the full map.
+        assert_eq!(ShadowMap::clamped_size(u32::MAX), MAX_FRAMEBUFFER_DIM);
+        assert_eq!(ShadowMap::clamped_size(0), 1);
+        assert_eq!(ShadowMap::clamped_size(256), 256);
+        let map = ShadowMap::new(0, Mat4::IDENTITY);
+        assert_eq!(map.size, 1);
+        assert_eq!(map.depth_at(0, 0), 1.0);
     }
 
     #[test]

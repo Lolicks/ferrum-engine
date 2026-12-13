@@ -81,6 +81,14 @@ fn expand(input: &DeriveInput) -> Result<proc_macro2::TokenStream, syn::Error> {
     let id = explicit_id(&input.attrs)?;
     let (id_const_tokens, inventory_id_tokens) = match id {
         Some(n) => {
+            // Диапазон проверяется в u64 ДО приведения: `n as u32` обрезал бы
+            // 2^32+256 до 256, и assert пропустил бы недопустимый ID.
+            if !(256..=65535).contains(&n) {
+                return Err(syn::Error::new_spanned(
+                    &input.ident,
+                    "explicit component id must be in 256..=65535 (ADR-0003)",
+                ));
+            }
             let n = n as u32;
             (
                 quote! {

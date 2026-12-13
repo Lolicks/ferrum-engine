@@ -239,7 +239,7 @@ impl<'env> Scope<'env> {
             self.state
                 .waiting
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .push((dependency.clone(), task));
         }
         JobHandle { state: job_state }

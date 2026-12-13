@@ -22,6 +22,7 @@
 - Windows — единственная платформа с полной локальной верификацией
   (GPU-кадры DX11/DX12, аудиоустройство, оконная игра). Даже там
   Vulkan-кадры не прогнаны (нет системного Vulkan loader/ICD на dev-машине).
-- CI `.github/workflows/build.yml`: job `build` (Windows/Linux/macOS),
-  `ios`, `android`, `wasm`, `lint`, `format`, `tiers`, `msrv`, `fuzz`
-  (еженедельно), `sanitizers`, `bench` (self-hosted baseline).
+- CI `.github/workflows/build.yml`: jobs `windows`, `linux` (там же
+  tier-проверка и MSRV), `macos`, `ios`, `android`, `wasm`, `lint`
+  (fmt + clippy), `fuzz` (еженедельно), `sanitizers`, `bench`
+  (self-hosted baseline), `release` (по тегу).

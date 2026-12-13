@@ -8,7 +8,7 @@
 | 2 · Extensions | `extensions/*` | Только `ferrum-core` + `ferrum-extension-api` |
 | 3 · Games | `games/*` | Core + Extensions + `ferrum-facade`/`runtime`/`window` |
 
-Проверяется `scripts/check_tiers.py` в CI (job `tiers`): Core не
+Проверяется `scripts/check_tiers.py` в CI (шаг job `linux`): Core не
 зависит от Extensions/Games; Extensions не зависят друг от друга и
 от Games; Games — standalone workspace, в корневой не входят.
 

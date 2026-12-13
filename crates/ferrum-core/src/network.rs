@@ -291,7 +291,6 @@ pub struct ConnectionManager<T: Transport> {
     /// or client id as assigned by server).
     logical: HashMap<ConnectionId, ConnectionId>,
     next_logical: u32,
-    my_logical: Option<ConnectionId>,
 }
 
 impl<T: Transport> ConnectionManager<T> {
@@ -301,7 +300,6 @@ impl<T: Transport> ConnectionManager<T> {
             role: Role::Client,
             logical: HashMap::new(),
             next_logical: 1,
-            my_logical: None,
         }
     }
 
@@ -311,7 +309,6 @@ impl<T: Transport> ConnectionManager<T> {
             role: Role::Server,
             logical: HashMap::new(),
             next_logical: 1,
-            my_logical: None,
         }
     }
 
@@ -398,7 +395,6 @@ impl<T: Transport> ConnectionManager<T> {
                                     body[0..4].try_into().unwrap(),
                                 ));
                                 self.logical.insert(tid, logical);
-                                self.my_logical = None;
                                 out.push(NetworkEvent::Connected(logical));
                             }
                         }
