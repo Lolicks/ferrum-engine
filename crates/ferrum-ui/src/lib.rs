@@ -404,6 +404,9 @@ impl UiContext {
         self.events = UiEvents::default();
         self.focusable = focusable.to_vec();
         if self.focusable.is_empty() {
+            // No focus targets, but scrolling still works (e.g. read-only
+            // lists / text panels).
+            self.apply_scroll(input);
             return;
         }
         let pos = self
@@ -443,8 +446,12 @@ impl UiContext {
         if activate {
             self.events.activated = Some(self.focus);
         }
-        // Scroll: mouse wheel (positive y = up) or PageDown/PageUp as
-        // one notch each.
+        self.apply_scroll(input);
+    }
+
+    /// Scroll: mouse wheel (positive y = up) or PageDown/PageUp as one
+    /// notch each; the offset never goes below zero.
+    fn apply_scroll(&mut self, input: &InputState) {
         let (_, wheel_y) = input.mouse_wheel();
         let wheel_notch = if wheel_y > 0.0 {
             -1
@@ -936,6 +943,16 @@ mod tests {
         input.on_mouse_wheel(0.0, 1.0); // up again: clamps at zero
         ctx.begin_frame(&input, &rects, &focusable);
         assert_eq!(ctx.scroll_offset, 0.0);
+    }
+
+    #[test]
+    fn wheel_scrolls_without_focusable_widgets() {
+        let mut ctx = UiContext::new();
+        let mut input = InputState::new(ferrum_input::InputMap::new());
+        input.on_mouse_wheel(0.0, -1.0);
+        ctx.begin_frame(&input, &[], &[]);
+        assert_eq!(ctx.events.scroll_delta, 1);
+        assert_eq!(ctx.scroll_offset, 40.0);
     }
 
     #[test]
