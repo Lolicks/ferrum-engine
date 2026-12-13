@@ -1449,7 +1449,8 @@ mod tests {
             Vec3::new(10_000.0, 5.0, -10_000.0),
         );
         let pairs = world.broadphase_pairs();
-        assert!(pairs.contains(&(floor.min(far), floor.max(far))));
+        let (a, b) = (floor as usize, far as usize);
+        assert!(pairs.contains(&(a.min(b), a.max(b))));
     }
 
     #[test]
