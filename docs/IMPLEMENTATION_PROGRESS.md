@@ -50,5 +50,5 @@ VERIFIED ON HARDWARE / BLOCKED.
 | P28 Testing | TESTED | Юнит/интеграционные/демо-гейты/fuzz/sanitizers (TESTING.md); criterion-бенчи рендера и частиц |
 | P29 Demo games | TESTED | simple-2d/simple-3d + headless-демо 2d/3d/net; новое `ferrum-demo-2d-particles` на собственном стеке (sprite batching + частицы) |
 | P30 Benchmarks | TESTED | docs/PERFORMANCE.md обновлён по факту прогонов |
-| P31 Documentation | IN PROGRESS | Все перечисленные документы создаются в этом цикле; дополнительно: CPU software renderer (`ferrum-render::software`) описан в GUIDE/ARCHITECTURE/TESTING |
+| P31 Documentation | TESTED | Все документы цикла обновлены по коду: GUIDE (ввод колесом/фокусом, software renderer, карта крейтов), ARCHITECTURE (ABI 3, CPU-путь кадра), TESTING (демо-гейт растеризатора), PERFORMANCE (бенчи растеризатора и цифры постобработки), CHANGELOG 2.1.0 |
 | P32 Final Release | TESTED | Версия 2.1.0 (additive): CHANGELOG, полный локальный прогон гейтов (fmt, check, test workspace, clippy -D warnings, check_tiers, тесты и демо standalone-игр) зелёный; публикация тега/релиза — за владельцем |

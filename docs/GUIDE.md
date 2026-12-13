@@ -395,10 +395,13 @@ App::new(config, |frame| {
 .run()?;
 ```
 
-`Frame` даёт backend, surface, viewport, `dt`, `elapsed`, индекс кадра и
-`FrameMetrics` (CPU-время, draw calls, вершины). `AppConfig::headless()`
-запускает цикл без окна (CI/серверы), `--frames=N`/`FERRUM_GAME_FRAMES`
-ограничивает прогон, `FERRUM_GAME_BACKEND` выбирает backend.
+`Frame` даёт backend, surface, viewport, `dt`, `elapsed`, индекс кадра,
+`FrameMetrics` (CPU-время, draw calls, вершины), `Frame::input`
+(клавиатура/мышь/колесо, см. §11) и `Frame::software` (CPU-растеризатор,
+см. §9 — рисование без GPU). `AppConfig::headless()` запускает цикл без
+окна (CI/серверы) и всегда на null-backend, `--frames=N`/`FERRUM_GAME_FRAMES`
+ограничивает прогон, `FERRUM_GAME_BACKEND` выбирает backend для оконного
+прогона.
 
 ## 9. Рендер-модель Core
 
@@ -513,11 +516,14 @@ let map = InputMap::new()
     .bind_key(KeyCode::Space, jump_action)
     .bind_key_in_context(2, KeyCode::Escape, menu_action)
     .bind_mouse(MouseButton::Left, fire_action);
-let mut input = InputState::new();
-// Сырые события окна подаются в InputState на каждое событие winit:
+let mut input = InputState::new(map);
+// Сырые события окна подаются в InputState на каждое событие winit
+// (в ferrum-app это делается автоматически: Frame::input):
 input.on_key_event(KeyCode::Space, true);
 input.on_mouse_button(MouseButton::Left, true);
 input.on_cursor_moved(x, y);
+input.on_mouse_wheel(0.0, dy);      // колесо, накапливается до begin_frame
+input.on_focus_lost();             // окно потеряло фокус: зажатое отпускается
 let jump_pressed = input.just_pressed(jump_action); // кромка: только в кадр нажатия
 let held = input.is_down(jump_action);
 let axis = input.axis(move_left_action, move_right_action); // -1/0/1 из пары экшенов
@@ -531,6 +537,12 @@ gilrs/XInput/browser API за пределами движка), игра при�
 `bind_gamepad_button(bit, action)`, осей — `bind_gamepad_axis(...)`,
 значение оси — `input.analog_axis(action)`. Мышь и touch приходят из
 оконного слоя (winit) напрямую в обработчики вашего цикла.
+
+`ferrum-app` владеет `InputState` и наполняет его из winit-событий
+(клавиши, кнопки/колесо мыши, курсор, потеря фокуса) перед каждым
+колбэком кадра: читайте `Frame::input`; свои биндинги добавляйте через
+`App::input_mut()` до запуска. Начало кадра (`begin_frame`) очищает
+кромки, дельту мыши и накопленное колесо.
 
 ## 12. Аудио
 
