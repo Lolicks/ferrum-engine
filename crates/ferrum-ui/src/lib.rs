@@ -443,14 +443,27 @@ impl UiContext {
         if activate {
             self.events.activated = Some(self.focus);
         }
-        // Scroll: PageDown/PageUp act as one notch each (no wheel events
-        // are exposed by InputState yet).
-        if key_edge(input, KeyCode::PageDown) {
-            self.events.scroll_delta = 1;
-            self.scroll_offset += 40.0;
+        // Scroll: mouse wheel (positive y = up) or PageDown/PageUp as
+        // one notch each.
+        let (_, wheel_y) = input.mouse_wheel();
+        let wheel_notch = if wheel_y > 0.0 {
+            -1
+        } else if wheel_y < 0.0 {
+            1
+        } else {
+            0
+        };
+        let page = if key_edge(input, KeyCode::PageDown) {
+            1
         } else if key_edge(input, KeyCode::PageUp) {
-            self.events.scroll_delta = -1;
-            self.scroll_offset = (self.scroll_offset - 40.0).max(0.0);
+            -1
+        } else {
+            0
+        };
+        let notch = if wheel_notch != 0 { wheel_notch } else { page };
+        if notch != 0 {
+            self.events.scroll_delta = notch;
+            self.scroll_offset = (self.scroll_offset + notch as f32 * 40.0).max(0.0);
         }
     }
 
@@ -902,6 +915,27 @@ mod tests {
         ctx.begin_frame(&input, &rects, &focusable);
         assert_eq!(ctx.events.activated, Some(1));
         assert_eq!(ctx.hover, Some(1));
+    }
+
+    #[test]
+    fn mouse_wheel_scrolls_and_clamps() {
+        let mut ctx = UiContext::new();
+        let rects = [Rect::new(0.0, 0.0, 100.0, 20.0)];
+        let focusable = [0];
+        let mut input = InputState::new(ferrum_input::InputMap::new());
+        input.on_mouse_wheel(0.0, -1.0); // wheel down
+        ctx.begin_frame(&input, &rects, &focusable);
+        assert_eq!(ctx.events.scroll_delta, 1);
+        assert_eq!(ctx.scroll_offset, 40.0);
+        input.begin_frame();
+        input.on_mouse_wheel(0.0, 1.0); // wheel up
+        ctx.begin_frame(&input, &rects, &focusable);
+        assert_eq!(ctx.events.scroll_delta, -1);
+        assert_eq!(ctx.scroll_offset, 0.0);
+        input.begin_frame();
+        input.on_mouse_wheel(0.0, 1.0); // up again: clamps at zero
+        ctx.begin_frame(&input, &rects, &focusable);
+        assert_eq!(ctx.scroll_offset, 0.0);
     }
 
     #[test]
