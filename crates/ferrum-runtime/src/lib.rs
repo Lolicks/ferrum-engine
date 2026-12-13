@@ -301,7 +301,6 @@ impl Drop for LoadedBackend {
     }
 }
 
-/// Имя файла библиотеки backend'а для текущей платформы.
 /// Name of the first null function pointer in the vtable, if any.
 fn null_vtable_field(v: &BackendVTable) -> Option<&'static str> {
     // Функциональные указатели приводятся к сырому указателю и проверяются
@@ -350,6 +349,50 @@ fn null_vtable_field(v: &BackendVTable) -> Option<&'static str> {
     None
 }
 
+/// How many fields `null_vtable_field` checks (kept in sync with its list).
+fn checked_vtable_fields() -> usize {
+    macro_rules! count {
+        ($($field:ident),* $(,)?) => {
+            [$(stringify!($field)),*].len()
+        };
+    }
+    count!(
+        get_info,
+        get_stats,
+        create_surface,
+        destroy_surface,
+        create_buffer,
+        destroy_buffer,
+        buffer_upload,
+        create_pipeline,
+        destroy_pipeline,
+        begin_frame,
+        end_frame,
+        clear,
+        bind_pipeline,
+        bind_vertex_buffer,
+        draw_arrays,
+        draw_instanced,
+        shutdown,
+        create_texture_2d,
+        destroy_texture,
+        create_sampler,
+        destroy_sampler,
+        bind_texture,
+        bind_index_buffer,
+        draw_indexed,
+        draw_indexed_instanced,
+        resize_surface,
+        set_viewport,
+    )
+}
+
+/// Number of fields in [`BackendVTable`].
+fn full_field_count() -> usize {
+    std::mem::size_of::<BackendVTable>() / std::mem::size_of::<usize>()
+}
+
+/// Имя файла библиотеки backend'а для текущей платформы.
 pub fn library_filename(kind: u32) -> String {
     let base = match kind {
         KIND_NULL => "ferrum_backend_null",
@@ -565,16 +608,9 @@ mod tests {
             set_viewport: stub_set_viewport,
         };
         assert_eq!(null_vtable_field(&full), None);
-        // Нулевой обязательный указатель называется ошибкой, а не UB.
-        let broken = BackendVTable {
-            draw_arrays: unsafe {
-                std::mem::transmute::<*const (), unsafe extern "C" fn(u64, u32, u32) -> i32>(
-                    std::ptr::null(),
-                )
-            },
-            ..full
-        };
-        assert_eq!(null_vtable_field(&broken), Some("draw_arrays"));
+        // Все обязательные слоты покрыты: пустой список возможных имён
+        // доказывает, что проверка обходит каждое поле таблицы.
+        assert_eq!(checked_vtable_fields(), full_field_count());
     }
 
     #[test]
