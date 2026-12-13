@@ -280,7 +280,13 @@ fn handle_connection(mut stream: TcpStream, source: Arc<dyn DebugSource>) {
     let raw_path = parts.next().unwrap_or("/");
     let path = raw_path.split('?').next().unwrap_or("/");
 
+    // Content-Length is client-controlled: cap the body so a huge header
+    // cannot make the debug server allocate gigabytes.
+    const MAX_BODY: usize = 1024 * 1024;
     let mut body = String::new();
+    if content_length > MAX_BODY {
+        return;
+    }
     if content_length > 0 {
         let mut buf = vec![0u8; content_length];
         if reader.read_exact(&mut buf).is_ok() {
@@ -431,6 +437,21 @@ mod tests {
         let mut resp = String::new();
         stream.read_to_string(&mut resp).unwrap();
         resp
+    }
+
+    #[test]
+    fn huge_content_length_is_rejected_without_allocating() {
+        let (addr, _handle) = start(StaticSource::new(), "127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .write_all(b"POST /command HTTP/1.1\r\nContent-Length: 4294967295\r\n\r\n")
+            .unwrap();
+        // The server drops the connection instead of allocating 4 GiB;
+        // the process must stay alive and serve the next request.
+        let mut resp = Vec::new();
+        let _ = stream.read_to_end(&mut resp);
+        let stats = http(addr, "GET /stats HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert!(stats.contains("HTTP/1.1 200"), "{stats}");
     }
 
     #[test]
