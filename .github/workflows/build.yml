@@ -88,7 +88,9 @@ jobs:
 
   ios:
     name: ios (xcframework)
-    runs-on: macos-14
+    # macos-14 resolves to a configuration this account does not support;
+    # macos-latest is the runner that actually boots here.
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (stable + ios targets)

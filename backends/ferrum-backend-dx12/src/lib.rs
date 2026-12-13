@@ -185,6 +185,10 @@ mod tests {
         assert_eq!(platform::draw_arrays_impl(9, 0, 3), ERR_INTERNAL);
     }
 
+    // Эти тесты проверяют РЕАЛЬНУЮ D3D12-реализацию (капы ABI-3, валидация
+    // дескрипторов, коды ошибок биндингов). На не-Windows собирается заглушка
+    // с другим контрактом, поэтому тесты гейтятся по платформе.
+    #[cfg(windows)]
     #[test]
     fn caps_include_abi3_features() {
         let mut info = BackendInfo::default();
@@ -194,6 +198,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn texture_and_sampler_validation() {
         let pixels = [255u8; 16];
@@ -247,6 +252,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn binding_unknown_handles_is_invalid() {
         assert_eq!(
@@ -272,6 +278,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn viewport_validation() {
         assert_eq!(
