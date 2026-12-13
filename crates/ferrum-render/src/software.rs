@@ -42,14 +42,24 @@ pub struct Framebuffer {
     depth: Vec<f32>,
 }
 
+/// Largest framebuffer dimension: window sizes are data, and the u32
+/// arithmetic below (`w * h * 4`) would overflow or exhaust memory long
+/// before this.
+pub const MAX_FRAMEBUFFER_DIM: u32 = 16384;
+
 impl Framebuffer {
     pub fn new(width: u32, height: u32) -> Self {
-        let (w, h) = (width.max(1), height.max(1));
+        let (w, h) = (
+            width.clamp(1, MAX_FRAMEBUFFER_DIM),
+            height.clamp(1, MAX_FRAMEBUFFER_DIM),
+        );
+        // usize math: the product cannot overflow on 64-bit targets.
+        let pixels = w as usize * h as usize;
         Self {
             width: w,
             height: h,
-            color: vec![0; (w * h * 4) as usize],
-            depth: vec![f32::INFINITY; (w * h) as usize],
+            color: vec![0; pixels * 4],
+            depth: vec![f32::INFINITY; pixels],
         }
     }
 
@@ -2398,6 +2408,18 @@ mod tests {
     fn tri_ndc(a: [f32; 2], b: [f32; 2], c: [f32; 2], z: f32) -> [ClipVertex; 3] {
         let v = |p: [f32; 2]| ClipVertex::new([p[0], p[1], z, 1.0]);
         [v(a), v(b), v(c)]
+    }
+
+    #[test]
+    fn framebuffer_dimensions_are_clamped() {
+        // A hostile window size must not overflow u32 (w * h * 4). Height 1
+        // keeps the test allocation tiny while still exercising the cap.
+        let fb = Framebuffer::new(u32::MAX, 0);
+        assert_eq!(fb.width(), MAX_FRAMEBUFFER_DIM);
+        assert_eq!(fb.height(), 1);
+        assert_eq!(fb.color().len(), MAX_FRAMEBUFFER_DIM as usize * 4);
+        let zero = Framebuffer::new(0, 0);
+        assert_eq!((zero.width(), zero.height()), (1, 1));
     }
 
     #[test]
