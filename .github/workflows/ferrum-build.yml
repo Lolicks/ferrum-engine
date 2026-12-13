@@ -8,7 +8,7 @@
 #       with:
 #         build_windows: true
 #         build_ios: true
-#       secrets: inherit
+#         ios_ipa: true
 #
 # Pin @v2 (moving major), @v2.1 (minor) or a commit SHA (exact).
 name: ferrum-build
@@ -56,10 +56,10 @@ on:
         description: Compile shaders for the selected backends.
         type: boolean
         default: true
-      sign_ios:
-        description: Sign the iOS app (requires Apple secrets).
+      ios_ipa:
+        description: Package the unsigned IPA (Payload/MyGame.app) for sideloading.
         type: boolean
-        default: false
+        default: true
       bundle_identifier:
         description: iOS bundle identifier override (defaults to ferrum.toml).
         type: string
@@ -68,16 +68,6 @@ on:
         description: Attach artifacts to a GitHub Release (tag pushes only).
         type: boolean
         default: false
-    secrets:
-      APPLE_CERTIFICATE_P12:
-        required: false
-      APPLE_CERTIFICATE_PASSWORD:
-        required: false
-      APPLE_PROVISIONING_PROFILE:
-        required: false
-      APPLE_TEAM_ID:
-        required: false
-
 permissions:
   contents: read
 
@@ -213,33 +203,17 @@ jobs:
             <key>MinimumOSVersion</key><string>15.0</string>
           </dict></plist>
           EOF
-          # Unsigned IPA for sideloading (Sideloadly etc.) when not signing.
-          mkdir -p artifacts/Payload
-          cp -R "$APP" artifacts/Payload/
-          (cd artifacts && zip -qry MyGame-unsigned.ipa Payload)
-      - name: Sign IPA (optional)
-        if: inputs.sign_ios
+      - name: Package unsigned IPA
+        if: inputs.ios_ipa
         working-directory: ${{ inputs.project_path }}
-        env:
-          CERT_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
-          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
-          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          if [ -z "$CERT_P12" ] || [ -z "$PROFILE" ]; then
-            echo "::error::sign_ios requested but Apple secrets are missing"
-            exit 1
-          fi
-          echo "$CERT_P12" | base64 --decode > cert.p12
-          echo "$PROFILE" | base64 --decode > profile.mobileprovision
-          security create-keychain -p "" build.keychain
-          security import cert.p12 -k build.keychain -P "$CERT_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "" build.keychain >/dev/null
-          security list-keychain -d user -s build.keychain
-          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
-          cp profile.mobileprovision ~/Library/MobileDevice/Provisioning\ Profiles/
-          codesign --force --sign "Apple Distribution" --entitlements /dev/null artifacts/MyGame.app || true
-          (cd artifacts && rm -f MyGame.ipa && zip -qry MyGame.ipa Payload)
+          # Strictly unsigned IPA (Payload/MyGame.app) for sideloading
+          # (Sideloadly, AltStore, TrollStore, ...). Signing happens on the
+          # user's device with their own certificate.
+          rm -rf artifacts/Payload
+          mkdir -p artifacts/Payload
+          cp -R artifacts/MyGame.app artifacts/Payload/
+          (cd artifacts && rm -f MyGame-unsigned.ipa && zip -qry MyGame-unsigned.ipa Payload)
       - uses: actions/upload-artifact@v4
         with:
           name: ios-metal

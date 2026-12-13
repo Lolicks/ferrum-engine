@@ -27,4 +27,4 @@ jobs:
       run_tests: true
       validate_assets: true
       compile_shaders: true
-    secrets: inherit
+      ios_ipa: true

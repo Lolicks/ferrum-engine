@@ -321,7 +321,7 @@ pub fn create_project(
     write("scenes/main.json", "{\"entities\":[]}\n".to_string())?;
     write(
         ".github/workflows/build.yml",
-        "name: Ferrum Game Build\n\non:\n  push:\n    branches: [main]\n    tags: [\"v*\"]\n  pull_request:\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\njobs:\n  build:\n    uses: Lolicks/ferrum-engine/.github/workflows/ferrum-build.yml@v2\n    with:\n      build_windows: true\n      build_ios: true\n      run_tests: true\n      validate_assets: true\n      compile_shaders: true\n    secrets: inherit\n".to_string(),
+        "name: Ferrum Game Build\n\non:\n  push:\n    branches: [main]\n    tags: [\"v*\"]\n  pull_request:\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\njobs:\n  build:\n    uses: Lolicks/ferrum-engine/.github/workflows/ferrum-build.yml@v2\n    with:\n      build_windows: true\n      build_ios: true\n      run_tests: true\n      validate_assets: true\n      compile_shaders: true\n      ios_ipa: true\n".to_string(),
     )?;
     write(
         "README.md",
@@ -390,7 +390,7 @@ pub fn init_ci(root: &Path) -> Result<PathBuf, BuildError> {
     }
     std::fs::write(
         &path,
-        "name: Ferrum Game Build\n\non:\n  push:\n    branches: [main]\n    tags: [\"v*\"]\n  pull_request:\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\njobs:\n  build:\n    uses: Lolicks/ferrum-engine/.github/workflows/ferrum-build.yml@v2\n    with:\n      build_windows: true\n      build_ios: true\n      run_tests: true\n      validate_assets: true\n      compile_shaders: true\n    secrets: inherit\n",
+        "name: Ferrum Game Build\n\non:\n  push:\n    branches: [main]\n    tags: [\"v*\"]\n  pull_request:\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\njobs:\n  build:\n    uses: Lolicks/ferrum-engine/.github/workflows/ferrum-build.yml@v2\n    with:\n      build_windows: true\n      build_ios: true\n      run_tests: true\n      validate_assets: true\n      compile_shaders: true\n      ios_ipa: true\n",
     )
     .map_err(|e| BuildError::Io(format!("{}: {e}", path.display())))?;
     Ok(path)
