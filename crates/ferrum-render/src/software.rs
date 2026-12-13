@@ -1967,21 +1967,17 @@ impl SoftwareRenderer {
     /// Flush a SoftwareSprite batch: binds each texture once, draws in layer order.
     pub fn draw_batch(&mut self, batch: &SoftwareSpriteBatch) {
         let groups: Vec<(u64, Vec<&SoftwareSprite>)> = batch.grouped();
+        // Счётчики и viewport снимаются ДО заимствования текстуры: внутри
+        // цикла self мутировать нельзя (текстура взята из self.textures).
+        let viewport = self.viewport;
+        let drawn = groups.iter().map(|(_, s)| s.len() as u64).sum::<u64>();
+        self.stats.draw_calls += drawn;
         for (handle, sprites) in groups {
-            // Текстура заимствуется из карты, а меняется только поле fb:
-            // заимствование разных полей одновременно допустимо, клона нет.
             let Some(texture) = self.textures.get(&handle) else {
                 continue;
             };
             for sprite in sprites {
-                self.begin_draw();
-                draw_sprite_into(
-                    &mut self.fb,
-                    self.viewport,
-                    texture,
-                    sprite,
-                    Sampler::default(),
-                );
+                draw_sprite_into(&mut self.fb, viewport, texture, sprite, Sampler::default());
             }
         }
     }
