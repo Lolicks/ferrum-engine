@@ -7,6 +7,54 @@ breaking changes в публичном API Core — только в major-вер
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-13
+
+Patch-релиз: доводка после аудита 2.1.0, публичный API не менялся.
+
+### Fixed
+
+- CI на Linux/macOS: тесты DX11/DX12-бэкендов, проверяющие реальную
+  D3D-реализацию, гейтятся `#[cfg(windows)]`; не-Windows заглушка имеет
+  свой честный контракт (`ERR_UNAVAILABLE`/`ERR_INVALID_HANDLE`).
+- MSRV: `engine-mcp` закреплён на `rmcp 0.10` (линия 0.11+ через
+  `rmcp-macros`/`darling` требует rustc 1.88, ADR-0002 заявляет 1.85);
+  код адаптирован к API 0.10 (`Content`, `CallToolRequestParam`,
+  ручной `ServerHandler` + `rmcp::serve_server`).
+- `ferrum-jobs`: `spawn_after` переживает отравленный мьютекс
+  waiting-очереди вместо паники.
+- `ferrum-ecs-macros`: диапазон явного `#[component(id = N)]`
+  проверяется в `u64` до сужения до `u32` (ID > `u32::MAX` больше не
+  обрезается и не проходит assert).
+- `ferrum-alloc`: честный `alloc_default` (инициализирует
+  `T::default()`); `alloc_zeroed` оставлен deprecated-алиасом.
+- `ferrum-ui`: Tab-навигация читает кромку клавиши один раз,
+  направление решает Shift.
+- `ferrum-render`: размер `ShadowMap` клампится (переполнение `u32` и
+  гигантская аллокация по внешнему размеру невозможны), регрессионный
+  тест; документация растеризатора больше не обещает несуществующий
+  tile-binned многопоточный путь.
+- `ferrum-core`: удалено мёртвое состояние `ConnectionManager::my_logical`.
+- Шаблон игры: сейв вызывает `sync_all()` перед rename (fsync, как было
+  обещано в комментарии); `entry_scene` действительно загружается
+  (`ferrum-scene 1` через `SceneDocument` или бинарный `FERSCENE`),
+  компоненты получили явные стабильные ID для сейвов/сцен.
+
+### Changed
+
+- CI собирает по умолчанию только под Windows (`windows` + `lint`);
+  linux/macos/ios/android/wasm запускаются вручную через
+  `workflow_dispatch` с `include_platform_jobs=true`, fuzz/sanitizers/
+  bench — с `include_soak_jobs=true`.
+- CI: добавлены job'ы `wasm` и `android`, на которые уже ссылалась
+  документация; `ios` переведён на `macos-latest` (конфигурация
+  `macos-14` не поддерживается аккаунтом).
+- `games/simple-2d` исключён из корневого workspace (standalone, как
+  остальные игры).
+- Документация приведена к коду: GUIDE (`AudioSource::new(clip)`,
+  `reg.register::<T>()`, `plan_build(&cfg, &manifest)`,
+  `ConnectionManager::new_client/new_server`), ARCHITECTURE,
+  PLATFORM_SUPPORT.
+
 ## [2.1.0] - 2026-12-13
 
 Additive-релиз: новые возможности поверх 2.0.0, публичный API не
