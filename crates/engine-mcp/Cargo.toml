@@ -10,7 +10,9 @@ name = "engine-mcp"
 path = "src/main.rs"
 
 [dependencies]
-rmcp = { version = "3", default-features = false, features = ["server", "macros", "transport-io", "base64", "schemars"] }
+# Пин < 0.11: rmcp 0.11+ (через rmcp-macros/darling 0.23) требует rustc 1.88,
+# а MSRV движка по ADR-0002 — 1.85 (CI job `msrv` в linux-джобе).
+rmcp = { version = "0.10", default-features = false, features = ["server", "macros", "transport-io", "base64", "schemars"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -19,5 +21,5 @@ anyhow = "1"
 
 [dev-dependencies]
 ferrum-debug-protocol = { path = "../ferrum-debug-protocol" }
-rmcp = { version = "3", default-features = false, features = ["client", "transport-child-process"] }
+rmcp = { version = "0.10", default-features = false, features = ["client", "transport-child-process"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process"] }
