@@ -815,6 +815,11 @@ impl GlyphAtlas {
 /// Rasterize a glyph outline into an alpha mask by accumulating
 /// anti-aliased coverage from line segments (non-zero winding).
 #[allow(clippy::too_many_arguments)]
+/// Cap on flattened outline edges per glyph: a malicious font with
+/// millions of contours must not exhaust memory during rasterization.
+const MAX_GLYPH_EDGES: usize = 1 << 16;
+
+#[allow(clippy::too_many_arguments)] // glyph geometry + target mask
 fn rasterize_glyph(
     face: &FontFace,
     glyph_id: u16,
@@ -830,14 +835,21 @@ fn rasterize_glyph(
         current: (f32, f32),
         start: (f32, f32),
     }
+    impl Segments {
+        fn push_edge(&mut self, x1: f32, y1: f32) {
+            if self.edges.len() < MAX_GLYPH_EDGES {
+                self.edges.push((self.current.0, self.current.1, x1, y1));
+            }
+            self.current = (x1, y1);
+        }
+    }
     impl ttf_parser::OutlineBuilder for Segments {
         fn move_to(&mut self, x: f32, y: f32) {
             self.current = (x, y);
             self.start = (x, y);
         }
         fn line_to(&mut self, x: f32, y: f32) {
-            self.edges.push((self.current.0, self.current.1, x, y));
-            self.current = (x, y);
+            self.push_edge(x, y);
         }
         fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
             // Flatten the quadratic curve into short line segments.
@@ -847,8 +859,7 @@ fn rasterize_glyph(
                 let mt = 1.0 - t;
                 let px = mt * mt * x0 + 2.0 * mt * t * x1 + t * t * x;
                 let py = mt * mt * y0 + 2.0 * mt * t * y1 + t * t * y;
-                self.edges.push((self.current.0, self.current.1, px, py));
-                self.current = (px, py);
+                self.push_edge(px, py);
             }
         }
         fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
@@ -864,14 +875,13 @@ fn rasterize_glyph(
                     + 3.0 * mt * mt * t * y1
                     + 3.0 * mt * t * t * y2
                     + t * t * t * y;
-                self.edges.push((self.current.0, self.current.1, px, py));
-                self.current = (px, py);
+                self.push_edge(px, py);
             }
         }
         fn close(&mut self) {
             if self.current != self.start {
-                self.edges
-                    .push((self.current.0, self.current.1, self.start.0, self.start.1));
+                let (sx, sy) = self.start;
+                self.push_edge(sx, sy);
             }
             self.current = self.start;
         }
