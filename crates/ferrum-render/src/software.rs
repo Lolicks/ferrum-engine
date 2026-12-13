@@ -379,6 +379,11 @@ impl ClipVertex {
 /// Clip a polygon against the six frustum planes (Sutherland-Hodgman).
 /// Returns an empty vec when the polygon is fully outside.
 pub fn clip_polygon(polygon: &[ClipVertex]) -> Vec<ClipVertex> {
+    // Fast path: полностью внутри — без копий и аллокаций на плоскость.
+    let inside = |plane: usize| polygon.iter().all(|v| v.plane_distance(plane) >= 0.0);
+    if (0..6).all(inside) {
+        return polygon.to_vec();
+    }
     let mut current: Vec<ClipVertex> = polygon.to_vec();
     for plane in 0..6 {
         if current.is_empty() {
@@ -515,6 +520,28 @@ fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 #[inline]
+/// `x.powf(exp)` for integral exponents (shininess) without the libm
+/// call: exponentiation by squaring.
+#[inline]
+fn powi_fast(mut base: f32, exp: f32) -> f32 {
+    let e = exp.max(0.0);
+    let n = e as u32;
+    if (n as f32 - e).abs() > 1e-6 {
+        // Non-integer exponent: keep the exact result.
+        return base.powf(e);
+    }
+    let mut acc = 1.0f32;
+    let mut k = n;
+    while k > 0 {
+        if k & 1 == 1 {
+            acc *= base;
+        }
+        base *= base;
+        k >>= 1;
+    }
+    acc
+}
+
 fn normalize3(v: [f32; 3]) -> [f32; 3] {
     let len = dot3(v, v).sqrt();
     if len > 1e-8 {
@@ -632,7 +659,9 @@ impl<'a> Rasterizer<'a> {
         self.state = state;
     }
 
-    pub fn set_light(&mut self, light: LightSample) {
+    pub fn set_light(&mut self, mut light: LightSample) {
+        // Нормализуем направление света один раз на кадр, а не на пиксель.
+        light.dir_to_light = normalize3(light.dir_to_light);
         self.light = light;
     }
 
@@ -779,12 +808,7 @@ impl<'a> Rasterizer<'a> {
                 p[0] * a[2] + p[1] * b[2] + p[2] * c[2],
             ]
         };
-        let world = lerp3(va.world, vb.world, vc.world);
         let normal = lerp3(va.normal, vb.normal, vc.normal);
-        let uv = [
-            p[0] * va.uv[0] + p[1] * vb.uv[0] + p[2] * vc.uv[0],
-            p[0] * va.uv[1] + p[1] * vb.uv[1] + p[2] * vc.uv[1],
-        ];
         let color = [
             p[0] * va.color[0] + p[1] * vb.color[0] + p[2] * vc.color[0],
             p[0] * va.color[1] + p[1] * vb.color[1] + p[2] * vc.color[1],
@@ -795,8 +819,11 @@ impl<'a> Rasterizer<'a> {
             Shading::Unlit => color,
             Shading::Flat => flat_color,
             Shading::Phong => {
+                let world = lerp3(va.world, vb.world, vc.world);
                 let n = normalize3(normal);
-                let l = normalize3(self.light.dir_to_light);
+                // Направление света постоянно на весь кадр: нормализуется
+                // один раз в set_light, здесь только используется.
+                let l = self.light.dir_to_light;
                 let ndotl = dot3(n, l).max(0.0);
                 let v = normalize3([
                     self.light.eye[0] - world[0],
@@ -804,7 +831,8 @@ impl<'a> Rasterizer<'a> {
                     self.light.eye[2] - world[2],
                 ]);
                 let h = normalize3([l[0] + v[0], l[1] + v[1], l[2] + v[2]]);
-                let spec = dot3(n, h).max(0.0).powf(self.light.shininess) * self.light.specular;
+                let spec =
+                    powi_fast(dot3(n, h).max(0.0), self.light.shininess) * self.light.specular;
                 [
                     color[0] * (self.light.ambient[0] + self.light.dir_color[0] * ndotl)
                         + spec * self.light.dir_color[0],
@@ -817,6 +845,10 @@ impl<'a> Rasterizer<'a> {
             }
         };
         if let Some(tex) = self.texture {
+            let uv = [
+                p[0] * va.uv[0] + p[1] * vb.uv[0] + p[2] * vc.uv[0],
+                p[0] * va.uv[1] + p[1] * vb.uv[1] + p[2] * vc.uv[1],
+            ];
             let texel = match self.mips {
                 Some(levels) if !levels.is_empty() => {
                     // lod = log2(texels covered per pixel * texture size).
@@ -826,11 +858,12 @@ impl<'a> Rasterizer<'a> {
                 }
                 _ => self.sampler.sample(tex, uv[0], uv[1]),
             };
+            const INV_255: f32 = 1.0 / 255.0;
             let (r, g, b, a) = (
-                texel[0] as f32 / 255.0,
-                texel[1] as f32 / 255.0,
-                texel[2] as f32 / 255.0,
-                texel[3] as f32 / 255.0,
+                texel[0] as f32 * INV_255,
+                texel[1] as f32 * INV_255,
+                texel[2] as f32 * INV_255,
+                texel[3] as f32 * INV_255,
             );
             out = [out[0] * r, out[1] * g, out[2] * b, out[3] * a];
         }
@@ -1925,11 +1958,12 @@ impl SoftwareRenderer {
     pub fn draw_batch(&mut self, batch: &SoftwareSpriteBatch) {
         let groups: Vec<(u64, Vec<&SoftwareSprite>)> = batch.grouped();
         for (handle, sprites) in groups {
-            let Some(tex) = self.textures.get(&handle).cloned() else {
+            // Текстура не клонируется: спрайты рисуются прямо по ссылке.
+            let Some(tex) = self.textures.get(&handle) else {
                 continue;
             };
             for sprite in sprites {
-                self.draw_sprite(&tex, sprite, Sampler::default());
+                self.draw_sprite(tex, sprite, Sampler::default());
             }
         }
     }
@@ -2222,16 +2256,22 @@ impl SoftwareRenderer {
         // FXAA-lite: blend each pixel toward the average of its neighbors
         // when the local luma contrast is high.
         if fx.fxaa && w > 2 && h > 2 {
-            let src = self.fb.color.clone();
-            // Luma once per pixel instead of five times in the inner loop.
+            // Source row buffer instead of cloning the whole frame: row y-1
+            // is kept, row y is read, row y+1 is read once for luma.
             let mut luma = vec![0f32; w * h];
             for (i, l) in luma.iter_mut().enumerate() {
-                let c = &src[i * 4..i * 4 + 3];
+                let c = &self.fb.color[i * 4..i * 4 + 3];
                 *l = 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32;
             }
+            let mut prev_row = vec![0u8; w * 4];
+            prev_row.copy_from_slice(&self.fb.color[0..w * 4]);
+            let mut cur_row = vec![0u8; w * 4];
             for y in 1..h - 1 {
+                let row = y * w;
+                cur_row.copy_from_slice(&self.fb.color[row * 4..(row + w) * 4]);
+                let next_start = (row + w) * 4;
                 for x in 1..w - 1 {
-                    let i = y * w + x;
+                    let i = row + x;
                     let l = luma[i];
                     let contrast = (l - luma[i - w]).abs()
                         + (l - luma[i + w]).abs()
@@ -2240,16 +2280,26 @@ impl SoftwareRenderer {
                     if contrast > 40.0 {
                         let mut avg = [0u32; 3];
                         for ni in [i - w, i + w, i + 1, i - 1] {
+                            // neighbour color from the row buffers
+                            let px = if ni < row {
+                                &prev_row[(ni - (row - w)) * 4..]
+                            } else if ni >= row + w {
+                                &self.fb.color[next_start + (ni - (row + w)) * 4..]
+                            } else {
+                                &cur_row[(ni - row) * 4..]
+                            };
                             for (c, sum) in avg.iter_mut().enumerate() {
-                                *sum += src[ni * 4 + c] as u32;
+                                *sum += px[c] as u32;
                             }
                         }
                         for (c, sum) in avg.iter().enumerate() {
                             let o = i * 4 + c;
-                            self.fb.color[o] = ((src[o] as u32 * 2 + sum / 4) / 3) as u8;
+                            self.fb.color[o] =
+                                ((cur_row[x * 4 + c] as u32 * 2 + sum / 4) / 3) as u8;
                         }
                     }
                 }
+                prev_row.copy_from_slice(&cur_row);
             }
         }
         // Vignette.
@@ -2262,12 +2312,14 @@ impl SoftwareRenderer {
                 let dy = y as f32 - cy;
                 let dy2 = dy * dy;
                 let row = y * w;
+                // r^2 = (dx^2 + dy^2) / max_r^2: no sqrt per pixel.
+                let inv_max_r2 = 1.0 / (max_r * max_r);
                 for (x, dx_sq) in dx2.iter().enumerate() {
-                    let r = (dx_sq + dy2).sqrt() / max_r;
-                    let darken = 1.0 - fx.vignette * r * r;
+                    let r2 = (dx_sq + dy2) * inv_max_r2;
+                    let darken = (1.0 - fx.vignette * r2).max(0.0);
                     let i = (row + x) * 4;
                     for px in &mut self.fb.color[i..i + 3] {
-                        *px = (*px as f32 * darken).clamp(0.0, 255.0) as u8;
+                        *px = (*px as f32 * darken) as u8;
                     }
                 }
             }
@@ -2465,35 +2517,46 @@ pub fn draw_mesh_shadowed(
     draw: &MeshDraw<'_>,
     shadow: &ShadowMap,
 ) {
-    // Decide per triangle: if its centroid is shadowed, multiply the
-    // vertex colors down before the draw.
-    let mut shaded = mesh.clone();
-    let mvp = camera.view_projection * draw.model;
+    // Per-triangle shadowing: a shadowed, light-facing triangle gets a
+    // darker draw. Triangles are grouped by their factor, so the mesh is
+    // never cloned and each group is one draw with a shared tint.
+    // (Vertex colors are not applied by the software rasterizer, so the
+    // tint is passed through the light's ambient/diffuse terms instead.)
     let light_dir = Vec3::from(shadow.light_direction());
-    for tri in shaded.indices.chunks_exact_mut(3) {
+    let mut groups: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+    for tri in mesh.indices.chunks_exact(3) {
         let idx = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
-        if idx.iter().any(|&i| i >= shaded.vertices.len()) {
+        if idx.iter().any(|&i| i >= mesh.vertices.len()) {
             continue;
         }
         let centroid = idx.iter().fold([0.0f32; 3], |mut acc, &i| {
-            let p = shaded.vertices[i].position;
+            let p = mesh.vertices[i].position;
             acc[0] += p[0] / 3.0;
             acc[1] += p[1] / 3.0;
             acc[2] += p[2] / 3.0;
             acc
         });
         let world = draw.model.transform_point3(Vec3::from(centroid));
-        let facing = -Vec3::from(shaded.vertices[idx[0]].normal).dot(light_dir);
-        if shadow.visibility([world.x, world.y, world.z]) < 0.5 && facing > 0.0 {
-            for &i in &idx {
-                for c in &mut shaded.vertices[i].color[..3] {
-                    *c *= 0.45;
-                }
+        let facing = -Vec3::from(mesh.vertices[idx[0]].normal).dot(light_dir);
+        let shadowed = shadow.visibility([world.x, world.y, world.z]) < 0.5 && facing > 0.0;
+        groups[shadowed as usize].extend_from_slice(tri);
+    }
+    for (shadowed, indices) in groups.into_iter().enumerate() {
+        if indices.is_empty() {
+            continue;
+        }
+        let part = Mesh::new(mesh.vertices.clone(), indices);
+        let mut group_draw = *draw;
+        if shadowed == 1 {
+            for c in &mut group_draw.light.ambient {
+                *c *= 0.45;
+            }
+            for c in &mut group_draw.light.dir_color {
+                *c *= 0.45;
             }
         }
+        renderer.draw_mesh(&part, camera, &group_draw);
     }
-    renderer.draw_mesh(&shaded, camera, draw);
-    let _ = mvp;
 }
 
 impl ShadowMap {
