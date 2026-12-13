@@ -338,27 +338,37 @@ impl SceneDocument {
         let mut id_of: HashMap<Entity, u32> = HashMap::new();
         let mut doc = SceneDocument::new();
         let mut order: Vec<Entity> = Vec::new();
-        fn walk(world: &World, entity: Entity, order: &mut Vec<Entity>, seen: &mut Vec<Entity>) {
-            if seen.contains(&entity) {
-                return;
-            }
-            seen.push(entity);
-            order.push(entity);
-            for child in scene_children_of(world, entity) {
-                if world.is_alive(child) {
-                    walk(world, child, order, seen);
+        // Iterative depth-first walk: hierarchy depth is data-driven and
+        // recursion would overflow the stack on a long chain.
+        fn walk(
+            world: &World,
+            root: Entity,
+            order: &mut Vec<Entity>,
+            seen: &mut std::collections::HashSet<Entity>,
+        ) {
+            let mut stack = vec![root];
+            while let Some(entity) = stack.pop() {
+                if !seen.insert(entity) {
+                    continue;
                 }
+                order.push(entity);
+                let children: Vec<Entity> = scene_children_of(world, entity)
+                    .into_iter()
+                    .filter(|c| world.is_alive(*c))
+                    .collect();
+                // Reverse so children keep their declaration order.
+                stack.extend(children.into_iter().rev());
             }
         }
-        let mut seen: Vec<Entity> = Vec::new();
+        let mut seen_set: std::collections::HashSet<Entity> = std::collections::HashSet::new();
         for &entity in &entities {
             if parent_of(world, entity).is_none() {
-                walk(world, entity, &mut order, &mut seen);
+                walk(world, entity, &mut order, &mut seen_set);
             }
         }
         for &entity in &entities {
-            if !seen.contains(&entity) {
-                walk(world, entity, &mut order, &mut seen);
+            if !seen_set.contains(&entity) {
+                walk(world, entity, &mut order, &mut seen_set);
             }
         }
         for &entity in &order {
