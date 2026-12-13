@@ -62,12 +62,18 @@ winit events ──> игра (Game loop)
   └─ AudioEngine::update(frames) → backend.play (SPSC ring → cpal callback)
 ```
 
-Без GPU (headless/CI/тесты) тот же кадр рисуется CPU-растеризатором:
-`SoftwareRenderer` (в `ferrum-render::software`) получает меши/спрайты,
-выдаёт RGBA-кадр с z-буфером, освещением, тенями и постобработкой;
-`ferrum-app` создаёт его на каждый кадр (`Frame::software`), а результат
-можно отдать в backend как текстуру или записать в файл (пример
-`ferrum-demo-software-render`).
+Без GPU (headless/CI/тесты и Software-режим окна) тот же кадр рисуется
+CPU-растеризатором: `SoftwareRenderer` (в `ferrum-render::software`)
+получает меши/спрайты, выдаёт RGBA-кадр с z-буфером, освещением, тенями
+и постобработкой. `ferrum-app` владеет **одним** рендерером на прогон
+(`Frame::software`), ресайзит его только при реальной смене разрешения
+и в оконном Software-режиме (`RendererChoice::Software`,
+`FERRUM_GAME_BACKEND=software`) выводит кадр через GDI
+(`StretchDIBits` в `ferrum-app::gdi`) — без DirectX/Vulkan/OpenGL и без
+backend-DLL. GPU-режим (`RendererChoice::Gpu`, по умолчанию) не менялся:
+backend грузится через runtime, `Frame::backend` — `Option`. Offline-вывод
+кадра в файл: `ferrum-demo-software-render`; живое окно:
+`ferrum-demo-software-window`.
 
 Загрузка ассетов: `AssetRegistry` (sync или jobs) и
 `StreamingAssetLoader` (отдельный воркер-поток, тикеты, приоритеты,

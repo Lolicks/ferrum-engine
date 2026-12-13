@@ -7,6 +7,32 @@ breaking changes в публичном API Core — только в major-вер
 
 ## [Unreleased]
 
+### Added
+
+- `ferrum-app`: Software Renderer стал полноценным участником runtime.
+  `RendererChoice::{Gpu, Software}` (`AppConfig::with_software_renderer`,
+  `FERRUM_GAME_BACKEND=software`): один `SoftwareRenderer` на прогон
+  (ресайз только при реальной смене разрешения, framebuffer/depth/
+  текстуры/mip/sampler-кэши переживают кадры), `Frame::backend` —
+  `Option` (`begin`/`clear`/`end` без backend'а — no-op), `Frame::dpi`,
+  сохранение viewport при сворачивании окна (0×0 resize).
+- `ferrum-app::gdi`: CPU-only вывод кадра в Windows-окно через GDI
+  (`StretchDIBits`, top-down DIB, переиспользуемый BGRA-буфер) —
+  Software Renderer работает без DirectX/Vulkan/OpenGL и backend-DLL.
+- Новое демо `ferrum-demo-software-window`: настоящая игра в окне на CPU.
+- `ferrum-render`: `QualityProfile::{LowEnd, Balanced, High}` →
+  `QualitySettings` (разрешение, лимит FPS, дальность, частицы, тяжёлые
+  эффекты, упрощённое освещение, LOD, бюджет кадра) и `post_fx()`.
+- `ferrum-ext-physics`: spatial hash broadphase вместо полного перебора
+  O(n²) (детерминированные пары, плоскости со всеми телами), тесты на
+  надмножество пар и детерминизм.
+
+### Fixed
+
+- `games/*`: явный `FERRUM_GAME_BACKEND` больше не откатывается молча на
+  null-backend (неизвестное значение — ошибка селектора); `dx12`
+  действительно выбирает DX12.
+
 ## [2.1.1] - 2026-12-13
 
 Patch-релиз: доводка после аудита 2.1.0, публичный API не менялся.

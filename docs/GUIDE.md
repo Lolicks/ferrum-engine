@@ -395,13 +395,42 @@ App::new(config, |frame| {
 .run()?;
 ```
 
-`Frame` даёт backend, surface, viewport, `dt`, `elapsed`, индекс кадра,
+`Frame` даёт backend (`Option`: `None` в Software-режиме без backend'а),
+surface, viewport, `dt`, `elapsed`, индекс кадра, `dpi` (масштаб окна),
 `FrameMetrics` (CPU-время, draw calls, вершины), `Frame::input`
 (клавиатура/мышь/колесо, см. §11) и `Frame::software` (CPU-растеризатор,
 см. §9 — рисование без GPU). `AppConfig::headless()` запускает цикл без
 окна (CI/серверы) и всегда на null-backend, `--frames=N`/`FERRUM_GAME_FRAMES`
-ограничивает прогон, `FERRUM_GAME_BACKEND` выбирает backend для оконного
-прогона.
+ограничивает прогон.
+
+### Выбор Renderer: GPU или Software
+
+Один и тот же `App`-API для обоих режимов; выбор явный и никогда не
+переключается молча:
+
+```rust
+use ferrum_app::{App, AppConfig};
+
+// CPU-рендеринг в обычном окне: без DirectX/Vulkan/OpenGL и без backend-DLL.
+// На Windows кадр выводится через GDI (StretchDIBits), не через GPU.
+let config = AppConfig::new("My Game", 640, 480)
+    .with_software_renderer()
+    .with_frames(0);
+App::new(config, |frame| {
+    frame.software.clear([0.1, 0.1, 0.2, 1.0]);
+    // ... frame.software.draw_mesh / draw_sprite / apply_post ...
+    Ok(())
+})
+.run()?;
+```
+
+- `FERRUM_GAME_BACKEND` принимает `dx12`, `dx11`, `null`, `software`;
+  неизвестное значение — понятная ошибка, а не откат на null.
+- В Software-режиме `SoftwareRenderer` создаётся один раз за прогон и
+  ресайзится только при реальной смене разрешения: framebuffer, depth,
+  текстуры и mip/sampler-кэши переживают кадры.
+- GPU-режим по умолчанию прежний: DX12 → DX11 → null (Windows).
+- Демо: `cargo run --bin ferrum-demo-software-window -p ferrum-example-headless`.
 
 ## 9. Рендер-модель Core
 
@@ -440,9 +469,15 @@ App::new(config, |frame| {
   `Camera3D`/`Camera2D`, текстуры с nearest/bilinear выборкой и мип-цепочкой
   (трилинейный LOD по производным UV), спрайты/тайлмапы/битмап-шрифты/частицы,
   тени (`ShadowMap` + PCF) и постобработка (`apply_post`: tone mapping
-  Reinhard/ACES, bloom, FXAA, vignette, gamma). `ferrum-app` даёт рендерер
-  каждому кадру в `Frame::software`, демо:
-  `cargo run --bin ferrum-demo-software-render -p ferrum-example-headless`.
+  Reinhard/ACES, bloom, FXAA, vignette, gamma). `ferrum-app` владеет одним
+  рендерером на прогон (`Frame::software`), демо:
+  `cargo run --bin ferrum-demo-software-render -p ferrum-example-headless`
+  (offline в PPM) и `ferrum-demo-software-window` (живое окно через GDI).
+- Профили качества: `QualityProfile::{LowEnd, Balanced, High}` →
+  `QualitySettings` (разрешение, лимит FPS, дальность, частицы, тяжёлые
+  эффекты, упрощённое освещение, LOD, бюджет кадра) и `post_fx()` под
+  бюджет эффектов. Low-End рассчитан на слабый CPU (i3-2310M-класс), а
+  GPU backend'ы профили не ограничивают.
 
 Шейдеры (`ferrum-shader`): `expand_includes` раскрывает `#include`
 рекурсивно (относительно файла и search-dirs, без циклов и дублей),
@@ -585,7 +620,10 @@ damping, rest)` / `::fixed(...)`, `break_force`. Трейт
 контакты сфера-сфера/сфера-AABB/AABB-AABB/бокс-плоскость, джойнты с
 итеративной проекцией и разрывом по силе (`drain_broken_joints()`),
 CCD сабстепами (`set_ccd(id, CcdMode::...)`, движение ≤ полуэкстента
-за сабстеп), raycast со слоями-масками. Подключение как опции хоста
+за сабстеп), raycast со слоями-масками. Пары тел ищет spatial hash
+broadphase (ячейка = наибольший экстент тела; плоскости парятся со
+всеми; пары отсортированы и уникальны — порядок детерминирован), а не
+полный перебор O(n²). Подключение как опции хоста
 расширений — обёртка `ferrum_ext_physics::PhysicsExtension` над своим
 миром (см. тесты крейта). Ротационной динамики нет — задокументировано
 в `DEVELOPMENT_STATUS.md`, не имитируется.

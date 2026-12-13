@@ -152,6 +152,7 @@ python scripts/check_tiers.py                               # правила з�
 - **`games/example-game`** — эталон Level 3: Core + два расширения, запуск без GPU
 - **`ferrum-demo-2d` / `ferrum-demo-3d` / `ferrum-demo-net` / `ferrum-demo-2d-particles`** — headless-демо (ECS, сцена+IK, netplay, спрайты+частицы) пакета `examples/headless-demo`
 - **`examples/editor-gui`** — GUI-оболочка редактора сцены на egui
+- **`ferrum-demo-software-window`** — игра в настоящем окне, полностью на CPU Software Renderer (GDI-вывод, без GPU и backend-DLL)
 
 ## Документация
 
