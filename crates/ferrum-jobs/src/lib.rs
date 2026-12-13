@@ -247,7 +247,12 @@ impl<'env> Scope<'env> {
 }
 
 fn promote_waiting(state: &ScopeState, injectors: &[Injector<Task>; 3]) {
-    let mut waiting = state.waiting.lock().unwrap();
+    // A panic while the lock was held must not poison every later scope:
+    // the list is plain data, so recovering it is safe.
+    let mut waiting = state
+        .waiting
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if waiting.is_empty() {
         return;
     }
@@ -691,6 +696,27 @@ mod tests {
             11,
             "parent (+1) and dependent (+10) must both complete before unwind"
         );
+    }
+
+    #[test]
+    fn panicked_job_does_not_poison_later_scopes() {
+        let jobs = JobSystem::with_threads(2);
+        let result = panic::catch_unwind(AssertUnwindSafe(|| {
+            jobs.scope(|s| {
+                s.spawn(|| panic!("job boom"));
+            });
+        }));
+        assert!(result.is_err());
+        // The waiting-list lock must not stay poisoned for the next scope.
+        let ran = AtomicUsize::new(0);
+        let ran_ref = &ran;
+        jobs.scope(|s| {
+            let parent = s.spawn_with_handle(|| {});
+            s.spawn_after(&parent, move || {
+                ran_ref.fetch_add(1, Ordering::Relaxed);
+            });
+        });
+        assert_eq!(ran.load(Ordering::Relaxed), 1);
     }
 
     #[test]
