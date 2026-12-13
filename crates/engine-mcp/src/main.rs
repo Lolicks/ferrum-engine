@@ -19,7 +19,8 @@ use std::process::Command;
 use base64::Engine as _;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, Content};
-use rmcp::{ErrorData as McpError, ServiceExt, schemars, tool, tool_router};
+use rmcp::service::{RequestContext, RoleServer};
+use rmcp::{ErrorData as McpError, schemars, tool, tool_router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -55,6 +56,8 @@ pub struct RunBenchmarkArgs {
 struct EngineTools {
     debug_addr: String,
     workspace: PathBuf,
+    // rmcp 0.10 хранит роутер инструментов в поле, а не в статике.
+    tool_router: rmcp::handler::server::router::tool::ToolRouter<Self>,
 }
 
 impl EngineTools {
@@ -65,6 +68,7 @@ impl EngineTools {
             workspace: std::env::var_os("FERRUM_ENGINE_WORKSPACE")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))),
+            tool_router: Self::tool_router(),
         }
     }
 
@@ -245,7 +249,7 @@ fn run_cargo_bench(workspace: PathBuf, name: String, quick: bool) -> Result<Stri
     .to_string())
 }
 
-#[tool_router(server_handler)]
+#[tool_router]
 impl EngineTools {
     #[tool(
         description = "Get the current world state (entities and component summary) from the running engine"
@@ -361,10 +365,43 @@ impl EngineTools {
     }
 }
 
+// rmcp 0.10 не умеет `#[tool_router(server_handler)]`: протокол-обработчик
+// реализуется вручную поверх роутера (в 3.x это генерировал макрос).
+impl rmcp::ServerHandler for EngineTools {
+    fn get_info(&self) -> rmcp::model::ServerInfo {
+        rmcp::model::ServerInfo {
+            instructions: Some(
+                "Ferrum Engine debug bridge: world state, stats, entity spawning, input injection"
+                    .into(),
+            ),
+            capabilities: rmcp::model::ServerCapabilities::builder().enable_tools().build(),
+            ..Default::default()
+        }
+    }
+
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParam,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        self.tool_router.call(tcc).await
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParam>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListToolsResult, McpError> {
+        Ok(rmcp::model::ListToolsResult::with_all_items(
+            self.tool_router.list_all(),
+        ))
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let tools = EngineTools::new();
-    let service = tools.serve(rmcp::transport::stdio()).await?;
+    let service = rmcp::serve_server(EngineTools::new(), rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
 }
