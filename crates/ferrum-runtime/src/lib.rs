@@ -349,49 +349,6 @@ fn null_vtable_field(v: &BackendVTable) -> Option<&'static str> {
     None
 }
 
-/// How many fields `null_vtable_field` checks (kept in sync with its list).
-fn checked_vtable_fields() -> usize {
-    macro_rules! count {
-        ($($field:ident),* $(,)?) => {
-            [$(stringify!($field)),*].len()
-        };
-    }
-    count!(
-        get_info,
-        get_stats,
-        create_surface,
-        destroy_surface,
-        create_buffer,
-        destroy_buffer,
-        buffer_upload,
-        create_pipeline,
-        destroy_pipeline,
-        begin_frame,
-        end_frame,
-        clear,
-        bind_pipeline,
-        bind_vertex_buffer,
-        draw_arrays,
-        draw_instanced,
-        shutdown,
-        create_texture_2d,
-        destroy_texture,
-        create_sampler,
-        destroy_sampler,
-        bind_texture,
-        bind_index_buffer,
-        draw_indexed,
-        draw_indexed_instanced,
-        resize_surface,
-        set_viewport,
-    )
-}
-
-/// Number of fields in [`BackendVTable`].
-fn full_field_count() -> usize {
-    std::mem::size_of::<BackendVTable>() / std::mem::size_of::<usize>()
-}
-
 /// Имя файла библиотеки backend'а для текущей платформы.
 pub fn library_filename(kind: u32) -> String {
     let base = match kind {
@@ -558,6 +515,49 @@ pub fn select_backend(dirs: &[PathBuf], priority: &[u32]) -> Result<BackendSelec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How many fields `null_vtable_field` checks (kept in sync with its list).
+    fn checked_vtable_fields() -> usize {
+        macro_rules! count {
+            ($($field:ident),* $(,)?) => {
+                [$(stringify!($field)),*].len()
+            };
+        }
+        count!(
+            get_info,
+            get_stats,
+            create_surface,
+            destroy_surface,
+            create_buffer,
+            destroy_buffer,
+            buffer_upload,
+            create_pipeline,
+            destroy_pipeline,
+            begin_frame,
+            end_frame,
+            clear,
+            bind_pipeline,
+            bind_vertex_buffer,
+            draw_arrays,
+            draw_instanced,
+            shutdown,
+            create_texture_2d,
+            destroy_texture,
+            create_sampler,
+            destroy_sampler,
+            bind_texture,
+            bind_index_buffer,
+            draw_indexed,
+            draw_indexed_instanced,
+            resize_surface,
+            set_viewport,
+        )
+    }
+
+    /// Number of fields in [`BackendVTable`].
+    fn full_field_count() -> usize {
+        std::mem::size_of::<BackendVTable>() / std::mem::size_of::<usize>()
+    }
 
     #[test]
     fn null_vtable_field_is_detected() {
