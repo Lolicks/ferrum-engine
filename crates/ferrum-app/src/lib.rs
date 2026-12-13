@@ -765,7 +765,18 @@ mod tests {
         assert_eq!((config.width, config.height), (320, 240));
         assert_eq!(config.target_frames, 10);
         assert!(config.headless);
-        assert_eq!(config.renderer, RendererChoice::Gpu);
+        // Auto is the default: the renderer is chosen from what is available.
+        assert_eq!(config.renderer, RendererChoice::Auto);
+        assert_eq!(
+            AppConfig::new("gpu", 1, 1).with_gpu_renderer().renderer,
+            RendererChoice::Gpu
+        );
+        assert_eq!(
+            AppConfig::new("dx11", 1, 1)
+                .with_backend_kind(ferrum_facade::KIND_DX11)
+                .backends,
+            vec![ferrum_facade::KIND_DX11]
+        );
         assert_eq!(config.backend_dirs.len(), 1);
         assert_eq!(config.timeout, Duration::from_secs(30));
         let soft = AppConfig::new("demo", 320, 240).with_software_renderer();
