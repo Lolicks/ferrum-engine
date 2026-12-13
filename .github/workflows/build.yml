@@ -57,6 +57,10 @@ jobs:
           cargo build --release -p ferrum-example-headless --bins
           cargo build --release --manifest-path games/simple-2d/Cargo.toml
           cargo build --release --manifest-path games/simple-3d/Cargo.toml
+      # Starfall - the external game project (C:\ferrum-games\starfall) built
+      # against the engine's public API. It is not part of this repository.
+      - name: Build Starfall (external game on the engine API)
+        run: cargo build --release --manifest-path C:/ferrum-games/starfall/Cargo.toml
       - name: Upload backend artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -81,6 +85,12 @@ jobs:
             target/release/ferrum-demo-gpu.exe
             games/simple-2d/target/release/simple-2d-game.exe
             games/simple-3d/target/release/simple-3d-game.exe
+          if-no-files-found: warn
+      - name: Upload Starfall executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: starfall-windows
+          path: C:/ferrum-games/starfall/target/release/starfall.exe
           if-no-files-found: warn
 
   lint:
