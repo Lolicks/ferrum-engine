@@ -686,6 +686,9 @@ pub struct Rasterizer<'a> {
     sampler: Sampler,
     state: DrawState,
     light: LightSample,
+    /// Fragments that passed the depth test / were rejected by it.
+    fragments: u64,
+    depth_rejected: u64,
 }
 
 impl<'a> Rasterizer<'a> {
@@ -699,7 +702,14 @@ impl<'a> Rasterizer<'a> {
             sampler: Sampler::default(),
             state: DrawState::default(),
             light: LightSample::default(),
+            fragments: 0,
+            depth_rejected: 0,
         }
+    }
+
+    /// Fragment counters accumulated by this rasterizer.
+    pub fn fragment_stats(&self) -> (u64, u64) {
+        (self.fragments, self.depth_rejected)
     }
 
     /// Bind a mip chain for the current texture (enables trilinear).
@@ -831,7 +841,7 @@ impl<'a> Rasterizer<'a> {
                                 let p0 = b0 * iw[0] / sum;
                                 let p1 = b1 * iw[1] / sum;
                                 let p2 = b2 * iw[2] / sum;
-                                self.stats.fragments += 1;
+                                self.fragments += 1;
                                 self.shade_and_write(
                                     idx,
                                     z,
@@ -844,7 +854,7 @@ impl<'a> Rasterizer<'a> {
                                 );
                             }
                         } else {
-                            self.stats.depth_rejected += 1;
+                            self.depth_rejected += 1;
                         }
                     }
                 }
@@ -1821,6 +1831,9 @@ impl SoftwareRenderer {
             self.stats.triangles += 1;
             raster.draw_triangle(a, b, c);
         }
+        let (fragments, rejected) = raster.fragment_stats();
+        self.stats.fragments += fragments;
+        self.stats.depth_rejected += rejected;
     }
 
     /// Draw one mesh many times (instancing) with per-instance transforms.
@@ -1917,6 +1930,9 @@ impl SoftwareRenderer {
             self.stats.triangles += 1;
             raster.draw_triangle(a, b, c);
         }
+        let (fragments, rejected) = raster.fragment_stats();
+        self.stats.fragments += fragments;
+        self.stats.depth_rejected += rejected;
     }
 
     /// Draw a skybox: six-face cubemap sampled by view direction, or a
@@ -2883,14 +2899,16 @@ mod tests {
             c
         };
         r.draw_triangle(v(-0.5, -0.5), v(0.5, -0.5), v(0.5, 0.5));
-        let after_first = r.stats();
+        let (first_fragments, first_rejected) = r.fragment_stats();
         r.draw_triangle(v(-0.5, -0.5), v(0.5, -0.5), v(0.5, 0.5));
-        let after_second = r.stats();
-        assert!(after_first.fragments > 0, "fragments must be counted");
+        let (fragments, rejected) = r.fragment_stats();
+        assert!(first_fragments > 0, "fragments must be counted");
+        assert_eq!(first_rejected, 0);
         assert_eq!(
-            after_second.depth_rejected, after_first.fragments,
+            rejected, first_fragments,
             "the identical second triangle is depth-rejected"
         );
+        assert_eq!(fragments, first_fragments, "no new fragment is written");
     }
 
     #[test]
