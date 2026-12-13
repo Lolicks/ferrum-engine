@@ -132,6 +132,10 @@ pub struct LayoutNode {
     pub content_size: (f32, f32),
 }
 
+/// Nesting cap for layout/drawing: widget trees are data, and both
+/// passes are recursive.
+pub const MAX_UI_DEPTH: usize = 64;
+
 impl LayoutNode {
     pub fn new(style: LayoutStyle) -> Self {
         Self {
@@ -153,13 +157,17 @@ impl LayoutNode {
 
     /// Compute the absolute rectangle of every node under `bounds`.
     /// Returns nodes in depth-first order with their resolved rects.
+    /// Nesting is capped at [`MAX_UI_DEPTH`] (deeper subtrees are skipped).
     pub fn layout(&self, bounds: Rect) -> Vec<(usize, Rect)> {
         let mut out = Vec::new();
-        self.layout_into(bounds, &mut out);
+        self.layout_into(bounds, &mut out, 0);
         out
     }
 
-    fn layout_into(&self, bounds: Rect, out: &mut Vec<(usize, Rect)>) {
+    fn layout_into(&self, bounds: Rect, out: &mut Vec<(usize, Rect)>, depth: usize) {
+        if depth > MAX_UI_DEPTH {
+            return;
+        }
         let my_index = out.len();
         let inner = bounds.inset(self.style.padding);
         let is_row = self.style.direction == FlexDirection::Row;
@@ -245,7 +253,7 @@ impl LayoutNode {
                 Rect::new(cross_pos + cross_offset, cursor, cross_size, main_size)
             };
             cursor += main_size + self.style.gap + extra_gap;
-            child.layout_into(rect, out);
+            child.layout_into(rect, out, depth + 1);
         }
     }
 }
@@ -519,6 +527,7 @@ impl UiContext {
         commands
     }
 
+    #[allow(clippy::too_many_arguments)] // widget + geometry + style state
     fn draw_widget(
         &self,
         widget: &Widget,
@@ -528,6 +537,23 @@ impl UiContext {
         fonts: &FontFamily,
         out: &mut Vec<UiDrawCommand>,
     ) {
+        self.draw_widget_at(widget, rect, hovered, focused, fonts, out, 0);
+    }
+
+    #[allow(clippy::too_many_arguments)] // recursive form of draw_widget
+    fn draw_widget_at(
+        &self,
+        widget: &Widget,
+        rect: Rect,
+        hovered: bool,
+        focused: bool,
+        fonts: &FontFamily,
+        out: &mut Vec<UiDrawCommand>,
+        depth: usize,
+    ) {
+        if depth > MAX_UI_DEPTH {
+            return;
+        }
         let s = &self.style;
         let text_format = TextFormat {
             size: s.font_size,
@@ -652,7 +678,7 @@ impl UiContext {
                         (rect.width - s.padding.left - s.padding.right).max(cw),
                         ch,
                     );
-                    self.draw_widget(child, child_rect, false, false, fonts, out);
+                    self.draw_widget_at(child, child_rect, false, false, fonts, out, depth + 1);
                     y += ch + 4.0;
                 }
             }
@@ -943,6 +969,27 @@ mod tests {
         input.on_mouse_wheel(0.0, 1.0); // up again: clamps at zero
         ctx.begin_frame(&input, &rects, &focusable);
         assert_eq!(ctx.scroll_offset, 0.0);
+    }
+
+    #[test]
+    fn deeply_nested_panels_do_not_overflow() {
+        let mut ctx = UiContext::new();
+        let mut widget = Widget::Label {
+            text: "leaf".into(),
+        };
+        for _ in 0..500 {
+            widget = Widget::Panel {
+                children: vec![widget],
+            };
+        }
+        let fonts = FontFamily::new("none");
+        let commands = ctx.build(
+            &[widget],
+            Rect::new(0.0, 0.0, 320.0, 240.0),
+            &fonts,
+        );
+        // The tree is capped, not crashed.
+        assert!(commands.len() <= MAX_UI_DEPTH + 2, "{}", commands.len());
     }
 
     #[test]
