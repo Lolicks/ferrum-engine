@@ -556,6 +556,71 @@ fn to_u8(c: f32) -> u8 {
     (c * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
+/// Rasterize one 2D sprite (pixel coordinates -> NDC through the
+/// viewport, y flipped) into `fb`. Free function so callers can borrow a
+/// texture from the renderer while mutating only the framebuffer.
+fn draw_sprite_into(
+    fb: &mut Framebuffer,
+    viewport: Viewport,
+    texture: &Texture,
+    sprite: &SoftwareSprite,
+    sampler: Sampler,
+) {
+    let [px, py] = sprite.position;
+    let [sw, sh] = sprite.size;
+    let (s, c) = sprite.rotation.sin_cos();
+    let cx = px + sw * 0.5;
+    let cy = py + sh * 0.5;
+    let corner = |dx: f32, dy: f32| -> (f32, f32) {
+        let rx = dx * c - dy * s;
+        let ry = dx * s + dy * c;
+        (cx + rx, cy + ry)
+    };
+    let (x0, y0) = corner(-sw * 0.5, -sh * 0.5);
+    let (x1, y1) = corner(sw * 0.5, -sh * 0.5);
+    let (x2, y2) = corner(sw * 0.5, sh * 0.5);
+    let (x3, y3) = corner(-sw * 0.5, sh * 0.5);
+    let [u0, v0, u1, v1] = sprite.uv;
+    let tris = [
+        (
+            [(x0, y0), (x1, y1), (x2, y2)],
+            [(u0, v0), (u1, v0), (u1, v1)],
+        ),
+        (
+            [(x0, y0), (x2, y2), (x3, y3)],
+            [(u0, v0), (u1, v1), (u0, v1)],
+        ),
+    ];
+    let tint = sprite.color;
+    let to_ndc = |(x, y): (f32, f32)| -> (f32, f32) {
+        (
+            (x - viewport.x) / viewport.width * 2.0 - 1.0,
+            1.0 - (y - viewport.y) / viewport.height * 2.0,
+        )
+    };
+    let mut raster = Rasterizer::new(fb);
+    raster.set_viewport(viewport);
+    raster.set_texture(Some(texture));
+    raster.set_sampler(sampler);
+    raster.set_state(DrawState {
+        shading: Shading::Unlit,
+        blend: Blend::Alpha,
+        cull: false,
+        write_depth: false,
+        ..DrawState::default()
+    });
+    for (pos, uv) in tris {
+        let mut verts = [ClipVertex::new([0.0; 4]); 3];
+        for k in 0..3 {
+            let (nx, ny) = to_ndc(pos[k]);
+            verts[k] = ClipVertex::new([nx, ny, 0.0, 1.0]);
+            verts[k].uv = [uv[k].0, uv[k].1];
+            verts[k].color = tint;
+        }
+        raster.draw_triangle(verts[0], verts[1], verts[2]);
+    }
+}
+
 /// `src over dst` for 4 channels with one alpha.
 #[inline]
 fn blend_over(dst: &mut [u8; 4], src: Rgba, alpha: u8) {
@@ -1891,64 +1956,9 @@ impl SoftwareRenderer {
     /// tint, alpha blending) into the framebuffer.
     pub fn draw_sprite(&mut self, texture: &Texture, sprite: &SoftwareSprite, sampler: Sampler) {
         self.begin_draw();
+        draw_sprite_into(&mut self.fb, self.viewport, texture, sprite, sampler);
         let [px, py] = sprite.position;
         let [sw, sh] = sprite.size;
-        let (s, c) = sprite.rotation.sin_cos();
-        let cx = px + sw * 0.5;
-        let cy = py + sh * 0.5;
-        let corner = |dx: f32, dy: f32| -> (f32, f32) {
-            let rx = dx * c - dy * s;
-            let ry = dx * s + dy * c;
-            (cx + rx, cy + ry)
-        };
-        let (x0, y0) = corner(-sw * 0.5, -sh * 0.5);
-        let (x1, y1) = corner(sw * 0.5, -sh * 0.5);
-        let (x2, y2) = corner(sw * 0.5, sh * 0.5);
-        let (x3, y3) = corner(-sw * 0.5, sh * 0.5);
-        let [u0, v0, u1, v1] = sprite.uv;
-        let tris = [
-            // (positions, uvs) in CCW order for the y-down screen.
-            (
-                [(x0, y0), (x1, y1), (x2, y2)],
-                [(u0, v0), (u1, v0), (u1, v1)],
-            ),
-            (
-                [(x0, y0), (x2, y2), (x3, y3)],
-                [(u0, v0), (u1, v1), (u0, v1)],
-            ),
-        ];
-        let tint = sprite.color;
-        // Позиции выше заданы в ПИКСЕЛЯХ, а растеризатор ожидает clip-space:
-        // переводим пиксели в NDC через viewport (y инвертируется, NDC — y-up).
-        let vp = self.viewport;
-        let to_ndc = |(x, y): (f32, f32)| -> (f32, f32) {
-            (
-                (x - vp.x) / vp.width * 2.0 - 1.0,
-                1.0 - (y - vp.y) / vp.height * 2.0,
-            )
-        };
-        // Состояние одинаково для обоих треугольников: один Rasterizer на спрайт.
-        let mut raster = Rasterizer::new(&mut self.fb);
-        raster.set_viewport(vp);
-        raster.set_texture(Some(texture));
-        raster.set_sampler(sampler);
-        raster.set_state(DrawState {
-            shading: Shading::Unlit,
-            blend: Blend::Alpha,
-            cull: false,
-            write_depth: false,
-            ..DrawState::default()
-        });
-        for (pos, uv) in tris {
-            let mut verts = [ClipVertex::new([0.0; 4]); 3];
-            for k in 0..3 {
-                let (nx, ny) = to_ndc(pos[k]);
-                verts[k] = ClipVertex::new([nx, ny, 0.0, 1.0]);
-                verts[k].uv = [uv[k].0, uv[k].1];
-                verts[k].color = tint;
-            }
-            raster.draw_triangle(verts[0], verts[1], verts[2]);
-        }
         let x = px.floor().max(0.0) as u32;
         let y = py.floor().max(0.0) as u32;
         self.mark_dirty(x, y, sw.ceil() as u32 + 1, sh.ceil() as u32 + 1);
@@ -1958,12 +1968,20 @@ impl SoftwareRenderer {
     pub fn draw_batch(&mut self, batch: &SoftwareSpriteBatch) {
         let groups: Vec<(u64, Vec<&SoftwareSprite>)> = batch.grouped();
         for (handle, sprites) in groups {
-            // Текстура не клонируется: спрайты рисуются прямо по ссылке.
-            let Some(tex) = self.textures.get(&handle) else {
+            // Текстура заимствуется из карты, а меняется только поле fb:
+            // заимствование разных полей одновременно допустимо, клона нет.
+            let Some(texture) = self.textures.get(&handle) else {
                 continue;
             };
             for sprite in sprites {
-                self.draw_sprite(tex, sprite, Sampler::default());
+                self.begin_draw();
+                draw_sprite_into(
+                    &mut self.fb,
+                    self.viewport,
+                    texture,
+                    sprite,
+                    Sampler::default(),
+                );
             }
         }
     }
@@ -2546,15 +2564,23 @@ pub fn draw_mesh_shadowed(
             continue;
         }
         let part = Mesh::new(mesh.vertices.clone(), indices);
-        let mut group_draw = *draw;
+        let mut light = draw.light;
         if shadowed == 1 {
-            for c in &mut group_draw.light.ambient {
+            for c in &mut light.ambient {
                 *c *= 0.45;
             }
-            for c in &mut group_draw.light.dir_color {
+            for c in &mut light.dir_color {
                 *c *= 0.45;
             }
         }
+        let group_draw = MeshDraw {
+            model: draw.model,
+            texture: draw.texture,
+            lightmap: draw.lightmap,
+            sampler: draw.sampler,
+            state: draw.state,
+            light,
+        };
         renderer.draw_mesh(&part, camera, &group_draw);
     }
 }
