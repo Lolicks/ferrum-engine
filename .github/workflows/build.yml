@@ -30,12 +30,8 @@ on:
 permissions:
   contents: read
 
-env:
-  # Одна переменная вместо if в каждом джобе: авто-прогоны (push/PR/schedule)
-  # её не задают и видят "false".
-  INCLUDE_PLATFORM_JOBS: ${{ inputs.include_platform_jobs || false }}
-  INCLUDE_SOAK_JOBS: ${{ inputs.include_soak_jobs || false }}
-
+# В jobs.<job_id>.if контекст env недоступен, поэтому условия читают
+# inputs.* напрямую: при push/PR/schedule inputs пуст и условие ложно.
 jobs:
   windows:
     name: windows (DX12/DX11, full workspace)
@@ -80,7 +76,7 @@ jobs:
 
   linux:
     name: linux (null backend, MSRV, tiers)
-    if: env.INCLUDE_PLATFORM_JOBS == 'true'
+    if: inputs.include_platform_jobs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -97,7 +93,7 @@ jobs:
 
   macos:
     name: macos (Metal/iOS build environment)
-    if: env.INCLUDE_PLATFORM_JOBS == 'true'
+    if: inputs.include_platform_jobs
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -110,7 +106,7 @@ jobs:
 
   ios:
     name: ios (xcframework)
-    if: env.INCLUDE_PLATFORM_JOBS == 'true'
+    if: inputs.include_platform_jobs
     # macos-14 resolves to a configuration this account does not support;
     # macos-latest is the runner that actually boots here.
     runs-on: macos-latest
@@ -131,7 +127,7 @@ jobs:
 
   wasm:
     name: wasm (core crates, wasm32-unknown-unknown)
-    if: env.INCLUDE_PLATFORM_JOBS == 'true'
+    if: inputs.include_platform_jobs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -144,7 +140,7 @@ jobs:
 
   android:
     name: android (backend-vulkan cross-compile check)
-    if: env.INCLUDE_PLATFORM_JOBS == 'true'
+    if: inputs.include_platform_jobs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -157,7 +153,7 @@ jobs:
 
   fuzz:
     name: fuzz parsers (cargo-fuzz, 90s/target)
-    if: github.event_name == 'schedule' || env.INCLUDE_SOAK_JOBS == 'true'
+    if: github.event_name == 'schedule' || inputs.include_soak_jobs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -182,7 +178,7 @@ jobs:
 
   sanitizers:
     name: sanitizers (ASan, nightly)
-    if: github.event_name == 'schedule' || env.INCLUDE_SOAK_JOBS == 'true'
+    if: github.event_name == 'schedule' || inputs.include_soak_jobs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -201,7 +197,7 @@ jobs:
 
   bench:
     name: benchmarks (self-hosted, baseline compare)
-    if: env.INCLUDE_SOAK_JOBS == 'true'
+    if: inputs.include_soak_jobs
     runs-on: [self-hosted, linux, ferrum-bench]
     steps:
       - uses: actions/checkout@v4
@@ -226,7 +222,7 @@ jobs:
     name: github release
     # Только по тегу и только когда платформенные джобы реально запускались
     # (иначе needs на skipped ios не даст релизу стартовать).
-    if: startsWith(github.ref, 'refs/tags/v') && env.INCLUDE_PLATFORM_JOBS == 'true'
+    if: startsWith(github.ref, 'refs/tags/v') && inputs.include_platform_jobs
     needs: [windows, ios]
     runs-on: ubuntu-latest
     permissions:
