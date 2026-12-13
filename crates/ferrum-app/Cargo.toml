@@ -7,6 +7,7 @@ description = "High-level application runtime: window + backend + surface lifecy
 
 [dependencies]
 ferrum-facade = { path = "../ferrum-facade" }
+ferrum-render = { path = "../ferrum-render" }
 ferrum-runtime = { path = "../ferrum-runtime" }
 ferrum-window = { path = "../ferrum-window" }
 winit = "0.30"

@@ -5,9 +5,7 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use ferrum_math::Vec3;
-use ferrum_particles::{
-    Color, Curve, Emitter, Force, Gradient, ParticleSystem,
-};
+use ferrum_particles::{Color, Curve, Emitter, Force, Gradient, ParticleSystem};
 
 fn build_system() -> ParticleSystem {
     let mut system = ParticleSystem::new(10_000, 42);
@@ -23,7 +21,9 @@ fn build_system() -> ParticleSystem {
                 ],
             }),
     );
-    system.forces.push(Force::Gravity(Vec3::new(0.0, -9.8, 0.0)));
+    system
+        .forces
+        .push(Force::Gravity(Vec3::new(0.0, -9.8, 0.0)));
     system.forces.push(Force::Drag(0.25));
     // Warm up to a steady live count.
     for _ in 0..90 {

@@ -12,10 +12,16 @@
 //! preference, surface creation, resize handling, redraw scheduling,
 //! optional frame limiting with an exit summary, and error propagation
 //! to the caller. Games only implement their per-frame drawing.
+//!
+//! Every [`Frame`] also carries a CPU [`SoftwareRenderer`] sized to the
+//! viewport, so a game can draw real pixels without any GPU backend
+//! (`Frame::software`) and upload them as a texture if it wants them on
+//! screen.
 
 use std::time::{Duration, Instant};
 
 use ferrum_facade::{FacadeError, KIND_DX11, KIND_DX12, KIND_NULL, SurfaceDesc};
+use ferrum_render::SoftwareRenderer;
 use ferrum_runtime::{LoadedBackend, select_backend};
 use ferrum_window::info_for_window;
 use winit::application::ApplicationHandler;
@@ -161,6 +167,9 @@ pub struct Frame<'a> {
     pub index: u64,
     /// Metrics from previous frames (updated after the callback).
     pub metrics: FrameMetrics,
+    /// CPU software renderer sized to the viewport: draw here when no
+    /// GPU backend is available (headless CI, servers, tests).
+    pub software: &'a mut SoftwareRenderer,
 }
 
 impl Frame<'_> {
@@ -371,6 +380,8 @@ impl App {
             return Ok(());
         };
         let frame_start = Instant::now();
+        let (w, h) = (self.viewport.0.max(1), self.viewport.1.max(1));
+        let mut software = SoftwareRenderer::new(w, h);
         let mut frame = Frame {
             backend,
             surface: self.surface,
@@ -379,6 +390,7 @@ impl App {
             elapsed: self.started.elapsed().as_secs_f32(),
             index: self.frames,
             metrics: self.metrics,
+            software: &mut software,
         };
         if let Err(message) = (self.on_frame)(&mut frame) {
             return Err(message.into());
@@ -436,11 +448,9 @@ impl ApplicationHandler for App {
                     self.viewport = (size.width, size.height);
                     if self.surface != 0 {
                         if let Some(backend) = &self.backend {
-                            if let Err(e) = backend.resize_surface(
-                                self.surface,
-                                size.width,
-                                size.height,
-                            ) {
+                            if let Err(e) =
+                                backend.resize_surface(self.surface, size.width, size.height)
+                            {
                                 eprintln!("ferrum-app: resize_surface failed: {e:?}");
                             }
                         }
@@ -480,7 +490,10 @@ mod tests {
         assert_eq!(m.frames, 0);
         m.push(10.0, 3, 300);
         assert_eq!(m.frames, 1);
-        assert!((m.cpu_ms_avg - 10.0).abs() < 1e-9, "first sample seeds the average");
+        assert!(
+            (m.cpu_ms_avg - 10.0).abs() < 1e-9,
+            "first sample seeds the average"
+        );
         m.push(18.0, 4, 400);
         // avg = 10 + (18 - 10) / 8 = 11
         assert!((m.cpu_ms_avg - 11.0).abs() < 1e-9, "{}", m.cpu_ms_avg);
@@ -536,15 +549,14 @@ mod tests {
         let counter = clears.clone();
         let app = App::new(config, move |frame| {
             frame.begin().map_err(|e| format!("{e:?}"))?;
-            frame.clear([0.1, 0.2, 0.3, 1.0]).map_err(|e| format!("{e:?}"))?;
+            frame
+                .clear([0.1, 0.2, 0.3, 1.0])
+                .map_err(|e| format!("{e:?}"))?;
             frame.end().map_err(|e| format!("{e:?}"))?;
             counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         });
-        let summary = app
-            .run_headless()
-            .expect("headless run")
-            .expect("summary");
+        let summary = app.run_headless().expect("headless run").expect("summary");
         assert_eq!(summary.frames, 3);
         assert_eq!(clears.load(std::sync::atomic::Ordering::SeqCst), 3);
         assert!(summary.backend_kind != 0);
@@ -559,7 +571,10 @@ mod tests {
         config.backend_dirs = vec!["definitely/missing/dir".into()];
         let app = App::new(config, |_| Ok(()));
         let err = app.run_headless().err().expect("error");
-        assert!(err.to_string().contains("backend selection failed"), "{err}");
+        assert!(
+            err.to_string().contains("backend selection failed"),
+            "{err}"
+        );
     }
 
     #[test]

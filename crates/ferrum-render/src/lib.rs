@@ -8,6 +8,11 @@
 //! facade backends (Vulkan/GL/DX), whose programs are builtins; full
 //! PBR/shadow/post GPU pipelines require GPU verification that the
 //! development environment cannot provide, so they are **not** claimed.
+//!
+//! [`software`] is the exception: a complete CPU rasterizer (depth buffer,
+//! clipping, mipmapped texturing, lighting, shadows, 2D sprites, fonts,
+//! tilemaps, particles and post-processing) that draws real frames without
+//! any GPU, used for headless output, tests and reference images.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -15,6 +20,17 @@ use ferrum_assets::AssetId;
 use ferrum_core::ecs::Entity;
 use ferrum_core::math::{Aabb, Frustum, Vec3};
 use ferrum_facade::FacadeError;
+
+pub mod software;
+
+pub use software::{
+    BitmapFont, Blend, Camera2D, Camera3D, ClipVertex, DrawState, Framebuffer, LightSample, Mesh,
+    MeshDraw, MeshVertex, Particle, ParticleSystem, PostFx, Rasterizer, Sampler, Shading,
+    ShadowMap, SkinnedMesh, SkinnedVertex, SoftwareLodLevel, SoftwareLodSet, SoftwareRenderer,
+    SoftwareSprite, SoftwareSpriteBatch, SoftwareStats, SpriteAnimation, TEXADDR_CLAMP,
+    TEXADDR_WRAP, TEXFILTER_LINEAR, TEXFILTER_NEAREST, Texture, TileMap, ToneMap, Viewport,
+    clip_polygon, draw_mesh_shadowed,
+};
 
 // ---------------------------------------------------------------------------
 // Render graph

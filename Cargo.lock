@@ -786,6 +786,7 @@ name = "ferrum-app"
 version = "2.0.0"
 dependencies = [
  "ferrum-facade",
+ "ferrum-render",
  "ferrum-runtime",
  "ferrum-window",
  "winit",
@@ -981,6 +982,7 @@ dependencies = [
 name = "ferrum-particles"
 version = "2.0.0"
 dependencies = [
+ "criterion",
  "ferrum-math",
  "ferrum-render",
 ]
@@ -989,6 +991,7 @@ dependencies = [
 name = "ferrum-render"
 version = "2.0.0"
 dependencies = [
+ "criterion",
  "ferrum-assets",
  "ferrum-backend-null",
  "ferrum-core",
