@@ -7,6 +7,11 @@ breaking changes в публичном API Core — только в major-вер
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-13
+
+Windows-first итерация: Software Renderer стал полноценным runtime,
+публичный API не сломан (additive).
+
 ### Added
 
 - `ferrum-app`: Software Renderer стал полноценным участником runtime.
