@@ -862,8 +862,14 @@ pub fn parse_tga(bytes: &[u8]) -> Result<RawImage, AssetError> {
         return Err(err("TGA id field extends past file"));
     }
     // Color map palette (decoded to RGBA entries). Slots before
-    // cmap_start are implicit transparent entries — prefill them in
-    // O(n) instead of insert(0) in a loop (quadratic on crafted maps).
+    // cmap_start are implicit transparent entries.
+    if cmap_type != 0 && cmap_start > 0 {
+        // A crafted header could claim 65535 implicit entries with no
+        // palette data behind it; require at least one byte per entry.
+        if cmap_start > bytes.len() {
+            return Err(err("TGA colormap start extends past file"));
+        }
+    }
     let mut palette: Vec<[u8; 4]> = if cmap_type != 0 {
         vec![[0, 0, 0, 0]; cmap_start]
     } else {
