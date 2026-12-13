@@ -380,6 +380,26 @@ let stats = backend.stats()?; // frames, draw_calls, vertices_drawn
 Resize окна в демо не пересоздаёт surface (фиксированный размер) —
 в реальной игре пересоздавайте surface на `Resized`.
 
+Высокоуровневый рантайм (`ferrum-app`) убирает этот boilerplate:
+
+```rust
+use ferrum_app::{App, AppConfig};
+
+let config = AppConfig::new("My Game", 1280, 720).with_frames(0);
+App::new(config, |frame| {
+    frame.begin().map_err(|e| format!("{e:?}"))?;
+    frame.clear([0.05, 0.05, 0.1, 1.0]).map_err(|e| format!("{e:?}"))?;
+    // ... рисование через frame.backend / frame.surface ...
+    frame.end().map_err(|e| format!("{e:?}"))
+})
+.run()?;
+```
+
+`Frame` даёт backend, surface, viewport, `dt`, `elapsed`, индекс кадра и
+`FrameMetrics` (CPU-время, draw calls, вершины). `AppConfig::headless()`
+запускает цикл без окна (CI/серверы), `--frames=N`/`FERRUM_GAME_FRAMES`
+ограничивает прогон, `FERRUM_GAME_BACKEND` выбирает backend.
+
 ## 9. Рендер-модель Core
 
 `ferrum-render` — CPU-модель поверх фасада (без GPU-зависимостей):
@@ -406,6 +426,21 @@ Resize окна в демо не пересоздаёт surface (фиксиро�
   tonemap → vignette; те же шаги — пассами графа для GPU.
 - LOD: `LodSet`; отбор: frustum-culling и сортировка по материалу
   внутри `Renderer::prepare`, сабмит — `Renderer::submit` через facade.
+- 2D: `SpriteBatch` группирует спрайты по текстуре (один bind + один
+  indexed draw на текстуру), `prepare` выдаёт вершины/индексы в NDC с
+  поворотом и UV; `SpriteRenderer` рисует их через textured pipeline.
+
+Шейдеры (`ferrum-shader`): `expand_includes` раскрывает `#include`
+рекурсивно (относительно файла и search-dirs, без циклов и дублей),
+`DefineSet` + `apply_conditionals` разворачивают define-блоки,
+`ShaderCache` кэширует артефакты по содержимому (источник + defines +
+target), `reflect_hlsl` разбирает cbuffer'ы с HLSL-упаковкой.
+
+Частицы (`ferrum-particles`): `ParticleSystem` с пулом слотов,
+эмиттеры (rate/burst, cone/disc/sphere), силы (gravity/drag/wind),
+кривые размера/цвета по времени жизни, детерминированный ГПСЧ;
+`EffectDesc` описывает эффект данными. `to_sprites()` отдаёт пары
+(текстура, спрайт) для `SpriteBatch`.
 
 ## 10. Ассеты
 
@@ -782,7 +817,12 @@ RUSTFLAGS="-Zsanitizer=address" cargo +nightly test -Zbuild-std \
 | `ferrum-assets` | Ассеты | `AssetRegistry`, `StreamingAssetLoader`, импортеры |
 | `ferrum-input` | Ввод | `InputState`, `InputMap`, `GamepadSnapshot` |
 | `ferrum-audio` | Аудио | `AudioClip`, `Mixer`, `AudioEngine`, backend'ы |
-| `ferrum-render` | Рендер-модель | граф, материалы, свет, тени, пост |
+| `ferrum-render` | Рендер-модель | граф, материалы, свет, тени, пост, `SpriteBatch` |
+| `ferrum-shader` | Шейдеры | `expand_includes`, `DefineSet`, `ShaderCache`, `reflect_hlsl` |
+| `ferrum-particles` | Частицы | `ParticleSystem`, `Emitter`, `Curve`, `Gradient`, `EffectDesc` |
+| `ferrum-text` | Шрифты | `Font`, shaping, переносы, атлас глифов |
+| `ferrum-ui` | UI | `UiTree`, flex-раскладка, виджеты |
+| `ferrum-app` | Рантайм приложения | `AppConfig`, `App::run`, `run_headless`, `FrameMetrics` |
 | `ferrum-serialization` | Сейвы | `ComponentRegistry`, `save_world/load_world`, префабы |
 | `ferrum-build` | Сборка | `ProjectConfig`, `cook_assets`, `plan_*` |
 | `ferrum-extension-api` | Level 2 API | `Extension`, `ExtensionHost`, `RunContext` |
