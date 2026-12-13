@@ -983,11 +983,7 @@ mod tests {
             };
         }
         let fonts = FontFamily::new("none");
-        let commands = ctx.build(
-            &[widget],
-            Rect::new(0.0, 0.0, 320.0, 240.0),
-            &fonts,
-        );
+        let commands = ctx.build(&[widget], Rect::new(0.0, 0.0, 320.0, 240.0), &fonts);
         // The tree is capped, not crashed.
         assert!(commands.len() <= MAX_UI_DEPTH + 2, "{}", commands.len());
     }
