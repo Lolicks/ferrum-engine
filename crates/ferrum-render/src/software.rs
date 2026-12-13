@@ -686,8 +686,6 @@ pub struct Rasterizer<'a> {
     sampler: Sampler,
     state: DrawState,
     light: LightSample,
-    /// Optional external fragment counters (the owning renderer's stats).
-    stats: Option<&'a mut SoftwareStats>,
 }
 
 impl<'a> Rasterizer<'a> {
@@ -701,13 +699,7 @@ impl<'a> Rasterizer<'a> {
             sampler: Sampler::default(),
             state: DrawState::default(),
             light: LightSample::default(),
-            stats: None,
         }
-    }
-
-    /// Attach the owning renderer's counters (fragments, depth rejections).
-    pub fn set_stats(&mut self, stats: &'a mut SoftwareStats) {
-        self.stats = Some(stats);
     }
 
     /// Bind a mip chain for the current texture (enables trilinear).
@@ -839,9 +831,7 @@ impl<'a> Rasterizer<'a> {
                                 let p0 = b0 * iw[0] / sum;
                                 let p1 = b1 * iw[1] / sum;
                                 let p2 = b2 * iw[2] / sum;
-                                if let Some(stats) = self.stats.as_deref_mut() {
-                                    stats.fragments += 1;
-                                }
+                                self.stats.fragments += 1;
                                 self.shade_and_write(
                                     idx,
                                     z,
@@ -853,8 +843,8 @@ impl<'a> Rasterizer<'a> {
                                     lod_step,
                                 );
                             }
-                        } else if let Some(stats) = self.stats.as_deref_mut() {
-                            stats.depth_rejected += 1;
+                        } else {
+                            self.stats.depth_rejected += 1;
                         }
                     }
                 }
@@ -1816,7 +1806,6 @@ impl SoftwareRenderer {
         raster.set_sampler(draw.sampler);
         raster.set_state(draw.state);
         raster.set_light(light);
-        raster.set_stats(&mut self.stats);
         for tri in mesh.indices.chunks_exact(3) {
             let [i0, i1, i2] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
             if i0 >= mesh.vertices.len() || i1 >= mesh.vertices.len() || i2 >= mesh.vertices.len() {
@@ -1878,7 +1867,6 @@ impl SoftwareRenderer {
         raster.set_sampler(draw.sampler);
         raster.set_state(draw.state);
         raster.set_light(light);
-        raster.set_stats(&mut self.stats);
         let skinned = |v: &SkinnedVertex| -> MeshVertex {
             let mut pos = [0.0f32; 3];
             let mut nrm = [0.0f32; 3];
@@ -2886,33 +2874,22 @@ mod tests {
     fn stats_count_fragments_and_depth_rejections() {
         let mut fb = Framebuffer::new(8, 8);
         fb.clear([0, 0, 0, 255]);
-        let mut stats = SoftwareStats::default();
-        {
-            let mut r = Rasterizer::new(&mut fb);
-            r.set_state(DrawState::default());
-            r.set_stats(&mut stats);
-            // Two identical triangles: the second one is fully depth-rejected.
-            let v = |x: f32, y: f32| {
-                let mut c = ClipVertex::new([x, y, 0.25, 1.0]);
-                c.uv = [0.0, 0.0];
-                c
-            };
-            r.draw_triangle(v(-0.5, -0.5), v(0.5, -0.5), v(0.5, 0.5));
-            let after_first = stats;
-            r.draw_triangle(v(-0.5, -0.5), v(0.5, -0.5), v(0.5, 0.5));
-            let after_second = stats;
-            assert!(after_first.fragments > 0, "fragments must be counted");
-            assert_eq!(
-                after_second.depth_rejected, after_first.fragments,
-                "the identical second triangle is depth-rejected"
-            );
-        }
-        // A rasterizer without counters still works (standalone use).
         let mut r = Rasterizer::new(&mut fb);
-        r.draw_triangle(
-            ClipVertex::new([-0.5, -0.5, 0.1, 1.0]),
-            ClipVertex::new([0.5, -0.5, 0.1, 1.0]),
-            ClipVertex::new([0.5, 0.5, 0.1, 1.0]),
+        r.set_state(DrawState::default());
+        // Two identical triangles: the second one is fully depth-rejected.
+        let v = |x: f32, y: f32| {
+            let mut c = ClipVertex::new([x, y, 0.25, 1.0]);
+            c.uv = [0.0, 0.0];
+            c
+        };
+        r.draw_triangle(v(-0.5, -0.5), v(0.5, -0.5), v(0.5, 0.5));
+        let after_first = r.stats();
+        r.draw_triangle(v(-0.5, -0.5), v(0.5, -0.5), v(0.5, 0.5));
+        let after_second = r.stats();
+        assert!(after_first.fragments > 0, "fragments must be counted");
+        assert_eq!(
+            after_second.depth_rejected, after_first.fragments,
+            "the identical second triangle is depth-rejected"
         );
     }
 
