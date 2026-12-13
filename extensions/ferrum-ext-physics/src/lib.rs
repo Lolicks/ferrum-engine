@@ -402,11 +402,6 @@ impl SimplePhysicsWorld {
                 let h = Vec3::new(r, half_height.abs() + r, r);
                 (p - h, p + h)
             }
-            #[allow(unreachable_patterns)]
-            _ => {
-                let big = Vec3::splat(1.0e30);
-                (p - big, p + big)
-            }
             CollisionShape::Plane { .. } => {
                 let big = Vec3::splat(1.0e30);
                 (p - big, p + big)
@@ -434,15 +429,11 @@ impl SimplePhysicsWorld {
         }
         // Пустой/крошечный мир: полный перебор дешевле хэша.
         if n < 8 || max_extent <= 0.0 {
+            let live: Vec<usize> = (0..n).filter(|&i| self.bodies[i].is_some()).collect();
             let mut pairs = Vec::new();
-            for i in 0..n {
-                if self.bodies[i].is_none() {
-                    continue;
-                }
-                for j in (i + 1)..n {
-                    if self.bodies[j].is_some() {
-                        pairs.push((i, j));
-                    }
+            for (a, &i) in live.iter().enumerate() {
+                for &j in &live[a + 1..] {
+                    pairs.push((i, j));
                 }
             }
             return pairs;
@@ -501,8 +492,8 @@ impl SimplePhysicsWorld {
             }
         }
         for &p in &planes {
-            for k in 0..n {
-                if k == p || self.bodies[k].is_none() {
+            for (k, body) in self.bodies.iter().enumerate() {
+                if k == p || body.is_none() {
                     continue;
                 }
                 pairs.push((p.min(k), p.max(k)));
