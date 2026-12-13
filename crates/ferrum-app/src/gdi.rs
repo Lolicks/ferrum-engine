@@ -78,7 +78,7 @@ impl GdiPresenter {
             };
             // SAFETY: dc валиден (GetDC живого окна), буфер bgra длиной
             // width*height*4, заголовок описывает его же размеры.
-            unsafe {
+            let lines = unsafe {
                 StretchDIBits(
                     self.dc,
                     0,
@@ -94,7 +94,8 @@ impl GdiPresenter {
                     0,           // DIB_RGB_COLORS
                     0x00CC_0020, // SRCCOPY
                 )
-            } != 0
+            };
+            lines != 0
         }
         #[cfg(not(windows))]
         {

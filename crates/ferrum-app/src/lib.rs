@@ -257,7 +257,6 @@ impl Frame<'_> {
             None => Ok(()),
         }
     }
-
 }
 
 /// Summary printed when a frame-limited run finishes.
@@ -799,7 +798,10 @@ mod tests {
 
     #[test]
     fn software_resize_keeps_renderer_and_caches() {
-        let mut app = App::new(AppConfig::new("resize", 64, 64).with_software_renderer(), |_| Ok(()));
+        let mut app = App::new(
+            AppConfig::new("resize", 64, 64).with_software_renderer(),
+            |_| Ok(()),
+        );
         app.sync_software_size();
         let tex = app
             .software
@@ -810,7 +812,10 @@ mod tests {
             app.viewport = (w, h);
             app.sync_software_size();
             assert_eq!((app.software.width(), app.software.height()), (w, h));
-            assert!(app.software.texture(tex).is_some(), "texture lost on resize");
+            assert!(
+                app.software.texture(tex).is_some(),
+                "texture lost on resize"
+            );
         }
     }
 
