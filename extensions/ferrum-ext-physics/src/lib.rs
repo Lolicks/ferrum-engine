@@ -590,7 +590,9 @@ impl PhysicsWorld for SimplePhysicsWorld {
     }
 
     fn step(&mut self, dt: f32) {
-        if dt <= 0.0 {
+        // NaN passes `dt <= 0.0` as false; one NaN step would poison
+        // every body's position/velocity permanently.
+        if !dt.is_finite() || dt <= 0.0 {
             return;
         }
         // Гравитация — один раз на шаг; движение — сабстепами для CCD.
@@ -1284,6 +1286,23 @@ mod tests {
         assert!((pos.y - 0.5).abs() < 0.15, "шар_rest y={}", pos.y);
         let vel = world.velocity(ball).unwrap();
         assert!(vel.y.abs() < 1.0, "установившаяся скорость мала: {vel:?}");
+    }
+
+    #[test]
+    fn non_finite_dt_does_not_poison_bodies() {
+        let mut world = SimplePhysicsWorld::with_gravity(Vec3::new(0.0, -10.0, 0.0));
+        let ball = world.add_body(
+            BodyDesc::new(CollisionShape::Sphere { radius: 0.5 }),
+            Vec3::new(0.0, 2.0, 0.0),
+        );
+        world.step(f32::NAN);
+        world.step(f32::INFINITY);
+        let pos = world.position(ball).unwrap();
+        assert!(pos.is_finite(), "position stayed finite: {pos:?}");
+        assert_eq!(pos, Vec3::new(0.0, 2.0, 0.0));
+        // Normal steps still work afterwards.
+        world.step(0.05);
+        assert!(world.position(ball).unwrap().is_finite());
     }
 
     #[test]
