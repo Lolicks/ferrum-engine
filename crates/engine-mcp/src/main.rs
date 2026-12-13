@@ -150,7 +150,7 @@ fn parse_criterion_estimates(text: &str) -> Vec<Value> {
         }
         if trimmed.starts_with("time:") {
             if let Some(open) = trimmed.find('[') {
-                if let Some(close) = trimmed.find(']') {
+                if let Some(close) = trimmed.find(']').filter(|c| *c > open) {
                     let inner = &trimmed[open + 1..close];
                     let tokens: Vec<&str> = inner.split_whitespace().collect();
                     // Формат criterion: [low unit mid unit high unit]
