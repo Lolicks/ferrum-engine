@@ -2,7 +2,7 @@
 //! driven through an rmcp client over stdio child process.
 
 use rmcp::ServiceExt;
-use rmcp::model::CallToolRequestParams;
+use rmcp::model::CallToolRequestParam;
 use rmcp::transport::TokioChildProcess;
 use tokio::process::Command;
 
@@ -40,7 +40,10 @@ async fn mcp_tools_list_and_stats_proxy() {
     }
 
     let result = client
-        .call_tool(CallToolRequestParams::new("get_perf_stats"))
+        .call_tool(CallToolRequestParam {
+            name: "get_perf_stats".into(),
+            arguments: None,
+        })
         .await
         .expect("call_tool get_perf_stats");
     let text = format!("{:?}", result.content);

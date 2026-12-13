@@ -704,8 +704,8 @@ GUI-оболочка на egui — `examples/editor-gui` (standalone workspace;
 ```rust
 use ferrum_core::network::{ConnectionManager, UdpTransport};
 
-let mut server = ConnectionManager::new(UdpTransport::bind("127.0.0.1:0")?);
-let mut client = ConnectionManager::new(UdpTransport::bind("127.0.0.1:0")?);
+let mut server = ConnectionManager::new_server(UdpTransport::bind("127.0.0.1:0")?);
+let mut client = ConnectionManager::new_client(UdpTransport::bind("127.0.0.1:0")?);
 let server_addr = server_transport.local_addr()?; // через трейт Transport
 client.connect(&server_addr.to_string());
 loop {

@@ -18,7 +18,7 @@ use std::process::Command;
 
 use base64::Engine as _;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock};
+use rmcp::model::{CallToolResult, Content};
 use rmcp::{ErrorData as McpError, ServiceExt, schemars, tool, tool_router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -124,11 +124,11 @@ impl EngineTools {
 }
 
 fn ok_text(body: String) -> Result<CallToolResult, McpError> {
-    Ok(CallToolResult::success(vec![ContentBlock::text(body)]))
+    Ok(CallToolResult::success(vec![Content::text(body)]))
 }
 
 fn err_text(message: String) -> Result<CallToolResult, McpError> {
-    Ok(CallToolResult::error(vec![ContentBlock::text(message)]))
+    Ok(CallToolResult::error(vec![Content::text(message)]))
 }
 
 fn parse_json_text(text: &str) -> Result<Value, String> {
@@ -308,7 +308,7 @@ impl EngineTools {
         match self.http("GET", "/screenshot", None) {
             Ok(png) => {
                 let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
-                Ok(CallToolResult::success(vec![ContentBlock::image(
+                Ok(CallToolResult::success(vec![Content::image(
                     encoded,
                     "image/png",
                 )]))
