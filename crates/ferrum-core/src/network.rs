@@ -71,6 +71,10 @@ struct PeerIn {
     seen_any: bool,
 }
 
+/// Default cap on tracked peers: an untrusted network can spoof source
+/// addresses, and every new address would otherwise be remembered forever.
+pub const DEFAULT_MAX_PEERS: usize = 1024;
+
 /// Non-blocking UDP transport with per-peer sequence numbers.
 pub struct UdpTransport {
     socket: UdpSocket,
@@ -79,6 +83,10 @@ pub struct UdpTransport {
     out_seq: HashMap<ConnectionId, u32>,
     in_state: HashMap<ConnectionId, PeerIn>,
     stats: NetworkStats,
+    /// Reused receive buffer (a 64 KiB allocation per poll is wasteful).
+    recv_buf: Vec<u8>,
+    /// Peers tracked at most; further addresses are dropped.
+    max_peers: usize,
 }
 
 impl UdpTransport {
@@ -92,17 +100,28 @@ impl UdpTransport {
             out_seq: HashMap::new(),
             in_state: HashMap::new(),
             stats: NetworkStats::default(),
+            recv_buf: vec![0u8; 65536],
+            max_peers: DEFAULT_MAX_PEERS,
         })
     }
 
-    fn peer_id_for(&mut self, addr: SocketAddr) -> ConnectionId {
+    /// Override the peer cap (tests, small devices).
+    pub fn with_max_peers(mut self, max_peers: usize) -> Self {
+        self.max_peers = max_peers.max(1);
+        self
+    }
+
+    fn peer_id_for(&mut self, addr: SocketAddr) -> Option<ConnectionId> {
         if let Some(id) = self.peers.get(&addr) {
-            return *id;
+            return Some(*id);
+        }
+        if self.peers.len() >= self.max_peers {
+            return None;
         }
         let id = ConnectionId(self.next_id);
-        self.next_id += 1;
+        self.next_id = self.next_id.wrapping_add(1);
         self.peers.insert(addr, id);
-        id
+        Some(id)
     }
 
     fn addr_for(&self, id: ConnectionId) -> Option<SocketAddr> {
@@ -125,12 +144,14 @@ fn seq_is_newer(seq: u32, reference: u32) -> bool {
 impl Transport for UdpTransport {
     fn poll(&mut self) -> Vec<NetworkEvent> {
         let mut events = Vec::new();
-        let mut buf = vec![0u8; 65536];
+        let mut buf = std::mem::take(&mut self.recv_buf);
         loop {
             match self.socket.recv_from(&mut buf) {
                 Ok((n, addr)) => {
                     let is_new = !self.peers.contains_key(&addr);
-                    let id = self.peer_id_for(addr);
+                    let Some(id) = self.peer_id_for(addr) else {
+                        continue; // peer cap reached: untrusted address dropped
+                    };
                     if is_new {
                         events.push(NetworkEvent::Connected(id));
                     }
@@ -166,6 +187,7 @@ impl Transport for UdpTransport {
                 Err(_) => break,
             }
         }
+        self.recv_buf = buf;
         self.stats.peers = self.peers.len();
         events
     }
@@ -193,7 +215,7 @@ impl Transport for UdpTransport {
 
     fn connect(&mut self, addr: &str) -> Option<ConnectionId> {
         let resolved: SocketAddr = addr.parse().ok()?;
-        Some(self.peer_id_for(resolved))
+        self.peer_id_for(resolved)
     }
 
     fn local_addr(&self) -> Option<SocketAddr> {
@@ -1074,6 +1096,34 @@ mod tests {
         });
         assert!(saw_legit);
         assert_eq!(receiver.stats().lost_estimate, 0);
+    }
+
+    #[test]
+    fn peer_cap_bounds_spoofed_addresses() {
+        let mut receiver = UdpTransport::bind("127.0.0.1:0").unwrap().with_max_peers(2);
+        let recv_addr = receiver.local_addr().unwrap();
+        let senders: Vec<UdpSocket> = (0..3)
+            .map(|_| {
+                let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+                s.send_to(&[0u8, 0, 0, 0, b'x'], recv_addr).unwrap();
+                s
+            })
+            .collect();
+        pump_until(|| !receiver.poll().is_empty());
+        assert_eq!(receiver.stats().peers, 2, "third address must be dropped");
+        // A tracked peer keeps working after the cap is reached.
+        senders[0].send_to(&[1u8, 0, 0, 0, b'y'], recv_addr).unwrap();
+        let mut got = false;
+        pump_until(|| {
+            for ev in receiver.poll() {
+                if let NetworkEvent::Packet { payload, .. } = ev {
+                    if payload == b"y" {
+                        got = true;
+                    }
+                }
+            }
+            got
+        });
     }
 
     #[test]
