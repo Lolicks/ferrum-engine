@@ -75,6 +75,10 @@ struct PeerIn {
 /// addresses, and every new address would otherwise be remembered forever.
 pub const DEFAULT_MAX_PEERS: usize = 1024;
 
+/// Default idle timeout: a peer that sent nothing for this long is
+/// forgotten (otherwise dead peers accumulate until the peer cap).
+pub const DEFAULT_PEER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Non-blocking UDP transport with per-peer sequence numbers.
 pub struct UdpTransport {
     socket: UdpSocket,
@@ -82,6 +86,9 @@ pub struct UdpTransport {
     next_id: u32,
     out_seq: HashMap<ConnectionId, u32>,
     in_state: HashMap<ConnectionId, PeerIn>,
+    /// Last packet time per peer (idle timeout).
+    last_seen: HashMap<ConnectionId, std::time::Instant>,
+    peer_timeout: std::time::Duration,
     stats: NetworkStats,
     /// Reused receive buffer (a 64 KiB allocation per poll is wasteful).
     recv_buf: Vec<u8>,
@@ -99,6 +106,8 @@ impl UdpTransport {
             next_id: 1,
             out_seq: HashMap::new(),
             in_state: HashMap::new(),
+            last_seen: HashMap::new(),
+            peer_timeout: DEFAULT_PEER_TIMEOUT,
             stats: NetworkStats::default(),
             recv_buf: vec![0u8; 65536],
             max_peers: DEFAULT_MAX_PEERS,
@@ -109,6 +118,33 @@ impl UdpTransport {
     pub fn with_max_peers(mut self, max_peers: usize) -> Self {
         self.max_peers = max_peers.max(1);
         self
+    }
+
+    /// Override the idle timeout; `Duration::ZERO` disables expiry.
+    pub fn with_peer_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.peer_timeout = timeout;
+        self
+    }
+
+    /// Forget peers that have been silent for longer than the timeout.
+    fn expire_idle_peers(&mut self, events: &mut Vec<NetworkEvent>) {
+        if self.peer_timeout.is_zero() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let expired: Vec<ConnectionId> = self
+            .last_seen
+            .iter()
+            .filter(|(_, t)| now.duration_since(**t) > self.peer_timeout)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in expired {
+            self.last_seen.remove(&id);
+            self.in_state.remove(&id);
+            self.out_seq.remove(&id);
+            self.peers.retain(|_, pid| *pid != id);
+            events.push(NetworkEvent::Disconnected(id));
+        }
     }
 
     fn peer_id_for(&mut self, addr: SocketAddr) -> Option<ConnectionId> {
@@ -155,6 +191,8 @@ impl Transport for UdpTransport {
                     if is_new {
                         events.push(NetworkEvent::Connected(id));
                     }
+                    // Any traffic (even malformed) keeps the peer alive.
+                    self.last_seen.insert(id, std::time::Instant::now());
                     if n < SEQ_LEN {
                         continue; // битый/без конверта пакет — пропускаем
                     }
@@ -188,6 +226,7 @@ impl Transport for UdpTransport {
             }
         }
         self.recv_buf = buf;
+        self.expire_idle_peers(&mut events);
         self.stats.peers = self.peers.len();
         events
     }
@@ -1126,6 +1165,32 @@ mod tests {
             }
             got
         });
+    }
+
+    #[test]
+    fn idle_peers_expire() {
+        let mut receiver = UdpTransport::bind("127.0.0.1:0")
+            .unwrap()
+            .with_peer_timeout(std::time::Duration::from_millis(5));
+        let recv_addr = receiver.local_addr().unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender.send_to(&[0u8, 0, 0, 0, b'x'], recv_addr).unwrap();
+        pump_until(|| !receiver.poll().is_empty());
+        assert_eq!(receiver.stats().peers, 1);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let events = receiver.poll();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, NetworkEvent::Disconnected(_))),
+            "{events:?}"
+        );
+        assert_eq!(receiver.stats().peers, 0);
+        // A peer that keeps talking stays.
+        let sender2 = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender2.send_to(&[0u8, 0, 0, 0, b'y'], recv_addr).unwrap();
+        pump_until(|| !receiver.poll().is_empty());
+        assert_eq!(receiver.stats().peers, 1);
     }
 
     #[test]
