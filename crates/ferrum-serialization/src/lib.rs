@@ -478,7 +478,9 @@ fn decode_component_payload(
     let current = registry.versions.get(&id).copied().unwrap_or(1);
     let mut reader = BinReader::new(payload);
     let mut version = reader.read_u32()?;
-    let mut body = payload[4..].to_vec();
+    // `read_u32` succeeded, so 4 bytes exist; get() keeps it panic-free
+    // even if that ordering ever changes.
+    let mut body = payload.get(4..).unwrap_or_default().to_vec();
     while version < current {
         let migration =
             registry
