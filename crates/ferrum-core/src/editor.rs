@@ -522,7 +522,8 @@ impl SceneDocument {
                 scale: Vec3::new(s[0], s[1], s[2]),
                 visible: vis != 0,
             };
-            doc.next_id = doc.next_id.max(id + 1);
+            // u32::MAX would overflow (panic in debug, wrap in release).
+            doc.next_id = doc.next_id.max(id.saturating_add(1));
             doc.nodes.push(node);
         }
         Ok(doc)
@@ -682,7 +683,7 @@ impl EditorSession {
                 if self.document.node(node.id).is_some() {
                     return false;
                 }
-                self.document.next_id = self.document.next_id.max(node.id + 1);
+                self.document.next_id = self.document.next_id.max(node.id.saturating_add(1));
                 self.document.nodes.push(node.clone());
                 true
             }
@@ -698,7 +699,7 @@ impl EditorSession {
                     return false;
                 }
                 for node in nodes {
-                    self.document.next_id = self.document.next_id.max(node.id + 1);
+                    self.document.next_id = self.document.next_id.max(node.id.saturating_add(1));
                     self.document.nodes.push(node.clone());
                 }
                 true
