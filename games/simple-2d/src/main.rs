@@ -257,12 +257,7 @@ impl App {
             Some(b) => (
                 kind_name(b.info().kind).to_string(),
                 b.stats()
-                    .map(|s| {
-                        format!(
-                            "draw_calls={} vertices={}",
-                            s.draw_calls, s.vertices_drawn
-                        )
-                    })
+                    .map(|s| format!("draw_calls={} vertices={}", s.draw_calls, s.vertices_drawn))
                     .unwrap_or_else(|_| "stats=n/a".into()),
             ),
             None => ("none".into(), "stats=n/a".into()),
