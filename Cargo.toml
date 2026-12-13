@@ -1,4 +1,4 @@
-# ferrum-engine — workspace (Этап 0: только каркас и ADR, реализации ещё нет).
+# ferrum-engine — root workspace (Core crates, backends, extensions, examples).
 [workspace]
 resolver = "3"
 members = [
@@ -46,8 +46,7 @@ edition = "2024"
 rust-version = "1.85"  # MSRV по ADR-0002; проверяется отдельным CI-job, не пином тулчейна
 
 [workspace.dependencies]
-# Зависимости этапа 1 добавляются сюда по мере реализации и замеров:
-# glam, wide, crossbeam-deque, smallvec, inventory, criterion (dev), proptest (dev).
+# Shared external dependency versions live here as crates adopt them.
 
 [profile.release]
 lto = "fat"

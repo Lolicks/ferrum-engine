@@ -44,6 +44,20 @@ jobs:
             target/release/*ferrum_backend*
           if-no-files-found: warn
 
+  lint:
+    name: lint (fmt + clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable, fmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
   linux:
     name: linux (null backend, MSRV, tiers)
     runs-on: ubuntu-latest
