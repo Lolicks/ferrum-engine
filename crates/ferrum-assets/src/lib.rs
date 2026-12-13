@@ -623,6 +623,15 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData, AssetError> {
         let base = bv_offset
             .checked_add(byte_offset)
             .ok_or_else(|| err("GLB accessor offset overflow"))?;
+        // `count` is attacker-controlled JSON: every element must fit in
+        // the BIN chunk, otherwise callers would preallocate gigabytes
+        // before the first bounds check fails.
+        let span = count
+            .checked_mul(stride)
+            .ok_or_else(|| err("GLB accessor size overflow"))?;
+        if base.checked_add(span).is_none_or(|end| end > bin.len()) {
+            return Err(err("GLB accessor data extends past BIN chunk"));
+        }
         Ok((base, stride, count, tight, comp_type))
     };
 
