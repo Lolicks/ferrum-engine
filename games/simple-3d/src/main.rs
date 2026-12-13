@@ -420,14 +420,16 @@ fn build_frame(
 
 fn preferred_kinds() -> Vec<u32> {
     match std::env::var("FERRUM_GAME_BACKEND").as_deref() {
+        Ok("dx12") => vec![KIND_DX12],
         Ok("dx11") => vec![KIND_DX11],
         Ok("vulkan") => vec![KIND_VULKAN],
         Ok("null") => vec![KIND_NULL],
-        Ok(_) => vec![KIND_NULL],
+        // Explicitly requested backend is never silently swapped for null:
+        // selection fails loudly (see select_backend).
         _ => {
             #[cfg(windows)]
             {
-                vec![KIND_DX11, KIND_VULKAN, KIND_NULL]
+                vec![KIND_DX12, KIND_DX11, KIND_VULKAN, KIND_NULL]
             }
             #[cfg(not(windows))]
             {

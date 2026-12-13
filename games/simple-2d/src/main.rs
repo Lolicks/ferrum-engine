@@ -34,7 +34,7 @@ fn preferred_kinds() -> Vec<u32> {
         Ok("dx12") => vec![KIND_DX12],
         Ok("dx11") => vec![KIND_DX11],
         Ok("null") => vec![KIND_NULL],
-        Ok(_) => vec![KIND_NULL],
+        // Explicitly requested backend is never silently swapped for null.
         _ => {
             #[cfg(windows)]
             {
