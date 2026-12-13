@@ -519,26 +519,38 @@ mod tests {
     #[test]
     fn null_vtable_field_is_detected() {
         use ferrum_facade::*;
-        // Полная таблица (все слоты заполнены заглушками) проходит проверку.
+        // Локальные fn нужны, т.к. поля vtable - unsafe extern "C" fn,
+        // а замыкание в этот тип не приводится.
+        unsafe extern "C" fn info_ok(info: *mut BackendInfo) -> i32 {
+            unsafe { *info = BackendInfo::default() };
+            ERR_OK
+        }
+        unsafe extern "C" fn unsupported1(_a: u64) -> i32 {
+            ERR_UNSUPPORTED
+        }
+        unsafe extern "C" fn unsupported3(_a: u64, _b: u32, _c: u32) -> i32 {
+            ERR_UNSUPPORTED
+        }
+        unsafe extern "C" fn clear_stub(_s: u64, _r: f32, _g: f32, _b: f32, _a: f32) -> i32 {
+            ERR_UNSUPPORTED
+        }
+        // Полная таблица (все слоты заполнены) проходит проверку.
         let full = BackendVTable {
-            get_info: |info: *mut BackendInfo| {
-                unsafe { *info = BackendInfo::default() };
-                ERR_OK
-            },
+            get_info: info_ok,
             get_stats: stub_get_stats,
             create_surface: stub_create_surface,
-            destroy_surface: |_s: u64| ERR_UNSUPPORTED,
+            destroy_surface: unsupported1,
             create_buffer: stub_create_buffer,
-            destroy_buffer: |_b: u64| ERR_UNSUPPORTED,
+            destroy_buffer: unsupported1,
             buffer_upload: stub_buffer_upload,
             create_pipeline: stub_create_pipeline,
             destroy_pipeline: stub_destroy_pipeline,
-            begin_frame: |_s: u64| ERR_UNSUPPORTED,
-            end_frame: |_s: u64| ERR_UNSUPPORTED,
-            clear: |_s: u64, _r: f32, _g: f32, _b: f32, _a: f32| ERR_UNSUPPORTED,
-            bind_pipeline: |_p: u64| ERR_UNSUPPORTED,
+            begin_frame: unsupported1,
+            end_frame: unsupported1,
+            clear: clear_stub,
+            bind_pipeline: unsupported1,
             bind_vertex_buffer: stub_bind_vertex_buffer,
-            draw_arrays: |_s: u64, _f: u32, _c: u32| ERR_UNSUPPORTED,
+            draw_arrays: unsupported3,
             draw_instanced: stub_draw_instanced,
             shutdown: stub_shutdown,
             create_texture_2d: stub_create_texture_2d,
