@@ -21,7 +21,10 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EngineStats {
     pub frame_time_ms: f64,
+    /// Exponentially averaged CPU time per frame, milliseconds.
+    pub cpu_ms_avg: f64,
     pub draw_calls: u64,
+    pub vertices_drawn: u64,
     pub frames: u64,
     pub entities: u64,
     pub allocations: u64,
@@ -33,7 +36,9 @@ impl EngineStats {
     pub fn to_json(&self) -> Value {
         json!({
             "frame_time_ms": self.frame_time_ms,
+            "cpu_ms_avg": self.cpu_ms_avg,
             "draw_calls": self.draw_calls,
+            "vertices_drawn": self.vertices_drawn,
             "frames": self.frames,
             "entities": self.entities,
             "allocations": self.allocations,
@@ -141,7 +146,9 @@ impl DebugSource for StaticSource {
         };
         EngineStats {
             frame_time_ms: 0.0,
+            cpu_ms_avg: 0.0,
             draw_calls: st.draw_calls,
+            vertices_drawn: 0,
             frames: st.frames,
             entities: st.entities,
             allocations,
@@ -433,6 +440,8 @@ mod tests {
         let stats = http(addr, "GET /stats HTTP/1.1\r\nHost: localhost\r\n\r\n");
         assert!(stats.contains("HTTP/1.1 200"), "{stats}");
         assert!(stats.contains("\"draw_calls\""), "{stats}");
+        assert!(stats.contains("\"cpu_ms_avg\""), "{stats}");
+        assert!(stats.contains("\"vertices_drawn\""), "{stats}");
 
         let spawn_body = r#"{"action":"spawn_entity"}"#;
         let req = format!(

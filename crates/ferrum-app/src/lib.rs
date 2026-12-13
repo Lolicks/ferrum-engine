@@ -120,6 +120,34 @@ impl AppConfig {
     }
 }
 
+/// Rolling frame metrics (CPU time + backend counters).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FrameMetrics {
+    /// CPU time spent in the frame callback, milliseconds.
+    pub cpu_ms: f64,
+    /// Exponentially averaged CPU time per frame, milliseconds.
+    pub cpu_ms_avg: f64,
+    pub draw_calls: u64,
+    pub vertices_drawn: u64,
+    pub frames: u64,
+}
+
+impl FrameMetrics {
+    /// Fold one frame sample into the running average (alpha = 1/8).
+    pub fn push(&mut self, cpu_ms: f64, draw_calls: u64, vertices_drawn: u64) {
+        const ALPHA: f64 = 0.125;
+        if self.frames == 0 {
+            self.cpu_ms_avg = cpu_ms;
+        } else {
+            self.cpu_ms_avg += (cpu_ms - self.cpu_ms_avg) * ALPHA;
+        }
+        self.cpu_ms = cpu_ms;
+        self.draw_calls = draw_calls;
+        self.vertices_drawn = vertices_drawn;
+        self.frames += 1;
+    }
+}
+
 /// Per-frame context for the user callback.
 pub struct Frame<'a> {
     pub backend: &'a LoadedBackend,
@@ -131,6 +159,8 @@ pub struct Frame<'a> {
     pub elapsed: f32,
     /// Zero-based frame index.
     pub index: u64,
+    /// Metrics from previous frames (updated after the callback).
+    pub metrics: FrameMetrics,
 }
 
 impl Frame<'_> {
@@ -153,6 +183,8 @@ pub struct RunSummary {
     pub frames: u64,
     pub backend_kind: u32,
     pub elapsed: Duration,
+    /// Final rolling metrics (CPU time, draw calls, vertices).
+    pub metrics: FrameMetrics,
 }
 
 /// The application runner. `run` consumes it.
@@ -169,6 +201,7 @@ pub struct App {
     failure: Option<String>,
     user_quit: bool,
     summary: Option<RunSummary>,
+    metrics: FrameMetrics,
 }
 
 impl App {
@@ -189,6 +222,7 @@ impl App {
             failure: None,
             user_quit: false,
             summary: None,
+            metrics: FrameMetrics::default(),
         }
     }
 
@@ -236,6 +270,7 @@ impl App {
             frames: self.frames,
             backend_kind: kind,
             elapsed: self.started.elapsed(),
+            metrics: self.metrics,
         });
         if let Some(failure) = self.failure.take() {
             return Err(failure.into());
@@ -335,6 +370,7 @@ impl App {
         let Some(backend) = &self.backend else {
             return Ok(());
         };
+        let frame_start = Instant::now();
         let mut frame = Frame {
             backend,
             surface: self.surface,
@@ -342,10 +378,19 @@ impl App {
             dt,
             elapsed: self.started.elapsed().as_secs_f32(),
             index: self.frames,
+            metrics: self.metrics,
         };
         if let Err(message) = (self.on_frame)(&mut frame) {
             return Err(message.into());
         }
+        let cpu_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
+        let (draw_calls, vertices_drawn) = self
+            .backend
+            .as_ref()
+            .and_then(|b| b.stats().ok())
+            .map(|s| (s.draw_calls, s.vertices_drawn))
+            .unwrap_or((0, 0));
+        self.metrics.push(cpu_ms, draw_calls, vertices_drawn);
         self.frames += 1;
         Ok(())
     }
@@ -428,6 +473,21 @@ impl ApplicationHandler for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_metrics_average_and_counters() {
+        let mut m = FrameMetrics::default();
+        assert_eq!(m.frames, 0);
+        m.push(10.0, 3, 300);
+        assert_eq!(m.frames, 1);
+        assert!((m.cpu_ms_avg - 10.0).abs() < 1e-9, "first sample seeds the average");
+        m.push(18.0, 4, 400);
+        // avg = 10 + (18 - 10) / 8 = 11
+        assert!((m.cpu_ms_avg - 11.0).abs() < 1e-9, "{}", m.cpu_ms_avg);
+        assert_eq!(m.cpu_ms, 18.0);
+        assert_eq!(m.draw_calls, 4);
+        assert_eq!(m.vertices_drawn, 400);
+    }
 
     #[test]
     fn app_config_builders() {
