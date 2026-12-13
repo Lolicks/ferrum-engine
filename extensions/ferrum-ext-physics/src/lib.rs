@@ -376,39 +376,173 @@ impl SimplePhysicsWorld {
 }
 
 impl SimplePhysicsWorld {
+    /// Conservative AABB of a body (sphere/box/plane/capsule), used by
+    /// the broadphase. Planes are infinite, so they get an astronomically
+    /// large box: they are paired with everything, as before.
+    fn body_bounds(body: &Body) -> (Vec3, Vec3) {
+        let p = body.position;
+        match body.desc.shape {
+            CollisionShape::Sphere { radius } => {
+                let r = Vec3::splat(radius.abs());
+                (p - r, p + r)
+            }
+            CollisionShape::Box { half_extents } => {
+                let h = Vec3::new(
+                    half_extents.x.abs(),
+                    half_extents.y.abs(),
+                    half_extents.z.abs(),
+                );
+                (p - h, p + h)
+            }
+            CollisionShape::Capsule {
+                radius,
+                half_height,
+            } => {
+                let r = radius.abs();
+                let h = Vec3::new(r, half_height.abs() + r, r);
+                (p - h, p + h)
+            }
+            #[allow(unreachable_patterns)]
+            _ => {
+                let big = Vec3::splat(1.0e30);
+                (p - big, p + big)
+            }
+            CollisionShape::Plane { .. } => {
+                let big = Vec3::splat(1.0e30);
+                (p - big, p + big)
+            }
+        }
+    }
+
+    /// Candidate pairs via a spatial hash grid (cell = the largest
+    /// body extent, so every body spans at most 2x2x2 cells). Pairs are
+    /// returned sorted and deduplicated: the same deterministic order the
+    /// old O(n^2) loop produced. Planes skip the grid and pair with all.
+    fn broadphase_pairs(&self) -> Vec<(usize, usize)> {
+        let n = self.bodies.len();
+        let mut bounds: Vec<Option<(Vec3, Vec3)>> = vec![None; n];
+        let mut max_extent = 0.0f32;
+        for i in 0..n {
+            if let Some(body) = &self.bodies[i] {
+                let (min, max) = Self::body_bounds(body);
+                let extent = (max - min).max_element().min(1.0e29);
+                if extent.is_finite() {
+                    max_extent = max_extent.max(extent);
+                }
+                bounds[i] = Some((min, max));
+            }
+        }
+        // Пустой/крошечный мир: полный перебор дешевле хэша.
+        if n < 8 || max_extent <= 0.0 {
+            let mut pairs = Vec::new();
+            for i in 0..n {
+                if self.bodies[i].is_none() {
+                    continue;
+                }
+                for j in (i + 1)..n {
+                    if self.bodies[j].is_some() {
+                        pairs.push((i, j));
+                    }
+                }
+            }
+            return pairs;
+        }
+        let cell = max_extent.max(1e-4);
+        let key = |p: Vec3| -> (i64, i64, i64) {
+            (
+                (p.x / cell).floor() as i64,
+                (p.y / cell).floor() as i64,
+                (p.z / cell).floor() as i64,
+            )
+        };
+        let mut grid: std::collections::HashMap<(i64, i64, i64), Vec<usize>> =
+            std::collections::HashMap::new();
+        let mut planes: Vec<usize> = Vec::new();
+        for i in 0..n {
+            let Some((min, max)) = bounds[i] else {
+                continue;
+            };
+            if matches!(
+                self.bodies[i].as_ref().map(|b| &b.desc.shape),
+                Some(CollisionShape::Plane { .. })
+            ) {
+                planes.push(i);
+                continue;
+            }
+            let (lo, hi) = (key(min), key(max));
+            for x in lo.0..=hi.0 {
+                for y in lo.1..=hi.1 {
+                    for z in lo.2..=hi.2 {
+                        grid.entry((x, y, z)).or_default().push(i);
+                    }
+                }
+            }
+        }
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for mut cell_bodies in grid.into_values() {
+            if cell_bodies.len() < 2 {
+                continue;
+            }
+            cell_bodies.sort_unstable();
+            for (a, &i) in cell_bodies.iter().enumerate() {
+                for &j in &cell_bodies[a + 1..] {
+                    if let (Some((amin, amax)), Some((bmin, bmax))) = (bounds[i], bounds[j]) {
+                        if amin.x <= bmax.x
+                            && bmin.x <= amax.x
+                            && amin.y <= bmax.y
+                            && bmin.y <= amax.y
+                            && amin.z <= bmax.z
+                            && bmin.z <= amax.z
+                        {
+                            pairs.push((i, j));
+                        }
+                    }
+                }
+            }
+        }
+        for &p in &planes {
+            for k in 0..n {
+                if k == p || self.bodies[k].is_none() {
+                    continue;
+                }
+                pairs.push((p.min(k), p.max(k)));
+            }
+        }
+        pairs.sort_unstable();
+        pairs.dedup();
+        pairs
+    }
+
     fn resolve_pairs(&mut self) {
         // Контакты (пары; порядок фиксирован индексами — детерминированно).
-        let n = self.bodies.len();
-        for i in 0..n {
-            for j in (i + 1)..n {
-                let (a, b) = {
-                    let ba = match &self.bodies[i] {
-                        Some(b) => b,
-                        None => continue,
-                    };
-                    let bb = match &self.bodies[j] {
-                        Some(b) => b,
-                        None => continue,
-                    };
-                    if !should_collide(&ba.desc, &bb.desc) {
-                        continue;
-                    }
-                    (ba, bb)
+        for (i, j) in self.broadphase_pairs() {
+            let (a, b) = {
+                let ba = match &self.bodies[i] {
+                    Some(b) => b,
+                    None => continue,
                 };
-                // Вычисляем контакт (нормаль от a к b, глубина, точка).
-                let contact = sphere_contact(self, i as u32, a, j as u32, b);
-                let Some((normal, penetration, point)) = contact else {
+                let bb = match &self.bodies[j] {
+                    Some(b) => b,
+                    None => continue,
+                };
+                if !should_collide(&ba.desc, &bb.desc) {
                     continue;
-                };
-                self.events.push(CollisionEvent {
-                    a: i as u32,
-                    b: j as u32,
-                    point,
-                    normal,
-                    penetration,
-                });
-                resolve_contact(&mut self.bodies, i, j, normal, penetration);
-            }
+                }
+                (ba, bb)
+            };
+            // Вычисляем контакт (нормаль от a к b, глубина, точка).
+            let contact = sphere_contact(self, i as u32, a, j as u32, b);
+            let Some((normal, penetration, point)) = contact else {
+                continue;
+            };
+            self.events.push(CollisionEvent {
+                a: i as u32,
+                b: j as u32,
+                point,
+                normal,
+                penetration,
+            });
+            resolve_contact(&mut self.bodies, i, j, normal, penetration);
         }
     }
 
@@ -1255,6 +1389,77 @@ impl Extension for PhysicsExtension {
 mod tests {
     use super::*;
     use ferrum_extension_api::ExtensionHost;
+
+    #[test]
+    fn broadphase_is_superset_of_brute_force_and_deterministic() {
+        let mut world = SimplePhysicsWorld::with_gravity(Vec3::ZERO);
+        // 40 тел вперемешку: плотная куча и далёкие одиночки.
+        for i in 0..40 {
+            let p = if i % 5 == 0 {
+                Vec3::new(i as f32 * 50.0, 0.0, 0.0)
+            } else {
+                Vec3::new((i % 7) as f32 * 1.5, (i % 3) as f32, (i % 4) as f32 * 1.2)
+            };
+            world.add_body(BodyDesc::new(CollisionShape::Sphere { radius: 1.0 }), p);
+        }
+        world.add_body(
+            BodyDesc::new(CollisionShape::Plane {
+                normal: Vec3::Y,
+                constant: 0.0,
+            }),
+            Vec3::ZERO,
+        );
+        let pairs = world.broadphase_pairs();
+        // Детерминированный порядок: отсортировано и без дублей.
+        let mut sorted = pairs.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(pairs, sorted, "pairs must be sorted and unique");
+        // Каждая реально пересекающаяся AABB-пара найдена (grid-фальшивые
+        // пары только шире, но не уже полного перебора).
+        let n = world.bodies.len();
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let (Some(a), Some(b)) = (&world.bodies[i], &world.bodies[j]) else {
+                    continue;
+                };
+                let (amin, amax) = SimplePhysicsWorld::body_bounds(a);
+                let (bmin, bmax) = SimplePhysicsWorld::body_bounds(b);
+                let overlaps = amin.x <= bmax.x
+                    && bmin.x <= amax.x
+                    && amin.y <= bmax.y
+                    && bmin.y <= amax.y
+                    && amin.z <= bmax.z
+                    && bmin.z <= amax.z;
+                if overlaps {
+                    assert!(
+                        pairs.contains(&(i, j)),
+                        "broadphase missed overlapping pair ({i}, {j})"
+                    );
+                }
+            }
+        }
+        // Два прогона дают одинаковый результат.
+        assert_eq!(pairs, world.broadphase_pairs());
+    }
+
+    #[test]
+    fn broadphase_pairs_everything_with_planes() {
+        let mut world = SimplePhysicsWorld::with_gravity(Vec3::ZERO);
+        let floor = world.add_body(
+            BodyDesc::new(CollisionShape::Plane {
+                normal: Vec3::Y,
+                constant: 0.0,
+            }),
+            Vec3::ZERO,
+        );
+        let far = world.add_body(
+            BodyDesc::new(CollisionShape::Sphere { radius: 0.5 }),
+            Vec3::new(10_000.0, 5.0, -10_000.0),
+        );
+        let pairs = world.broadphase_pairs();
+        assert!(pairs.contains(&(floor.min(far), floor.max(far))));
+    }
 
     #[test]
     fn falling_sphere_rests_on_static_box() {

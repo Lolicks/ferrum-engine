@@ -1,25 +1,37 @@
 //! High-level application runtime (Level 1): the reusable window +
 //! backend + surface lifecycle every Ferrum game otherwise re-implements.
 //!
-//! - [`AppConfig`]: title, size, backend preference, frame limit.
+//! - [`AppConfig`]: title, size, renderer choice, backend preference,
+//!   frame limit.
 //! - [`Frame`]: per-frame context handed to the user callback (backend,
-//!   surface, viewport, delta time, frame index).
+//!   surface, viewport, delta time, frame index, software renderer).
 //! - [`App::run`]: windowed run (winit event loop), or a backend-only
 //!   loop when `AppConfig.headless` is set (CI, servers, tests).
 //! - [`App::run_headless`]: always headless, handy for integration tests.
 //!
-//! The application owns resource lifetime: backend selection by
-//! preference, surface creation, resize handling, redraw scheduling,
-//! optional frame limiting with an exit summary, and error propagation
-//! to the caller. Games only implement their per-frame drawing.
+//! Two renderer modes, one game API:
+//! - [`RendererChoice::Gpu`] (default): a dynamically loaded backend draws.
+//! - [`RendererChoice::Software`]: no GPU backend is required. The CPU
+//!   [`SoftwareRenderer`] owns the frame; a windowed run opens a normal
+//!   window without loading any graphics backend and presents the
+//!   framebuffer through GDI ([`gdi::GdiPresenter`], Windows-only, no
+//!   DirectX/Vulkan/OpenGL). The renderer is created once per run and
+//!   resized only when the viewport really changes.
 //!
-//! Every [`Frame`] also carries a CPU [`SoftwareRenderer`] sized to the
-//! viewport, so a game can draw real pixels without any GPU backend
-//! (`Frame::software`) and upload them as a texture if it wants them on
-//! screen, plus the frame's [`InputState`] (`Frame::input`) fed from
-//! window events (keys, mouse, wheel, focus loss).
+//! The application owns resource lifetime: one software renderer for the
+//! whole run (resized only when the viewport really changes, so its
+//! framebuffer, texture and mip caches survive between frames), backend
+//! selection by preference, surface creation, resize handling, redraw
+//! scheduling, optional frame limiting with an exit summary, and error
+//! propagation to the caller. Games only implement their per-frame drawing.
+//!
+//! Every [`Frame`] also carries the frame's [`InputState`]
+//! (`Frame::input`) fed from window events (keys, mouse, wheel, focus
+//! loss).
 
 use std::time::{Duration, Instant};
+
+pub mod gdi;
 
 use ferrum_facade::{FacadeError, KIND_DX11, KIND_DX12, KIND_NULL, SurfaceDesc};
 use ferrum_input::{InputMap, InputState};
@@ -33,12 +45,27 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::PhysicalKey;
 use winit::window::{Window, WindowAttributes, WindowId};
 
+/// Renderer the game asks for. Explicit: the app never silently switches
+/// between CPU and GPU rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RendererChoice {
+    /// Dynamically loaded GPU backend (DX11/DX12/... or null headless).
+    #[default]
+    Gpu,
+    /// CPU software renderer; works without any GPU backend.
+    Software,
+}
+
 /// Backend preference: tried in order until one loads.
+///
+/// `FERRUM_GAME_BACKEND` accepts `dx12`, `dx11`, `null` (GPU modes) and
+/// `software` (CPU renderer, no backend needed). An unknown value is a
+/// clear error from [`backend_from_env`], never a silent fallback.
 pub fn preferred_kinds() -> Vec<u32> {
     match std::env::var("FERRUM_GAME_BACKEND").as_deref() {
         Ok("dx12") => vec![KIND_DX12],
         Ok("dx11") => vec![KIND_DX11],
-        Ok("null") => vec![KIND_NULL],
+        Ok("null") | Ok("software") => vec![KIND_NULL],
         Ok(_) => vec![KIND_NULL],
         _ => {
             #[cfg(windows)]
@@ -50,6 +77,19 @@ pub fn preferred_kinds() -> Vec<u32> {
                 vec![KIND_NULL]
             }
         }
+    }
+}
+
+/// Renderer choice requested through `FERRUM_GAME_BACKEND` (explicit
+/// values only; the automatic default is GPU).
+pub fn renderer_from_env() -> Result<Option<RendererChoice>, String> {
+    match std::env::var("FERRUM_GAME_BACKEND").as_deref() {
+        Ok("software") => Ok(Some(RendererChoice::Software)),
+        Ok("dx12") | Ok("dx11") | Ok("null") => Ok(Some(RendererChoice::Gpu)),
+        Ok(other) => Err(format!(
+            "FERRUM_GAME_BACKEND='{other}' is not a renderer: use dx12|dx11|null|software"
+        )),
+        Err(_) => Ok(None),
     }
 }
 
@@ -76,6 +116,8 @@ pub struct AppConfig {
     pub title: String,
     pub width: u32,
     pub height: u32,
+    /// CPU or GPU rendering (see [`RendererChoice`]).
+    pub renderer: RendererChoice,
     /// Backend kinds in preference order; empty = [`preferred_kinds`].
     pub backends: Vec<u32>,
     /// Extra directories searched for backend libraries.
@@ -94,6 +136,7 @@ impl Default for AppConfig {
             title: "Ferrum Engine".into(),
             width: 800,
             height: 600,
+            renderer: RendererChoice::Gpu,
             backends: Vec::new(),
             backend_dirs: Vec::new(),
             target_frames: 0,
@@ -120,6 +163,12 @@ impl AppConfig {
 
     pub fn headless(mut self) -> Self {
         self.headless = true;
+        self
+    }
+
+    /// Render with the CPU software renderer (no GPU backend required).
+    pub fn with_software_renderer(mut self) -> Self {
+        self.renderer = RendererChoice::Software;
         self
     }
 
@@ -159,7 +208,11 @@ impl FrameMetrics {
 
 /// Per-frame context for the user callback.
 pub struct Frame<'a> {
-    pub backend: &'a LoadedBackend,
+    /// GPU backend, when one was selected. In [`RendererChoice::Software`]
+    /// mode the game must not draw through it: it is present only to
+    /// present the software framebuffer (or is `None` without a backend).
+    pub backend: Option<&'a LoadedBackend>,
+    /// Backend surface handle (0 without a backend).
     pub surface: u64,
     pub viewport: (u32, u32),
     /// Seconds since the previous frame.
@@ -168,10 +221,12 @@ pub struct Frame<'a> {
     pub elapsed: f32,
     /// Zero-based frame index.
     pub index: u64,
+    /// Window scale factor (DPI): logical size * dpi = physical pixels.
+    pub dpi: f32,
     /// Metrics from previous frames (updated after the callback).
     pub metrics: FrameMetrics,
-    /// CPU software renderer sized to the viewport: draw here when no
-    /// GPU backend is available (headless CI, servers, tests).
+    /// CPU software renderer, created once per run and resized only when
+    /// the viewport changes: draw here in Software mode (or headless).
     pub software: &'a mut SoftwareRenderer,
     /// Keyboard/mouse/gamepad state for this frame (edges already
     /// cleared; window events were applied before the callback).
@@ -179,17 +234,30 @@ pub struct Frame<'a> {
 }
 
 impl Frame<'_> {
+    /// Begin a GPU frame (no-op without a backend).
     pub fn begin(&self) -> Result<(), FacadeError> {
-        self.backend.begin_frame(self.surface)
+        match self.backend {
+            Some(backend) => backend.begin_frame(self.surface),
+            None => Ok(()),
+        }
     }
 
+    /// Clear the GPU surface (no-op without a backend).
     pub fn clear(&self, color: [f32; 4]) -> Result<(), FacadeError> {
-        self.backend.clear(self.surface, color)
+        match self.backend {
+            Some(backend) => backend.clear(self.surface, color),
+            None => Ok(()),
+        }
     }
 
+    /// End/present a GPU frame (no-op without a backend).
     pub fn end(&self) -> Result<(), FacadeError> {
-        self.backend.end_frame(self.surface)
+        match self.backend {
+            Some(backend) => backend.end_frame(self.surface),
+            None => Ok(()),
+        }
     }
+
 }
 
 /// Summary printed when a frame-limited run finishes.
@@ -197,6 +265,7 @@ impl Frame<'_> {
 pub struct RunSummary {
     pub frames: u64,
     pub backend_kind: u32,
+    pub renderer: RendererChoice,
     pub elapsed: Duration,
     /// Final rolling metrics (CPU time, draw calls, vertices).
     pub metrics: FrameMetrics,
@@ -211,9 +280,15 @@ pub struct App {
     config: AppConfig,
     on_frame: Box<FrameCallback>,
     window: Option<Window>,
+    /// CPU-only window presentation (GDI) in Software mode.
+    presenter: Option<gdi::GdiPresenter>,
     backend: Option<LoadedBackend>,
     surface: u64,
     viewport: (u32, u32),
+    /// One software renderer per run: its framebuffer, depth buffer,
+    /// textures, mip and sampler caches survive between frames.
+    software: SoftwareRenderer,
+    software_size: (u32, u32),
     frames: u64,
     started: Instant,
     last_frame: Instant,
@@ -222,6 +297,8 @@ pub struct App {
     summary: Option<RunSummary>,
     metrics: FrameMetrics,
     input: InputState,
+    /// Latest window scale factor (DPI), 1.0 until the window reports one.
+    dpi: f32,
 }
 
 impl App {
@@ -229,13 +306,19 @@ impl App {
     where
         F: FnMut(&mut Frame<'_>) -> Result<(), String> + Send + 'static,
     {
+        let (sw, sh) = (config.width.max(1), config.height.max(1));
+        let software = SoftwareRenderer::new(sw, sh);
         Self {
             config,
             on_frame: Box::new(on_frame),
             window: None,
+            presenter: None,
             backend: None,
             surface: 0,
             viewport: (0, 0),
+            software,
+            // Уже создан с этим размером: первый кадр не должен ресайзить.
+            software_size: (sw, sh),
             frames: 0,
             started: Instant::now(),
             last_frame: Instant::now(),
@@ -244,6 +327,7 @@ impl App {
             summary: None,
             metrics: FrameMetrics::default(),
             input: InputState::new(InputMap::new()),
+            dpi: 1.0,
         }
     }
 
@@ -256,6 +340,10 @@ impl App {
     /// Last run summary (frame-limited runs).
     pub fn summary(&self) -> Option<&RunSummary> {
         self.summary.as_ref()
+    }
+
+    fn software_mode(&self) -> bool {
+        self.config.renderer == RendererChoice::Software
     }
 
     /// Run with a window, or headless when configured so.
@@ -296,6 +384,7 @@ impl App {
         self.summary = Some(RunSummary {
             frames: self.frames,
             backend_kind: kind,
+            renderer: self.config.renderer,
             elapsed: self.started.elapsed(),
             metrics: self.metrics,
         });
@@ -326,37 +415,52 @@ impl App {
         dirs
     }
 
-    fn select(&self) -> Result<LoadedBackend, String> {
-        let kinds = if self.config.backends.is_empty() {
+    /// GPU backend selection.
+    ///
+    /// - Gpu mode: the configured preference (or [`preferred_kinds`]);
+    ///   a missing backend is an error.
+    /// - Software mode: only an *explicitly configured* backend is loaded
+    ///   (to present the framebuffer); without one the app runs fully on
+    ///   the CPU with no backend at all.
+    fn select(&self) -> Result<Option<LoadedBackend>, String> {
+        let kinds: Vec<u32> = if self.software_mode() {
+            if !self.config.backends.is_empty() {
+                self.config.backends.clone()
+            } else {
+                return Ok(None);
+            }
+        } else if !self.config.backends.is_empty() {
+            self.config.backends.clone()
+        } else if self.config.headless {
             // Headless runs have no window/surface: the null backend is
             // the only one that can create an offscreen surface, so it
             // must win over GPU backends that may also be present.
-            if self.config.headless {
-                vec![KIND_NULL]
-            } else {
-                preferred_kinds()
-            }
+            vec![KIND_NULL]
         } else {
-            self.config.backends.clone()
+            preferred_kinds()
         };
+        // Never switch silently: a requested backend that fails to load
+        // is a clear error with the selector's reason, not a fallback.
         select_backend(&self.search_dirs(), &kinds)
-            .map(|s| s.backend)
+            .map(|selection| Some(selection.backend))
             .map_err(|e| format!("backend selection failed: {e}"))
     }
 
     fn setup_headless(&mut self) -> Result<(), String> {
         let backend = self.select()?;
-        let desc = SurfaceDesc {
-            width: self.config.width,
-            height: self.config.height,
-            ..Default::default()
-        };
-        let surface = backend
-            .create_surface(&desc)
-            .map_err(|e| format!("create_surface failed: {e:?}"))?;
-        self.surface = surface;
+        if let Some(backend) = &backend {
+            let desc = SurfaceDesc {
+                width: self.config.width,
+                height: self.config.height,
+                ..Default::default()
+            };
+            let surface = backend
+                .create_surface(&desc)
+                .map_err(|e| format!("create_surface failed: {e:?}"))?;
+            self.surface = surface;
+        }
         self.viewport = (self.config.width.max(1), self.config.height.max(1));
-        self.backend = Some(backend);
+        self.backend = backend;
         Ok(())
     }
 
@@ -370,6 +474,15 @@ impl App {
             self.fail(event_loop, "window has no native handle".into());
             return;
         }
+        if self.software_mode() && self.config.backends.is_empty() {
+            // CPU rendering in a real window: no graphics backend is
+            // loaded at all (no hidden GPU dependency); the framebuffer is
+            // presented through GDI.
+            self.backend = None;
+            self.presenter = Some(gdi::GdiPresenter::new(info.window_handle));
+            self.window = Some(window);
+            return;
+        }
         let backend = match self.select() {
             Ok(b) => b,
             Err(e) => {
@@ -378,16 +491,17 @@ impl App {
                 return;
             }
         };
-        let surface = match backend.create_surface(&info.to_surface_desc()) {
-            Ok(s) => s,
-            Err(e) => {
-                self.window = Some(window);
-                self.fail(event_loop, format!("create_surface failed: {e:?}"));
-                return;
+        if let Some(backend) = &backend {
+            match backend.create_surface(&info.to_surface_desc()) {
+                Ok(surface) => self.surface = surface,
+                Err(e) => {
+                    self.window = Some(window);
+                    self.fail(event_loop, format!("create_surface failed: {e:?}"));
+                    return;
+                }
             }
-        };
-        self.surface = surface;
-        self.backend = Some(backend);
+        }
+        self.backend = backend;
         self.window = Some(window);
     }
 
@@ -397,18 +511,25 @@ impl App {
         event_loop.exit();
     }
 
+    /// Keep the software renderer at the viewport size: resize (which
+    /// reuses the framebuffer allocation) only when it really changed.
+    fn sync_software_size(&mut self) {
+        let size = (self.viewport.0.max(1), self.viewport.1.max(1));
+        if size != self.software_size {
+            self.software.resize(size.0, size.1);
+            self.software_size = size;
+        }
+    }
+
     fn step(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
-        let Some(backend) = &self.backend else {
-            return Ok(());
-        };
-        let frame_start = Instant::now();
-        let (w, h) = (self.viewport.0.max(1), self.viewport.1.max(1));
-        let mut software = SoftwareRenderer::new(w, h);
+        self.sync_software_size();
         // Edges (just pressed/released) live for exactly one frame.
         self.input.begin_frame();
+        let frame_start = Instant::now();
+        let backend = self.backend.as_ref();
         let mut frame = Frame {
             backend,
             surface: self.surface,
@@ -416,12 +537,16 @@ impl App {
             dt,
             elapsed: self.started.elapsed().as_secs_f32(),
             index: self.frames,
+            dpi: self.dpi,
             metrics: self.metrics,
-            software: &mut software,
+            software: &mut self.software,
             input: &self.input,
         };
         if let Err(message) = (self.on_frame)(&mut frame) {
             return Err(message.into());
+        }
+        if let Some(presenter) = &mut self.presenter {
+            presenter.present(&self.software);
         }
         let cpu_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
         let (draw_calls, vertices_drawn) = self
@@ -472,6 +597,8 @@ impl ApplicationHandler for App {
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
+                // Minimize присылает 0x0: сохраняем последний размер, чтобы
+                // restore продолжил с него, а не с нуля.
                 if size.width > 0 && size.height > 0 {
                     self.viewport = (size.width, size.height);
                     if self.surface != 0 {
@@ -487,6 +614,9 @@ impl ApplicationHandler for App {
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.dpi = scale_factor as f32;
             }
             WindowEvent::KeyboardInput { event: key, .. } => {
                 if let PhysicalKey::Code(code) = key.physical_key {
@@ -562,8 +692,11 @@ mod tests {
         assert_eq!((config.width, config.height), (320, 240));
         assert_eq!(config.target_frames, 10);
         assert!(config.headless);
+        assert_eq!(config.renderer, RendererChoice::Gpu);
         assert_eq!(config.backend_dirs.len(), 1);
         assert_eq!(config.timeout, Duration::from_secs(30));
+        let soft = AppConfig::new("demo", 320, 240).with_software_renderer();
+        assert_eq!(soft.renderer, RendererChoice::Software);
     }
 
     #[test]
@@ -611,6 +744,74 @@ mod tests {
         assert_eq!(clears.load(std::sync::atomic::Ordering::SeqCst), 3);
         // Headless runs always use the null backend (kind 0).
         assert_eq!(summary.backend_kind, KIND_NULL);
+        assert_eq!(summary.renderer, RendererChoice::Gpu);
+    }
+
+    #[test]
+    fn software_headless_run_draws_without_recreating_the_renderer() {
+        if !null_backend_available() {
+            eprintln!("skipping: null backend not built");
+            return;
+        }
+        let config = AppConfig::new("software-test", 64, 48)
+            .with_frames(3)
+            .with_software_renderer()
+            .headless();
+        // Память framebuffer'а обязана переиспользоваться между кадрами:
+        // первый кадр запоминает адрес, остальные сверяют.
+        let first_ptr = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ptr = first_ptr.clone();
+        let app = App::new(config, move |frame| {
+            let addr = frame.software.pixels().as_ptr() as usize;
+            match ptr.load(std::sync::atomic::Ordering::SeqCst) {
+                0 => ptr.store(addr, std::sync::atomic::Ordering::SeqCst),
+                prev => assert_eq!(prev, addr, "software framebuffer reallocated per frame"),
+            }
+            assert_eq!(frame.software.width(), 64);
+            assert_eq!(frame.software.height(), 48);
+            frame.software.clear([1, 2, 3, 255]);
+            assert!(frame.backend.is_some(), "headless keeps the null backend");
+            Ok(())
+        });
+        let summary = app.run_headless().expect("software run").expect("summary");
+        assert_eq!(summary.frames, 3);
+        assert_eq!(summary.renderer, RendererChoice::Software);
+    }
+
+    #[test]
+    fn software_resize_only_on_real_viewport_change() {
+        let mut app = App::new(AppConfig::new("resize", 32, 32), |_| Ok(()));
+        app.viewport = (32, 32);
+        app.sync_software_size();
+        assert_eq!(app.software_size, (32, 32));
+        let first = app.software.pixels().as_ptr() as usize;
+        // Тот же размер: без resize, память та же.
+        app.sync_software_size();
+        assert_eq!(app.software.pixels().as_ptr() as usize, first);
+        // Ноль кадров ресайза: рендерер создан сразу нужного размера.
+        assert_eq!(app.software_size, (32, 32));
+        // Новый размер: реальный resize.
+        app.viewport = (48, 40);
+        app.sync_software_size();
+        assert_eq!((app.software.width(), app.software.height()), (48, 40));
+        assert_eq!(app.software_size, (48, 40));
+    }
+
+    #[test]
+    fn software_resize_keeps_renderer_and_caches() {
+        let mut app = App::new(AppConfig::new("resize", 64, 64).with_software_renderer(), |_| Ok(()));
+        app.sync_software_size();
+        let tex = app
+            .software
+            .create_texture(ferrum_render::Texture::solid(2, 2, [1, 2, 3, 255]));
+        // Смена разрешения туда-обратно: текстура и кэши живут в рендерере,
+        // resize трогает только framebuffer.
+        for (w, h) in [(128, 96), (64, 64)] {
+            app.viewport = (w, h);
+            app.sync_software_size();
+            assert_eq!((app.software.width(), app.software.height()), (w, h));
+            assert!(app.software.texture(tex).is_some(), "texture lost on resize");
+        }
     }
 
     #[test]

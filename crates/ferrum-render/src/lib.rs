@@ -25,11 +25,11 @@ pub mod software;
 
 pub use software::{
     BitmapFont, Blend, Camera2D, Camera3D, ClipVertex, DrawState, Framebuffer, LightSample, Mesh,
-    MeshDraw, MeshVertex, Particle, ParticleSystem, PostFx, Rasterizer, Sampler, Shading,
-    ShadowMap, SkinnedMesh, SkinnedVertex, SoftwareLodLevel, SoftwareLodSet, SoftwareRenderer,
-    SoftwareSprite, SoftwareSpriteBatch, SoftwareStats, SpriteAnimation, TEXADDR_CLAMP,
-    TEXADDR_WRAP, TEXFILTER_LINEAR, TEXFILTER_NEAREST, Texture, TileMap, ToneMap, Viewport,
-    clip_polygon, draw_mesh_shadowed,
+    MeshDraw, MeshVertex, Particle, ParticleSystem, PostFx, QualityProfile, QualitySettings,
+    Rasterizer, Sampler, Shading, ShadowMap, SkinnedMesh, SkinnedVertex, SoftwareLodLevel,
+    SoftwareLodSet, SoftwareRenderer, SoftwareSprite, SoftwareSpriteBatch, SoftwareStats,
+    SpriteAnimation, TEXADDR_CLAMP, TEXADDR_WRAP, TEXFILTER_LINEAR, TEXFILTER_NEAREST, Texture,
+    TileMap, ToneMap, Viewport, clip_polygon, draw_mesh_shadowed,
 };
 
 // ---------------------------------------------------------------------------

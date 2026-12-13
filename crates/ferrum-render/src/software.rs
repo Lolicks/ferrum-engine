@@ -1374,6 +1374,107 @@ pub struct SoftwareLodLevel {
 
 /// LOD ladder for one object, sorted by distance.
 #[derive(Debug, Clone, Default, PartialEq)]
+/// Quality preset for the CPU renderer. Low-End targets weak CPUs
+/// (e.g. Intel i3-2310M): small resolution, cheap lighting and effect
+/// budgets. Presets never clamp a GPU backend: they are applied by the
+/// game to the software renderer only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QualityProfile {
+    /// Weakest hardware: 640x480, simplified lighting, heavy effects off.
+    LowEnd,
+    /// Middle ground (800x600) for modest machines.
+    Balanced,
+    /// No restrictions: full resolution, all effects available.
+    #[default]
+    High,
+}
+
+/// Concrete knobs a [`QualityProfile`] expands to (`Custom` = start
+/// from [`QualityProfile::Balanced`] and tune the fields).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QualitySettings {
+    pub width: u32,
+    pub height: u32,
+    /// Frame-rate cap (0 = uncapped).
+    pub max_fps: u32,
+    /// Far-plane distance for view-frustum culling.
+    pub view_distance: f32,
+    /// Maximum live particles.
+    pub max_particles: usize,
+    /// Post-processing allowed (bloom/FXAA/vignette).
+    pub heavy_effects: bool,
+    /// Simplified (Gouraud/flat) lighting instead of per-pixel Phong.
+    pub simplified_lighting: bool,
+    /// Mesh LOD enabled (use the cheapest level past the distance).
+    pub lod: bool,
+    /// Time budget in milliseconds the renderer may spend per frame
+    /// (0 = unlimited) - a soft target for games that adapt quality.
+    pub frame_budget_ms: u32,
+}
+
+impl QualityProfile {
+    /// Expand the preset into concrete settings.
+    pub fn settings(self) -> QualitySettings {
+        match self {
+            QualityProfile::LowEnd => QualitySettings {
+                width: 640,
+                height: 480,
+                max_fps: 60,
+                view_distance: 60.0,
+                max_particles: 512,
+                heavy_effects: false,
+                simplified_lighting: true,
+                lod: true,
+                frame_budget_ms: 16,
+            },
+            QualityProfile::Balanced => QualitySettings {
+                width: 800,
+                height: 600,
+                max_fps: 60,
+                view_distance: 150.0,
+                max_particles: 4096,
+                heavy_effects: true,
+                simplified_lighting: false,
+                lod: true,
+                frame_budget_ms: 16,
+            },
+            QualityProfile::High => QualitySettings {
+                width: 1280,
+                height: 720,
+                max_fps: 0,
+                view_distance: 500.0,
+                max_particles: 65_536,
+                heavy_effects: true,
+                simplified_lighting: false,
+                lod: true,
+                frame_budget_ms: 0,
+            },
+        }
+    }
+
+    /// Post-processing preset matching the profile's effect budget.
+    pub fn post_fx(self) -> PostFx {
+        let mut fx = PostFx {
+            tone_map: ToneMap::Reinhard,
+            gamma: 2.2,
+            ..PostFx::default()
+        };
+        match self {
+            QualityProfile::LowEnd => {}
+            QualityProfile::Balanced => {
+                fx.vignette = 0.35;
+            }
+            QualityProfile::High => {
+                fx.bloom = 0.6;
+                fx.fxaa = true;
+                fx.vignette = 0.35;
+            }
+        }
+        fx
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SoftwareLodSet {
     pub levels: Vec<SoftwareLodLevel>,
 }
@@ -2425,6 +2526,25 @@ mod tests {
         assert_eq!(fb.color().len(), MAX_FRAMEBUFFER_DIM as usize * 4);
         let zero = Framebuffer::new(0, 0);
         assert_eq!((zero.width(), zero.height()), (1, 1));
+    }
+
+    #[test]
+    fn quality_profiles_scale_with_hardware() {
+        let low = QualityProfile::LowEnd.settings();
+        assert_eq!((low.width, low.height), (640, 480));
+        assert!(low.simplified_lighting && !low.heavy_effects && low.lod);
+        let high = QualityProfile::High.settings();
+        assert_eq!((high.width, high.height), (1280, 720));
+        assert!(!high.simplified_lighting && high.heavy_effects);
+        assert_eq!(high.max_fps, 0, "High is uncapped");
+        // Heavy effects never leak into Low-End post.
+        let fx = QualityProfile::LowEnd.post_fx();
+        assert_eq!(fx.bloom, 0.0);
+        assert!(!fx.fxaa);
+        let fx_high = QualityProfile::High.post_fx();
+        assert!(fx_high.bloom > 0.0 && fx_high.fxaa);
+        // Monotonic budget: weaker profile allows fewer particles.
+        assert!(low.max_particles < QualityProfile::Balanced.settings().max_particles);
     }
 
     #[test]
