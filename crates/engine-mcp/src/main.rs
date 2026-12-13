@@ -374,7 +374,9 @@ impl rmcp::ServerHandler for EngineTools {
                 "Ferrum Engine debug bridge: world state, stats, entity spawning, input injection"
                     .into(),
             ),
-            capabilities: rmcp::model::ServerCapabilities::builder().enable_tools().build(),
+            capabilities: rmcp::model::ServerCapabilities::builder()
+                .enable_tools()
+                .build(),
             ..Default::default()
         }
     }
