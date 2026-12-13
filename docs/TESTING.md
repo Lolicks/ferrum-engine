@@ -13,6 +13,8 @@
 3. **Демо-гейты** — assertion-gated бинари в CI job `build`:
    `ferrum-demo-2d`, `ferrum-demo-3d`, `ferrum-demo-net`,
    `ferrum-demo-2d-particles` (спрайт-батчинг + частицы),
+   `ferrum-demo-software-render` (CPU-растеризатор: кадр 320×240 с z-буфером,
+   освещением, мипами и постобработкой → PPM),
    `ferrum-example-headless` (null-backend + debug-протокол), тесты
    `games/example-game`.
 4. **Runtime-GPU** — локально (в CI нет GPU): `ferrum-demo-gpu` и

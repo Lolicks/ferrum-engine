@@ -81,6 +81,22 @@ spatial hash/grid (запланировано, не заявлено выпол�
 `cargo bench -p ferrum-render --bench sprite_batch` и
 `cargo bench -p ferrum-particles --bench particle_step`.
 
+### CPU-растеризатор (`--bench software_render`, release + LTO, локальный прогон)
+
+| Бенч | Медиана |
+|---|---|
+| `render/software_mesh_draw/640px_8x8` | ~85 ms |
+| `render/software_mesh_draw/1280px_16x16` | ~345 ms |
+| `render/software_post_full_720p` | ~352 ms (было ~1285 ms до оптимизации) |
+| `render/software_shadow_map_render_1024` | ~1.7 ms |
+
+Постобработка была самой горячей точкой: гамма/тонемаппинг делали `powf`
+на 2.7 млн каналов, FXAA считал luma пять раз на пиксель, bloom был
+несепарабельным 3×3. Теперь гамма и tone map — 256-входные LUT по
+8-битному входу, bloom сепарабельный (горизонталь + вертикаль), luma
+предвычисляется один раз. Цифры — с одной машины; сравнивать между
+прогонами на одном железе.
+
 ## Не измерено в этом цикле
 
 - Холодный старт (инициализация + первый кадр): в бюджете нет цифры —
@@ -101,6 +117,7 @@ cargo bench -p ferrum-backend-null --bench facade_overhead -- --sample-size 20 -
 cargo bench -p ferrum-serialization --bench serialization_roundtrip -- --sample-size 20 --measurement-time 3 --warm-up-time 1
 cargo bench -p ferrum-ext-physics --bench physics_step -- --sample-size 20 --measurement-time 3 --warm-up-time 1
 cargo bench -p ferrum-render --bench sprite_batch -- --sample-size 20 --measurement-time 3 --warm-up-time 1
+cargo bench -p ferrum-render --bench software_render -- --sample-size 10 --measurement-time 2 --warm-up-time 1
 cargo bench -p ferrum-particles --bench particle_step -- --sample-size 20 --measurement-time 3 --warm-up-time 1
 ```
 

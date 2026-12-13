@@ -13,8 +13,13 @@ ferrum-runtime = { path = "../ferrum-runtime" }
 
 [dev-dependencies]
 ferrum-backend-null = { path = "../../backends/ferrum-backend-null" }
+ferrum-math = { path = "../ferrum-math" }
 criterion = "0.5"
 
 [[bench]]
 name = "sprite_batch"
+harness = false
+
+[[bench]]
+name = "software_render"
 harness = false

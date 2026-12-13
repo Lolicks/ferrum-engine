@@ -2055,79 +2055,85 @@ impl SoftwareRenderer {
     pub fn apply_post(&mut self, fx: &PostFx) {
         let w = self.fb.width as usize;
         let h = self.fb.height as usize;
-        // Tone map + exposure on every channel.
+        // Tone map + exposure. Channels are 8-bit, so the whole curve is
+        // a 256-entry lookup table instead of millions of evaluations.
         if fx.tone_map != ToneMap::None || (fx.exposure - 1.0).abs() > f32::EPSILON {
+            let mut lut = [0u8; 256];
+            for (v, out) in lut.iter_mut().enumerate() {
+                let x = v as f32 / 255.0 * fx.exposure;
+                *out = (tonemap(x, fx.tone_map) * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
             for px in self.fb.color.chunks_exact_mut(4) {
-                for c in 0..3 {
-                    let v = px[c] as f32 / 255.0 * fx.exposure;
-                    px[c] = (tonemap(v, fx.tone_map) * 255.0).round().clamp(0.0, 255.0) as u8;
-                }
+                px[0] = lut[px[0] as usize];
+                px[1] = lut[px[1] as usize];
+                px[2] = lut[px[2] as usize];
             }
         }
-        // Bloom: bright pass, 3x3 box blur, add back.
+        // Bloom: bright pass, separable box blur (horizontal + vertical),
+        // add back.
         if fx.bloom > 0.0 {
             let mut bright = vec![0f32; w * h * 3];
+            for (i, px) in self.fb.color.chunks_exact(4).enumerate() {
+                for c in 0..3 {
+                    bright[i * 3 + c] = (px[c] as f32 / 255.0 - fx.bloom_threshold).max(0.0);
+                }
+            }
+            // Horizontal 3-tap pass.
+            let mut blur_h = vec![0f32; w * h * 3];
             for y in 0..h {
+                let row = y * w;
                 for x in 0..w {
-                    let i = (y * w + x) * 4;
+                    let l = row + x.saturating_sub(1);
+                    let r = row + (x + 1).min(w - 1);
                     for c in 0..3 {
-                        let v = self.fb.color[i + c] as f32 / 255.0;
-                        bright[(y * w + x) * 3 + c] = (v - fx.bloom_threshold).max(0.0);
+                        blur_h[(row + x) * 3 + c] =
+                            (bright[l * 3 + c] + bright[(row + x) * 3 + c] + bright[r * 3 + c])
+                                / 3.0;
                     }
                 }
             }
-            let mut blurred = vec![0f32; w * h * 3];
+            // Vertical 3-tap pass, add to the frame.
             for y in 0..h {
+                let up = y.saturating_sub(1) * w;
+                let down = (y + 1).min(h - 1) * w;
+                let row = y * w;
                 for x in 0..w {
+                    let i = row + x;
+                    let px = &mut self.fb.color[i * 4..i * 4 + 3];
                     for c in 0..3 {
-                        let mut acc = 0.0;
-                        let mut n = 0.0;
-                        for dy in -1i32..=1 {
-                            for dx in -1i32..=1 {
-                                let sx = (x as i32 + dx).clamp(0, w as i32 - 1) as usize;
-                                let sy = (y as i32 + dy).clamp(0, h as i32 - 1) as usize;
-                                acc += bright[(sy * w + sx) * 3 + c];
-                                n += 1.0;
-                            }
-                        }
-                        blurred[(y * w + x) * 3 + c] = acc / n;
-                    }
-                }
-            }
-            for y in 0..h {
-                for x in 0..w {
-                    let i = (y * w + x) * 4;
-                    for c in 0..3 {
-                        let v = self.fb.color[i + c] as f32 / 255.0
-                            + blurred[(y * w + x) * 3 + c] * fx.bloom;
-                        self.fb.color[i + c] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                        let blurred = (blur_h[(up + x) * 3 + c]
+                            + blur_h[i * 3 + c]
+                            + blur_h[(down + x) * 3 + c])
+                            / 3.0;
+                        let v = px[c] as f32 / 255.0 + blurred * fx.bloom;
+                        px[c] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
                     }
                 }
             }
         }
         // FXAA-lite: blend each pixel toward the average of its neighbors
         // when the local luma contrast is high.
-        if fx.fxaa {
+        if fx.fxaa && w > 2 && h > 2 {
             let src = self.fb.color.clone();
-            let luma = |i: usize| -> f32 {
+            // Luma once per pixel instead of five times in the inner loop.
+            let mut luma = vec![0f32; w * h];
+            for (i, l) in luma.iter_mut().enumerate() {
                 let c = &src[i * 4..i * 4 + 3];
-                0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32
-            };
+                *l = 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32;
+            }
             for y in 1..h - 1 {
                 for x in 1..w - 1 {
                     let i = y * w + x;
-                    let l = luma(i);
-                    let n = luma(i - w);
-                    let s = luma(i + w);
-                    let e = luma(i + 1);
-                    let wst = luma(i - 1);
-                    let contrast = (l - n).abs() + (l - s).abs() + (l - e).abs() + (l - wst).abs();
+                    let l = luma[i];
+                    let contrast = (l - luma[i - w]).abs()
+                        + (l - luma[i + w]).abs()
+                        + (l - luma[i + 1]).abs()
+                        + (l - luma[i - 1]).abs();
                     if contrast > 40.0 {
                         let mut avg = [0u32; 3];
-                        for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
-                            let ni = ((y as i32 + dy) as usize * w + (x as i32 + dx) as usize) * 4;
+                        for ni in [i - w, i + w, i + 1, i - 1] {
                             for c in 0..3 {
-                                avg[c] += src[ni + c] as u32;
+                                avg[c] += src[ni * 4 + c] as u32;
                             }
                         }
                         for c in 0..3 {
@@ -2143,13 +2149,15 @@ impl SoftwareRenderer {
             let cx = w as f32 * 0.5;
             let cy = h as f32 * 0.5;
             let max_r = (cx * cx + cy * cy).sqrt().max(1.0);
+            let dx2: Vec<f32> = (0..w).map(|x| (x as f32 - cx).powi(2)).collect();
             for y in 0..h {
+                let dy = y as f32 - cy;
+                let dy2 = dy * dy;
+                let row = y * w;
                 for x in 0..w {
-                    let dx = x as f32 - cx;
-                    let dy = y as f32 - cy;
-                    let r = (dx * dx + dy * dy).sqrt() / max_r;
+                    let r = (dx2[x] + dy2).sqrt() / max_r;
                     let darken = 1.0 - fx.vignette * r * r;
-                    let i = (y * w + x) * 4;
+                    let i = (row + x) * 4;
                     for c in 0..3 {
                         self.fb.color[i + c] =
                             (self.fb.color[i + c] as f32 * darken).clamp(0.0, 255.0) as u8;
@@ -2157,14 +2165,18 @@ impl SoftwareRenderer {
                 }
             }
         }
-        // Gamma.
+        // Gamma, also as a 256-entry table.
         if (fx.gamma - 1.0).abs() > f32::EPSILON {
             let inv = 1.0 / fx.gamma.max(1e-4);
+            let mut lut = [0u8; 256];
+            for (v, out) in lut.iter_mut().enumerate() {
+                let x = (v as f32 / 255.0).powf(inv);
+                *out = (x * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
             for px in self.fb.color.chunks_exact_mut(4) {
-                for c in 0..3 {
-                    let v = (px[c] as f32 / 255.0).powf(inv);
-                    px[c] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
-                }
+                px[0] = lut[px[0] as usize];
+                px[1] = lut[px[1] as usize];
+                px[2] = lut[px[2] as usize];
             }
         }
         self.mark_dirty(0, 0, self.fb.width, self.fb.height);

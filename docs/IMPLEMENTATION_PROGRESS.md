@@ -34,7 +34,7 @@ VERIFIED ON HARDWARE / BLOCKED.
 | P12 Physics (capsule) | TESTED | `CollisionShape::Capsule` в core; контакты капсула-сфера/капсула-капсула/капсула-бокс/капсула-плоскость, raycast по капсуле (бок + полусферы), CCD-субстеппинг |
 | P13 Animation | TESTED | `ferrum-ext-motion::animation`: Clip/Channel, интерполяция LINEAR/STEP/CUBICSPLINE, нормализация кватернионов, Pose, blend со slerp, плеер с циклом/скоростью |
 | P14 Audio | TESTED | База 2.0.0 (SPSC device) |
-| P15 Input | PARTIAL | Windows-часть есть; edge-API клавиш/кнопок мыши; iOS touch — вместе с Metal runtime |
+| P15 Input | PARTIAL | Windows-часть есть; edge-API клавиш/кнопок мыши, колесо, сброс зажатого при потере фокуса, `InputState` в кадре `ferrum-app`; iOS touch — вместе с Metal runtime |
 | P16 UI | TESTED | Крейт `ferrum-ui`: flex-раскладка, виджеты (label/button/checkbox/slider/progress/panel/image), фокус-навигация, мышь/клавиатура, скиннинг, nine-slice |
 | P17 Particles | TESTED | Крейт `ferrum-particles`: пул с переиспользованием слотов, эмиттеры (rate/burst, cone/disc/sphere), силы (gravity/drag/wind), кривые размера/цвета, детерминированный ГПСЧ, конвертация в спрайты, data-driven эффекты |
 | P18 Networking | TESTED | База 2.0.0 |
@@ -50,5 +50,5 @@ VERIFIED ON HARDWARE / BLOCKED.
 | P28 Testing | TESTED | Юнит/интеграционные/демо-гейты/fuzz/sanitizers (TESTING.md); criterion-бенчи рендера и частиц |
 | P29 Demo games | TESTED | simple-2d/simple-3d + headless-демо 2d/3d/net; новое `ferrum-demo-2d-particles` на собственном стеке (sprite batching + частицы) |
 | P30 Benchmarks | TESTED | docs/PERFORMANCE.md обновлён по факту прогонов |
-| P31 Documentation | IN PROGRESS | Все перечисленные документы создаются в этом цикле |
+| P31 Documentation | IN PROGRESS | Все перечисленные документы создаются в этом цикле; дополнительно: CPU software renderer (`ferrum-render::software`) описан в GUIDE/ARCHITECTURE/TESTING |
 | P32 Final Release | PLANNED | Версия 2.1.0 (additive facade) после зелёных гейтов |

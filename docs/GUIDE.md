@@ -429,6 +429,17 @@ App::new(config, |frame| {
 - 2D: `SpriteBatch` группирует спрайты по текстуре (один bind + один
   indexed draw на текстуру), `prepare` выдаёт вершины/индексы в NDC с
   поворотом и UV; `SpriteRenderer` рисует их через textured pipeline.
+- CPU-растеризатор `software::SoftwareRenderer` рисует настоящие кадры без
+  GPU (headless-вывод, тесты, эталонные картинки): клиппинг треугольника по
+  near-плоскости в homogeneous-координатах, perspective-correct интерполяция,
+  z-буфер, backface culling, blend-режимы (Opaque/Mask/Blend/Additive), fog,
+  затенение Unlit/Flat/Phong; меши (indexed, instanced, skinned), камеры
+  `Camera3D`/`Camera2D`, текстуры с nearest/bilinear выборкой и мип-цепочкой
+  (трилинейный LOD по производным UV), спрайты/тайлмапы/битмап-шрифты/частицы,
+  тени (`ShadowMap` + PCF) и постобработка (`apply_post`: tone mapping
+  Reinhard/ACES, bloom, FXAA, vignette, gamma). `ferrum-app` даёт рендерер
+  каждому кадру в `Frame::software`, демо:
+  `cargo run --bin ferrum-demo-software-render -p ferrum-example-headless`.
 
 Шейдеры (`ferrum-shader`): `expand_includes` раскрывает `#include`
 рекурсивно (относительно файла и search-dirs, без циклов и дублей),
@@ -817,12 +828,12 @@ RUSTFLAGS="-Zsanitizer=address" cargo +nightly test -Zbuild-std \
 | `ferrum-assets` | Ассеты | `AssetRegistry`, `StreamingAssetLoader`, импортеры |
 | `ferrum-input` | Ввод | `InputState`, `InputMap`, `GamepadSnapshot` |
 | `ferrum-audio` | Аудио | `AudioClip`, `Mixer`, `AudioEngine`, backend'ы |
-| `ferrum-render` | Рендер-модель | граф, материалы, свет, тени, пост, `SpriteBatch` |
+| `ferrum-render` | Рендер-модель | граф, материалы, свет, тени, пост, `SpriteBatch`, `SoftwareRenderer` |
 | `ferrum-shader` | Шейдеры | `expand_includes`, `DefineSet`, `ShaderCache`, `reflect_hlsl` |
 | `ferrum-particles` | Частицы | `ParticleSystem`, `Emitter`, `Curve`, `Gradient`, `EffectDesc` |
 | `ferrum-text` | Шрифты | `Font`, shaping, переносы, атлас глифов |
 | `ferrum-ui` | UI | `UiTree`, flex-раскладка, виджеты |
-| `ferrum-app` | Рантайм приложения | `AppConfig`, `App::run`, `run_headless`, `FrameMetrics` |
+| `ferrum-app` | Рантайм приложения | `AppConfig`, `App::run`, `run_headless`, `FrameMetrics`, `Frame::software/input` |
 | `ferrum-serialization` | Сейвы | `ComponentRegistry`, `save_world/load_world`, префабы |
 | `ferrum-build` | Сборка | `ProjectConfig`, `cook_assets`, `plan_*` |
 | `ferrum-extension-api` | Level 2 API | `Extension`, `ExtensionHost`, `RunContext` |

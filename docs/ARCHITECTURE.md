@@ -42,9 +42,10 @@ Backend'ы зависят **только** от `ferrum-facade`: это гран
   `ABI_VERSION` фасада, пробует по приоритету и возвращает
   `LoadedBackend` с попытками (`attempts`) для диагностики.
 - Изменение-layout vtable = bump `ABI_VERSION` (breaking для всех
-  backend'ов разом). Текущий ABI сознательно минимален: buffers,
-  pipelines, draw, begin/end frame, stats. Текстур/descriptor
-  sets/compute в vtable пока нет (см. RELEASE_AUDIT C2).
+  backend'ов разом). Текущий ABI (3) сознательно минимален: buffers,
+  pipelines, draw (включая indexed/instanced), 2D-текстуры + семплеры,
+  resize/viewport, begin/end frame, stats. Descriptor sets и compute
+  в vtable пока нет (см. RELEASE_AUDIT C2).
 
 ## Поток кадра (оконная игра)
 
@@ -60,6 +61,13 @@ winit events ──> игра (Game loop)
   ├─ LoadedBackend vtable: begin_frame → clear/bind/draw* → end_frame (present)
   └─ AudioEngine::update(frames) → backend.play (SPSC ring → cpal callback)
 ```
+
+Без GPU (headless/CI/тесты) тот же кадр рисуется CPU-растеризатором:
+`SoftwareRenderer` (в `ferrum-render::software`) получает меши/спрайты,
+выдаёт RGBA-кадр с z-буфером, освещением, тенями и постобработкой;
+`ferrum-app` создаёт его на каждый кадр (`Frame::software`), а результат
+можно отдать в backend как текстуру или записать в файл (пример
+`ferrum-demo-software-render`).
 
 Загрузка ассетов: `AssetRegistry` (sync или jobs) и
 `StreamingAssetLoader` (отдельный воркер-поток, тикеты, приоритеты,
