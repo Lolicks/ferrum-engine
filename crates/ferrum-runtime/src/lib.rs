@@ -96,6 +96,8 @@ pub struct LoadedBackend {
     info: BackendInfo,
     #[allow(dead_code)]
     library: libloading::Library,
+    /// Where the library was loaded from (used by `try_clone`).
+    path: PathBuf,
 }
 
 // SAFETY: vtable функции backend обязан быть потокобезопасны на уровне
@@ -106,6 +108,13 @@ unsafe impl Send for LoadedBackend {}
 impl LoadedBackend {
     pub fn info(&self) -> &BackendInfo {
         &self.info
+    }
+
+    /// A second owner of the same backend library. `dlopen`/`LoadLibrary`
+    /// are reference-counted, so both handles share one loaded module and
+    /// its global backend state; each is released independently on drop.
+    pub fn try_clone(&self) -> Result<LoadedBackend, LoadError> {
+        load_backend(&self.path)
     }
 
     pub fn vtable(&self) -> &BackendVTable {
@@ -423,6 +432,7 @@ pub fn load_backend(path: &Path) -> Result<LoadedBackend, LoadError> {
         vtable_ptr,
         info,
         library,
+        path: path.to_path_buf(),
     })
 }
 

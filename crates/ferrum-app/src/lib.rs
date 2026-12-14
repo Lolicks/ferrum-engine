@@ -279,13 +279,19 @@ pub struct Frame<'a> {
     /// Keyboard/mouse/gamepad state for this frame (edges already
     /// cleared; window events were applied before the callback).
     pub input: &'a InputState,
+    /// Set when the game draws through the GPU backend this frame; the
+    /// app then does not present the software frame on top.
+    pub gpu_drawn: &'a mut bool,
 }
 
 impl Frame<'_> {
     /// Begin a GPU frame (no-op without a backend).
-    pub fn begin(&self) -> Result<(), FacadeError> {
+    pub fn begin(&mut self) -> Result<(), FacadeError> {
         match self.backend {
-            Some(backend) => backend.begin_frame(self.surface),
+            Some(backend) => {
+                *self.gpu_drawn = true;
+                backend.begin_frame(self.surface)
+            }
             None => Ok(()),
         }
     }
@@ -346,6 +352,9 @@ pub struct App {
     input: InputState,
     /// Latest window scale factor (DPI), 1.0 until the window reports one.
     dpi: f32,
+    /// Whether the game issued any GPU draw this frame (begin/clear/end
+    /// through the backend). If not, the software frame is presented.
+    gpu_drawn: bool,
 }
 
 impl App {
@@ -375,6 +384,7 @@ impl App {
             metrics: FrameMetrics::default(),
             input: InputState::new(InputMap::new()),
             dpi: 1.0,
+            gpu_drawn: false,
         }
     }
 
@@ -537,7 +547,7 @@ impl App {
             self.window = Some(window);
             return;
         }
-        let mut backend = match self.select() {
+        let backend = match self.select() {
             Ok(b) => b,
             Err(e) => {
                 self.window = Some(window);
@@ -555,19 +565,22 @@ impl App {
                 }
             }
         }
-        // CPU rendering with a backend configured: the software frame is
-        // presented through the backend as a textured full-screen quad, so
-        // the game never writes presentation code.
-        if self.software_mode() {
-            if let Some(backend) = backend.take() {
-                let (w, h) = (self.viewport.0.max(1), self.viewport.1.max(1));
-                match GpuPresenter::new(backend, self.surface, w, h) {
-                    Ok(gpu) => self.presenter = Some(Presenter::Gpu(gpu)),
-                    Err(e) => {
-                        self.window = Some(window);
-                        self.fail(event_loop, e);
-                        return;
-                    }
+        // With a backend, the software frame is presented through it as a
+        // textured full-screen quad whenever the game does not draw through
+        // the backend itself (see `step`). The backend is shared: the
+        // presenter holds a second load of the same library.
+        if let Some(backend) = &backend {
+            let (w, h) = (self.viewport.0.max(1), self.viewport.1.max(1));
+            let presenter = backend
+                .try_clone()
+                .map_err(|e| format!("reload backend for presentation failed: {e}"))
+                .and_then(|handle| GpuPresenter::new(handle, self.surface, w, h));
+            match presenter {
+                Ok(gpu) => self.presenter = Some(Presenter::Gpu(gpu)),
+                Err(e) => {
+                    self.window = Some(window);
+                    self.fail(event_loop, e);
+                    return;
                 }
             }
         }
@@ -611,14 +624,19 @@ impl App {
             metrics: self.metrics,
             software: &mut self.software,
             input: &self.input,
+            gpu_drawn: &mut self.gpu_drawn,
         };
         if let Err(message) = (self.on_frame)(&mut frame) {
             return Err(message.into());
         }
-        if let Some(presenter) = &mut self.presenter {
-            if let Err(e) = presenter.present(&self.software) {
-                self.failure = Some(format!("present failed: {e}"));
-                return Err(e.into());
+        // A game that drew through the GPU backend owns the frame; otherwise
+        // (a pure software renderer) the app presents the software image.
+        if !self.gpu_drawn {
+            if let Some(presenter) = &mut self.presenter {
+                if let Err(e) = presenter.present(&self.software) {
+                    self.failure = Some(format!("present failed: {e}"));
+                    return Err(e.into());
+                }
             }
         }
         let cpu_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
@@ -819,6 +837,29 @@ mod tests {
         };
         dir.join(ferrum_runtime::library_filename(ferrum_facade::KIND_NULL))
             .exists()
+    }
+
+    #[test]
+    fn gpu_mode_without_backend_draws_presents_the_software_frame() {
+        // Gpu mode, null backend, the game never calls frame.begin(): the
+        // software frame must still be presented (null presenter counts a
+        // textured draw), instead of an empty white window.
+        if !null_backend_available() {
+            eprintln!("skipping: null backend not built");
+            return;
+        }
+        let mut config = AppConfig::new("present-test", 32, 24)
+            .with_frames(2)
+            .headless()
+            .with_gpu_renderer();
+        config.backends = vec![ferrum_facade::KIND_NULL];
+        let app = App::new(config, |frame| {
+            frame.software.clear([200, 100, 50, 255]);
+            Ok(())
+        });
+        let summary = app.run_headless().expect("run").expect("summary");
+        assert_eq!(summary.frames, 2);
+        assert_eq!(summary.renderer, RendererChoice::Gpu);
     }
 
     #[test]
