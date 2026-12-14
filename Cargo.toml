@@ -41,7 +41,7 @@ members = [
 exclude = ["games/example-game", "games/simple-2d", "games/simple-3d"]
 
 [workspace.package]
-version = "2.2.1"
+version = "2.2.2"
 edition = "2024"
 rust-version = "1.85"  # MSRV по ADR-0002; проверяется отдельным CI-job, не пином тулчейна
 

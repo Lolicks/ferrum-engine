@@ -7,6 +7,57 @@ breaking changes в публичном API Core — только в major-вер
 
 ## [Unreleased]
 
+## [2.2.2] - 2026-12-14
+
+Patch-релиз: бесшовная смена рендера и исправления Software-рендерера.
+
+### Added
+
+- `ferrum-app`: `RendererChoice::Auto` (по умолчанию), `Gpu` и
+  `Software`; `FERRUM_GAME_BACKEND` перекрывает конфиг;
+  `AppConfig::with_gpu_renderer`/`with_backend_kind`.
+- `ferrum-app::present`: presenter выводит Software-кадр через GDI
+  (без GPU) или через GPU-backend полноэкранным квадом
+  (`SpriteRenderer`), кэшируя pipeline/сэмплер/буферы. Если игра не
+  рисовала через backend, кадр Software выводится автоматически.
+  Ошибка вывода попадает в результат прогона.
+- `ferrum-runtime`: `LoadedBackend::try_clone` (второй refcount-хэндл
+  той же библиотеки для presenter'а).
+- `examples/headless-demo`: `ferrum-demo-quad` - минимальный repro
+  «Software-кадр как текстура на GPU-кваде».
+- `ferrum-render/tests/sprite_present.rs`: headless-тест, что
+  полноэкранный спрайт даёт ровно один индексированный draw.
+
+### Changed
+
+- `ferrum-shader`: `#include` теперь реально применяет условные блоки
+  (`#if`/`#ifdef`) после раскрытия, а не только чистит define-строки;
+  постобработка снова применяет bloom.
+
+### Fixed
+
+- `ferrum-render`: 2D-спрайты переводят пиксели в NDC через viewport
+  и растеризуют треугольники любой намотки при выключенном cull;
+  `SoftwareStats::fragments`/`depth_rejected` заполняются; `mip_chain`/
+  `sample_texture`/`draw_batch` не клонируют текстуры; `draw_skybox`
+  без лишнего прохода; `draw_mesh_shadowed` без клона меша; `powi_fast`
+  и нормализация света один раз на кадр; fast path в `clip_polygon`;
+  FXAA без клона кадра; виньетка без `sqrt` на пиксель.
+- `ferrum-ext-physics`: плоскость не раздувает ячейку spatial-hash
+  broadphase (иначе снова O(n²)).
+- `ferrum-app`: неизвестный `FERRUM_GAME_BACKEND` - явная ошибка, а не
+  молчаливый null.
+- `ferrum-particles`: силы нескольких эмиттеров дедуплицируются.
+- `ferrum-assets`: `request_load` не паникует при сбое задачи импорта;
+  `StreamingAssetLoader` освобождает терминальные тикеты.
+- `ferrum-jobs`: паника воркера при завершении сообщается.
+- `ferrum-runtime`: `load_backend` проверяет vtable на null-указатели
+  (`LoadError::NullVTableField`).
+- `ferrum-ecs-macros`: диапазон явного `#[component(id = N)]`
+  проверяется в `u64` до сужения.
+- `ferrum-alloc`: честный `alloc_default`; `alloc_zeroed` - deprecated.
+- `ferrum-ui`: Tab-навигация читает кромку клавиши один раз.
+
 ### Added
 
 - `ferrum-app`: бесшовная смена рендера. `RendererChoice::Auto`
