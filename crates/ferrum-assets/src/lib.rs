@@ -8,9 +8,10 @@
 //!   (24/32 bpp uncompressed), PPM/PGM (binary P6/P5) and an SVG subset
 //!   (rect/circle/ellipse fills rasterized — see [`parse_svg_subset`]),
 //!   JPEG/WebP (via the `image` crate), FLAC/OGG-Vorbis (via `symphonia`)
-//!   and FBX meshes (binary v7500+ node tree + ASCII subset, see
-//!   [`parse_fbx`]). Only glTF text manifests return
-//!   [`AssetError::UnsupportedFormat`] (convert to .glb).
+//!   FBX meshes (binary v7500+ node tree + ASCII subset, see
+//!   [`parse_fbx`]), text glTF manifests (external buffers resolved
+//!   relative to the file, see [`import_gltf_mesh`]), PLY (ASCII/
+//!   binary) and STL (ASCII/binary) meshes.
 //! - Cooked format `FER1`: versioned, kind-tagged, optionally zlib-compressed.
 //! - Loading: sync `load_sync`, or `request_load` on the job system
 //!   (scoped jobs complete before the call returns — poll afterwards).
