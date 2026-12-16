@@ -148,7 +148,13 @@ impl GpuPresenter {
             .clear(self.surface, [0.0, 0.0, 0.0, 1.0])
             .map_err(|e| format!("clear failed: {e:?}"))?;
         self.sprite_renderer
-            .draw(&self.backend, self.surface, dst_w as f32, dst_h as f32, &self.quad)
+            .draw(
+                &self.backend,
+                self.surface,
+                dst_w as f32,
+                dst_h as f32,
+                &self.quad,
+            )
             .map_err(|e| format!("GPU presenter draw failed: {e:?}"))?;
         self.backend
             .end_frame(self.surface)
