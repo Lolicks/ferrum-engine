@@ -431,7 +431,13 @@ mod tests {
             "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
         )
         .unwrap();
-        std::fs::write(assets.join("notes.gltf"), b"fake").unwrap();
+        // Unsupported image type (99) in an 18-byte TGA header: the
+        // importer reports UnsupportedFormat and cooking skips the file.
+        // (A corrupt .gltf would be a Decode error instead: text glTF
+        // is a supported format now.)
+        let mut tga = vec![0u8; 18];
+        tga[2] = 99;
+        std::fs::write(assets.join("notes.tga"), &tga).unwrap();
         let cfg = ProjectConfig {
             assets_dir: assets.clone(),
             output_dir: root.join("out"),
