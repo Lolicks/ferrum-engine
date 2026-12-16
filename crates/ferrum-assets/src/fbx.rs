@@ -467,7 +467,7 @@ impl AsciiParser {
             };
             if opens {
                 // Array body or nested children? Decide by first line.
-                let is_array = self.peek().is_some_and(|l| ascii_is_array_line(l));
+                let is_array = self.peek().is_some_and(ascii_is_array_line);
                 if is_array {
                     let mut values = Vec::new();
                     while let Some(l) = self.next() {
@@ -751,7 +751,7 @@ struct Connection {
     parent: i64,
 }
 
-fn collect_objects<'a>(roots: &'a [Node]) -> HashMap<i64, &'a Node> {
+fn collect_objects(roots: &[Node]) -> HashMap<i64, &Node> {
     let mut map = HashMap::new();
     for root in roots {
         if root.name == "Objects" {
