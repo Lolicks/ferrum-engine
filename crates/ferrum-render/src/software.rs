@@ -681,6 +681,9 @@ pub struct Rasterizer<'a> {
     fb: &'a mut Framebuffer,
     viewport: Viewport,
     texture: Option<&'a Texture>,
+    /// Uniform texel color when the bound texture is a small solid
+    /// tint (the common game case): skips per-pixel UV sampling.
+    texture_solid: Option<Rgba>,
     /// Optional mip chain for the bound texture (trilinear when present).
     mips: Option<&'a [Texture]>,
     sampler: Sampler,
@@ -698,6 +701,7 @@ impl<'a> Rasterizer<'a> {
             fb,
             viewport,
             texture: None,
+            texture_solid: None,
             mips: None,
             sampler: Sampler::default(),
             state: DrawState::default(),
@@ -723,6 +727,19 @@ impl<'a> Rasterizer<'a> {
 
     pub fn set_texture(&mut self, texture: Option<&'a Texture>) {
         self.texture = texture;
+        // Small uniform textures (solid tints) are detected once per
+        // bind so the fragment loop can skip UV interpolation and
+        // sampling entirely; large textures are never scanned.
+        self.texture_solid = texture.and_then(|tex| {
+            if tex.rgba.len() < 4 || (tex.width as usize) * (tex.height as usize) > 4096 {
+                return None;
+            }
+            let first: Rgba = [tex.rgba[0], tex.rgba[1], tex.rgba[2], tex.rgba[3]];
+            tex.rgba
+                .chunks_exact(4)
+                .all(|px| px == first.as_slice())
+                .then_some(first)
+        });
     }
 
     pub fn set_sampler(&mut self, sampler: Sampler) {
@@ -922,18 +939,23 @@ impl<'a> Rasterizer<'a> {
             }
         };
         if let Some(tex) = self.texture {
-            let uv = [
-                p[0] * va.uv[0] + p[1] * vb.uv[0] + p[2] * vc.uv[0],
-                p[0] * va.uv[1] + p[1] * vb.uv[1] + p[2] * vc.uv[1],
-            ];
-            let texel = match self.mips {
-                Some(levels) if !levels.is_empty() => {
-                    // lod = log2(texels covered per pixel * texture size).
-                    let texels_per_pixel = lod_step * tex.width.max(tex.height) as f32;
-                    let lod = texels_per_pixel.max(1e-6).log2().max(0.0);
-                    tex.sample_trilinear(levels, uv[0], uv[1], lod, self.sampler.address)
+            let texel = match self.texture_solid {
+                Some(solid) => solid,
+                None => {
+                    let uv = [
+                        p[0] * va.uv[0] + p[1] * vb.uv[0] + p[2] * vc.uv[0],
+                        p[0] * va.uv[1] + p[1] * vb.uv[1] + p[2] * vc.uv[1],
+                    ];
+                    match self.mips {
+                        Some(levels) if !levels.is_empty() => {
+                            // lod = log2(texels covered per pixel * texture size).
+                            let texels_per_pixel = lod_step * tex.width.max(tex.height) as f32;
+                            let lod = texels_per_pixel.max(1e-6).log2().max(0.0);
+                            tex.sample_trilinear(levels, uv[0], uv[1], lod, self.sampler.address)
+                        }
+                        _ => self.sampler.sample(tex, uv[0], uv[1]),
+                    }
                 }
-                _ => self.sampler.sample(tex, uv[0], uv[1]),
             };
             const INV_255: f32 = 1.0 / 255.0;
             let (r, g, b, a) = (
@@ -1769,7 +1791,7 @@ impl SoftwareRenderer {
 
     /// Draw an indexed mesh with the given camera and options.
     pub fn draw_mesh(&mut self, mesh: &Mesh, camera: &Camera3D, draw: &MeshDraw<'_>) {
-        self.draw_mesh_inner(mesh, camera, draw, None)
+        self.draw_mesh_inner(mesh, camera, draw, None, None)
     }
 
     /// Draw a mesh whose texture is a renderer handle: mipmapped
@@ -1781,7 +1803,21 @@ impl SoftwareRenderer {
         draw: &MeshDraw<'_>,
         texture: u64,
     ) {
-        self.draw_mesh_inner(mesh, camera, draw, Some(texture))
+        self.draw_mesh_inner(mesh, camera, draw, Some(texture), None)
+    }
+
+    /// Draw only `indices` of a mesh (no vertex copy): the shadow
+    /// path groups triangles by visibility and re-draws each group
+    /// with a different light, so it must not clone the vertex
+    /// buffer per group per frame.
+    fn draw_mesh_subset(
+        &mut self,
+        mesh: &Mesh,
+        camera: &Camera3D,
+        draw: &MeshDraw<'_>,
+        indices: &[u32],
+    ) {
+        self.draw_mesh_inner(mesh, camera, draw, None, Some(indices))
     }
 
     fn draw_mesh_inner(
@@ -1790,10 +1826,15 @@ impl SoftwareRenderer {
         camera: &Camera3D,
         draw: &MeshDraw<'_>,
         texture_handle: Option<u64>,
+        subset: Option<&[u32]>,
     ) {
         self.begin_draw();
         let vp = camera.view_projection * draw.model;
-        let normal_matrix = draw.model.inverse().transpose();
+        // The inverse-transpose normal matrix is only needed by Phong.
+        let normal_matrix = match draw.state.shading {
+            Shading::Phong => draw.model.inverse().transpose(),
+            _ => Mat4::IDENTITY,
+        };
         let light = LightSample {
             eye: camera.position,
             ..draw.light
@@ -1816,7 +1857,7 @@ impl SoftwareRenderer {
         raster.set_sampler(draw.sampler);
         raster.set_state(draw.state);
         raster.set_light(light);
-        for tri in mesh.indices.chunks_exact(3) {
+        for tri in subset.unwrap_or(&mesh.indices).chunks_exact(3) {
             let [i0, i1, i2] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
             if i0 >= mesh.vertices.len() || i1 >= mesh.vertices.len() || i2 >= mesh.vertices.len() {
                 continue;
@@ -2632,7 +2673,6 @@ pub fn draw_mesh_shadowed(
         if indices.is_empty() {
             continue;
         }
-        let part = Mesh::new(mesh.vertices.clone(), indices);
         let mut light = draw.light;
         if shadowed == 1 {
             for c in &mut light.ambient {
@@ -2650,7 +2690,7 @@ pub fn draw_mesh_shadowed(
             state: draw.state,
             light,
         };
-        renderer.draw_mesh(&part, camera, &group_draw);
+        renderer.draw_mesh_subset(mesh, camera, &group_draw, &indices);
     }
 }
 
