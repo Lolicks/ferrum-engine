@@ -769,6 +769,7 @@ impl ApplicationHandler for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrum_input::KeyCode;
 
     // The null DLL stores frame state and statistics at module scope.
     static NULL_BACKEND_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());

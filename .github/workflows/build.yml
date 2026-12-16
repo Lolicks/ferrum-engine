@@ -188,14 +188,16 @@ jobs:
       - name: Install Rust (nightly, cargo-fuzz requires it)
         uses: dtolnay/rust-toolchain@nightly
       - name: Install cargo-fuzz
-        uses: taiki-e/install-action@cargo-fuzz
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
       - name: Fuzz TGA / FER1 / scene / OBJ parsers
         working-directory: fuzz
         run: |
-          cargo fuzz run parse_tga -- -max_total_time=90
-          cargo fuzz run decode_cooked -- -max_total_time=90
-          cargo fuzz run load_scene -- -max_total_time=90
-          cargo fuzz run parse_obj_text -- -max_total_time=60
+          cargo +nightly fuzz run parse_tga -- -max_total_time=90
+          cargo +nightly fuzz run decode_cooked -- -max_total_time=90
+          cargo +nightly fuzz run load_scene -- -max_total_time=90
+          cargo +nightly fuzz run parse_obj_text -- -max_total_time=60
       - name: Upload fuzz corpus artifacts
         if: always()
         uses: actions/upload-artifact@v4
