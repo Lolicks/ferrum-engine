@@ -1952,13 +1952,8 @@ impl SoftwareRenderer {
                     let y_offset = (band_idx * band_rows) as u32;
                     let count_stats = band_idx == 0;
                     handles.push(scope.spawn(move || {
-                        let mut raster = Rasterizer::new_band(
-                            color,
-                            depth,
-                            fb_w as u32,
-                            fb_h as u32,
-                            y_offset,
-                        );
+                        let mut raster =
+                            Rasterizer::new_band(color, depth, fb_w as u32, fb_h as u32, y_offset);
                         raster.set_viewport(viewport);
                         raster.set_texture(texture);
                         raster.set_mips(mips);
@@ -1967,8 +1962,7 @@ impl SoftwareRenderer {
                         raster.set_light(light);
                         let (mut triangles, mut culled) = (0u64, 0u64);
                         for tri in indices_src.chunks_exact(3) {
-                            let [i0, i1, i2] =
-                                [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+                            let [i0, i1, i2] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
                             if i0 >= mesh.vertices.len()
                                 || i1 >= mesh.vertices.len()
                                 || i2 >= mesh.vertices.len()
@@ -2939,7 +2933,10 @@ mod tests {
             sequential.draw_mesh(&part, &camera, &draw);
         }
         assert!(
-            parallel.pixels().chunks_exact(4).any(|p| p != [10, 20, 30, 255]),
+            parallel
+                .pixels()
+                .chunks_exact(4)
+                .any(|p| p != [10, 20, 30, 255]),
             "grid must be visible"
         );
         assert_eq!(parallel.pixels(), sequential.pixels());
