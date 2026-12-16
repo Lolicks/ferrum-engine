@@ -674,18 +674,17 @@ fn geometry_to_mesh(geometry: &Node) -> Result<MeshData, AssetError> {
         .chunks_exact(3)
         .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32])
         .collect();
+    let normal_index = normal_layer.and_then(|l| {
+        l.i64s_of("NormalsIndex")
+            .or_else(|| l.i64s_of("NormalIndex"))
+    });
     let normal_map = resolve_attr_map(
         normal_layer.and_then(|l| l.child_text("MappingInformationType")),
         normal_layer.and_then(|l| l.child_text("ReferenceInformationType")),
         normals3.len(),
         positions.len(),
         indices.len(),
-        normal_layer
-            .and_then(|l| {
-                l.i64s_of("NormalsIndex")
-                    .or_else(|| l.i64s_of("NormalIndex"))
-            })
-            .as_deref(),
+        normal_index.as_deref(),
     );
 
     let uv_layer = geometry.child("LayerElementUV");
