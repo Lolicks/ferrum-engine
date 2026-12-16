@@ -731,24 +731,34 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData, AssetError> {
                 mesh.positions.push([tri[0], tri[1], tri[2]]);
             }
             let vert_count = (flat.len() / 3) as u32;
-            if let Some(nidx) = attrs.get("NORMAL").and_then(|v| v.as_u64()) {
-                let nflat = read_f32s(nidx as usize, "VEC3")?;
-                if nflat.len() != flat.len() {
-                    return Err(err("GLB NORMAL count differs from POSITION"));
+            let normal_base = match attrs.get("NORMAL").and_then(|v| v.as_u64()) {
+                Some(nidx) => {
+                    let nflat = read_f32s(nidx as usize, "VEC3")?;
+                    if nflat.len() != flat.len() {
+                        return Err(err("GLB NORMAL count differs from POSITION"));
+                    }
+                    let b = mesh.normals.len() as u32;
+                    for tri in nflat.chunks_exact(3) {
+                        mesh.normals.push([tri[0], tri[1], tri[2]]);
+                    }
+                    Some(b)
                 }
-                for tri in nflat.chunks_exact(3) {
-                    mesh.normals.push([tri[0], tri[1], tri[2]]);
+                None => None,
+            };
+            let uv_base = match attrs.get("TEXCOORD_0").and_then(|v| v.as_u64()) {
+                Some(tidx) => {
+                    let tflat = read_f32s(tidx as usize, "VEC2")?;
+                    if tflat.len() != vert_count as usize * 2 {
+                        return Err(err("GLB TEXCOORD_0 count differs from POSITION"));
+                    }
+                    let b = mesh.uvs.len() as u32;
+                    for pair in tflat.chunks_exact(2) {
+                        mesh.uvs.push([pair[0], pair[1]]);
+                    }
+                    Some(b)
                 }
-            }
-            if let Some(tidx) = attrs.get("TEXCOORD_0").and_then(|v| v.as_u64()) {
-                let tflat = read_f32s(tidx as usize, "VEC2")?;
-                if tflat.len() != vert_count as usize * 2 {
-                    return Err(err("GLB TEXCOORD_0 count differs from POSITION"));
-                }
-                for pair in tflat.chunks_exact(2) {
-                    mesh.uvs.push([pair[0], pair[1]]);
-                }
-            }
+                None => None,
+            };
             let seq: Vec<u32> = match prim.get("indices").and_then(|v| v.as_u64()) {
                 Some(iidx) => read_indices(iidx as usize)?,
                 None => (0..vert_count).collect(),
@@ -757,7 +767,11 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData, AssetError> {
                 if i >= vert_count {
                     return Err(err("GLB index out of range for primitive"));
                 }
-                Ok([base + i, u32::MAX, u32::MAX])
+                Ok([
+                    base + i,
+                    uv_base.map_or(u32::MAX, |b| b + i),
+                    normal_base.map_or(u32::MAX, |b| b + i),
+                ])
             };
             if mode == 4 {
                 if seq.len() % 3 != 0 {
@@ -806,6 +820,110 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData, AssetError> {
 pub fn import_glb_mesh(path: &Path) -> Result<MeshData, AssetError> {
     let bytes = std::fs::read(path).map_err(io_err)?;
     parse_glb_mesh(&bytes)
+}
+
+/// Merge every primitive of a parsed glTF/GLB scene into one
+/// [`MeshData`] (geometry only: node transforms, materials, skins
+/// and animations are not baked in — same subset as
+/// [`parse_glb_mesh`], plus external buffers/images resolved by
+/// [`gltf::import_glb_scene`]).
+pub fn merge_glb_model(model: &gltf::GlbModel) -> Result<MeshData, AssetError> {
+    let err = |m: &str| AssetError::Decode(m.to_string());
+    let unsupported = |m: &str| AssetError::UnsupportedFormat(m.to_string());
+    let mut mesh = MeshData {
+        positions: Vec::new(),
+        uvs: Vec::new(),
+        normals: Vec::new(),
+        corners: Vec::new(),
+        bounds_min: [0.0; 3],
+        bounds_max: [0.0; 3],
+    };
+    let mut any_primitive = false;
+    for gltf_mesh in &model.meshes {
+        for prim in &gltf_mesh.primitives {
+            if prim.positions.is_empty() {
+                continue;
+            }
+            any_primitive = true;
+            let vert_count = prim.positions.len() as u32;
+            let base = mesh.positions.len() as u32;
+            mesh.positions.extend_from_slice(&prim.positions);
+            let normal_base = if !prim.normals.is_empty() && prim.normals.len() as u32 == vert_count
+            {
+                let b = mesh.normals.len() as u32;
+                mesh.normals.extend_from_slice(&prim.normals);
+                Some(b)
+            } else {
+                None
+            };
+            let uv_base = if !prim.uvs.is_empty() && prim.uvs.len() as u32 == vert_count {
+                let b = mesh.uvs.len() as u32;
+                mesh.uvs.extend_from_slice(&prim.uvs);
+                Some(b)
+            } else {
+                None
+            };
+            let check = |i: u32| -> Result<[u32; 3], AssetError> {
+                if i >= vert_count {
+                    return Err(err("glTF index out of range for primitive"));
+                }
+                Ok([
+                    base + i,
+                    uv_base.map_or(u32::MAX, |b| b + i),
+                    normal_base.map_or(u32::MAX, |b| b + i),
+                ])
+            };
+            let seq: Vec<u32> = if prim.indices.is_empty() {
+                (0..vert_count).collect()
+            } else {
+                prim.indices.clone()
+            };
+            match prim.mode {
+                4 => {
+                    if seq.len() % 3 != 0 {
+                        return Err(err("glTF triangle index count not multiple of 3"));
+                    }
+                    for tri in seq.chunks_exact(3) {
+                        mesh.corners.push(check(tri[0])?);
+                        mesh.corners.push(check(tri[1])?);
+                        mesh.corners.push(check(tri[2])?);
+                    }
+                }
+                5 => {
+                    for i in 0..seq.len().saturating_sub(2) {
+                        let (a, b, c) = if i % 2 == 0 {
+                            (seq[i], seq[i + 1], seq[i + 2])
+                        } else {
+                            (seq[i + 1], seq[i], seq[i + 2])
+                        };
+                        mesh.corners.push(check(a)?);
+                        mesh.corners.push(check(b)?);
+                        mesh.corners.push(check(c)?);
+                    }
+                }
+                other => {
+                    return Err(unsupported(&format!(
+                        "glTF primitive mode {other} unsupported (triangles/strip only)"
+                    )));
+                }
+            }
+        }
+    }
+    if !any_primitive {
+        return Err(err("glTF contains no mesh primitives"));
+    }
+    let (bounds_min, bounds_max) = fbx_bounds(&mesh.positions);
+    mesh.bounds_min = bounds_min;
+    mesh.bounds_max = bounds_max;
+    Ok(mesh)
+}
+
+/// Import a text `.gltf` (or `.glb`) file as one merged [`MeshData`],
+/// resolving external `.bin` buffers relative to the file — the
+/// text counterpart of [`import_glb_mesh`].
+pub fn import_gltf_mesh(path: &Path) -> Result<MeshData, AssetError> {
+    let model = gltf::import_glb_scene(path)?;
+    merge_glb_model(&model)
 }
 
 // ---------------------------------------------------------------------------
@@ -1389,42 +1507,107 @@ fn fbx_bounds(positions: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
     (bounds_min, bounds_max)
 }
 
+/// How an FBX layer element (normals/UVs) maps onto polygon corners.
+#[derive(Debug, Clone, Copy)]
+enum FbxAttrMap<'a> {
+    None,
+    /// One attribute per vertex: index = vertex index.
+    ByVertex,
+    /// One attribute per polygon vertex, in stream order: index = ordinal.
+    Direct,
+    /// Index array into the attribute array, per polygon vertex.
+    Indexed(&'a [i32]),
+}
+
+impl FbxAttrMap<'_> {
+    fn resolve(self, vertex: u32, ordinal: u32) -> u32 {
+        match self {
+            Self::None => u32::MAX,
+            Self::ByVertex => vertex,
+            Self::Direct => ordinal,
+            Self::Indexed(ix) => ix.get(ordinal as usize).map_or(u32::MAX, |v| *v as u32),
+        }
+    }
+}
+
+fn fbx_resolve_attr_map<'a>(
+    mapping: Option<&str>,
+    reference: Option<&str>,
+    array_len: usize,
+    positions_len: usize,
+    total_poly_vertices: usize,
+    index_array: Option<&'a [i32]>,
+) -> FbxAttrMap<'a> {
+    let indexed_ok = |ix: &[i32]| ix.iter().all(|v| *v >= 0 && (*v as usize) < array_len);
+    match (mapping, reference) {
+        (Some("ByPolygonVertex"), Some("IndexToDirect")) => {
+            if let Some(ix) = index_array.filter(|ix| indexed_ok(ix)) {
+                return FbxAttrMap::Indexed(ix);
+            }
+            if array_len >= total_poly_vertices && total_poly_vertices > 0 {
+                return FbxAttrMap::Direct;
+            }
+        }
+        (Some("ByPolygonVertex"), _) => {
+            if array_len >= total_poly_vertices && total_poly_vertices > 0 {
+                return FbxAttrMap::Direct;
+            }
+        }
+        (Some("ByVertex"), _) => {
+            if array_len == positions_len && positions_len > 0 {
+                return FbxAttrMap::ByVertex;
+            }
+        }
+        _ => {}
+    }
+    // No (usable) mapping info: fall back to the only consistent reading.
+    if array_len == positions_len && positions_len > 0 {
+        FbxAttrMap::ByVertex
+    } else if total_poly_vertices > 0 && array_len >= total_poly_vertices {
+        FbxAttrMap::Direct
+    } else {
+        FbxAttrMap::None
+    }
+}
+
 fn fbx_triangulate(
     indices: &[i64],
     vertex_offset: u32,
-    normal_count: usize,
-    has_per_vertex_normals: bool,
+    normal_map: FbxAttrMap<'_>,
+    uv_map: FbxAttrMap<'_>,
     corners: &mut Vec<[u32; 3]>,
 ) -> Result<(), AssetError> {
     let decode = |m: &str| AssetError::Decode(m.to_string());
-    let mut polygon: Vec<u32> = Vec::new();
-    let emit = |poly: &[u32], corners: &mut Vec<[u32; 3]>| {
+    // (vertex index, polygon-vertex ordinal) per polygon vertex.
+    let mut polygon: Vec<(u32, u32)> = Vec::new();
+    let mut ordinal: u32 = 0;
+    let emit = |poly: &[(u32, u32)], corners: &mut Vec<[u32; 3]>| {
         if poly.len() < 3 {
             return;
         }
-        let with_normal = |v: u32| -> [u32; 3] {
-            let n = if has_per_vertex_normals && (v as usize) < normal_count {
-                v
-            } else {
-                u32::MAX
-            };
-            [v + vertex_offset, u32::MAX, n]
+        let corner = |entry: (u32, u32)| -> [u32; 3] {
+            [
+                entry.0 + vertex_offset,
+                uv_map.resolve(entry.0, entry.1),
+                normal_map.resolve(entry.0, entry.1),
+            ]
         };
         for i in 1..poly.len() - 1 {
-            corners.push(with_normal(poly[0]));
-            corners.push(with_normal(poly[i]));
-            corners.push(with_normal(poly[i + 1]));
+            corners.push(corner(poly[0]));
+            corners.push(corner(poly[i]));
+            corners.push(corner(poly[i + 1]));
         }
     };
     for &raw in indices {
         if raw < 0 {
             // FBX negative index: bitwise NOT = last vertex of polygon.
-            polygon.push((!raw) as u32);
+            polygon.push(((!raw) as u32, ordinal));
             emit(&polygon, corners);
             polygon.clear();
         } else {
-            polygon.push(raw as u32);
+            polygon.push((raw as u32, ordinal));
         }
+        ordinal = ordinal.saturating_add(1);
     }
     if !polygon.is_empty() {
         return Err(decode("FBX polygon indices end mid-polygon"));
@@ -1659,17 +1842,39 @@ fn fbx_child_array_i32<'a>(node: &'a FbxNode, name: &str) -> Option<&'a [i32]> {
     })
 }
 
+fn fbx_layer_text<'a>(layer: Option<&'a FbxNode>, name: &str) -> Option<&'a str> {
+    let layer = layer?;
+    let node = layer.children.iter().find(|c| c.name == name)?;
+    node.props.iter().find_map(|p| match p {
+        FbxProp::Text(s) => Some(s.as_str()),
+        _ => None,
+    })
+}
+
+fn fbx_layer_i32<'a>(layer: Option<&'a FbxNode>, names: &[&str]) -> Option<&'a [i32]> {
+    let layer = layer?;
+    names.iter().find_map(|n| fbx_child_array_i32(layer, n))
+}
+
 fn fbx_geometry_to_mesh(geometry: &FbxNode) -> Result<MeshData, AssetError> {
     let decode = |m: &str| AssetError::Decode(m.to_string());
     let vertices = fbx_child_array_f64(geometry, "Vertices")
         .ok_or_else(|| decode("FBX Geometry without Vertices array"))?;
     let indices = fbx_child_array_i32(geometry, "PolygonVertexIndex")
         .ok_or_else(|| decode("FBX Geometry without PolygonVertexIndex"))?;
-    let normals: &[f64] = geometry
+    let normal_layer = geometry
         .children
         .iter()
-        .find(|c| c.name == "LayerElementNormal")
+        .find(|c| c.name == "LayerElementNormal");
+    let normals: &[f64] = normal_layer
         .and_then(|layer| fbx_child_array_f64(layer, "Normals"))
+        .unwrap_or(&[]);
+    let uv_layer = geometry
+        .children
+        .iter()
+        .find(|c| c.name == "LayerElementUV");
+    let uv_flat: &[f64] = uv_layer
+        .and_then(|layer| fbx_child_array_f64(layer, "UV"))
         .unwrap_or(&[]);
     let positions: Vec<[f32; 3]> = vertices
         .chunks_exact(3)
@@ -1679,15 +1884,35 @@ fn fbx_geometry_to_mesh(geometry: &FbxNode) -> Result<MeshData, AssetError> {
         .chunks_exact(3)
         .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32])
         .collect();
-    let per_vertex = !normals3.is_empty() && normals3.len() == positions.len();
+    let uvs: Vec<[f32; 2]> = uv_flat
+        .chunks_exact(2)
+        .map(|c| [c[0] as f32, c[1] as f32])
+        .collect();
+    let total_poly_vertices = indices.len();
+    let normal_map = fbx_resolve_attr_map(
+        fbx_layer_text(normal_layer, "MappingInformationType"),
+        fbx_layer_text(normal_layer, "ReferenceInformationType"),
+        normals3.len(),
+        positions.len(),
+        total_poly_vertices,
+        fbx_layer_i32(normal_layer, &["NormalsIndex", "NormalIndex"]),
+    );
+    let uv_map = fbx_resolve_attr_map(
+        fbx_layer_text(uv_layer, "MappingInformationType"),
+        fbx_layer_text(uv_layer, "ReferenceInformationType"),
+        uvs.len(),
+        positions.len(),
+        total_poly_vertices,
+        fbx_layer_i32(uv_layer, &["UVIndex"]),
+    );
     let indices_i64: Vec<i64> = indices.iter().map(|v| *v as i64).collect();
     let mut corners = Vec::new();
-    fbx_triangulate(&indices_i64, 0, positions.len(), per_vertex, &mut corners)?;
+    fbx_triangulate(&indices_i64, 0, normal_map, uv_map, &mut corners)?;
     let (bounds_min, bounds_max) = fbx_bounds(&positions);
     Ok(MeshData {
         positions,
-        uvs: Vec::new(),
-        normals: if per_vertex { normals3 } else { Vec::new() },
+        uvs,
+        normals: normals3,
         corners,
         bounds_min,
         bounds_max,
@@ -1728,17 +1953,24 @@ fn parse_fbx_binary(bytes: &[u8]) -> Result<MeshData, AssetError> {
     // one MeshData out).
     let mut merged_positions = Vec::new();
     let mut merged_normals = Vec::new();
+    let mut merged_uvs = Vec::new();
     let mut merged_corners = Vec::new();
     for geometry in geometries {
         let mesh = fbx_geometry_to_mesh(geometry)?;
         let v_offset = merged_positions.len() as u32;
         let n_offset = merged_normals.len() as u32;
+        let uv_offset = merged_uvs.len() as u32;
         merged_positions.extend_from_slice(&mesh.positions);
         merged_normals.extend_from_slice(&mesh.normals);
+        merged_uvs.extend_from_slice(&mesh.uvs);
         for corner in &mesh.corners {
             merged_corners.push([
                 corner[0] + v_offset,
-                u32::MAX,
+                if corner[1] == u32::MAX {
+                    u32::MAX
+                } else {
+                    corner[1] + uv_offset
+                },
                 if corner[2] == u32::MAX {
                     u32::MAX
                 } else {
@@ -1750,7 +1982,7 @@ fn parse_fbx_binary(bytes: &[u8]) -> Result<MeshData, AssetError> {
     let (bounds_min, bounds_max) = fbx_bounds(&merged_positions);
     Ok(MeshData {
         positions: merged_positions,
-        uvs: Vec::new(),
+        uvs: merged_uvs,
         normals: merged_normals,
         corners: merged_corners,
         bounds_min,
@@ -1776,6 +2008,16 @@ fn fbx_ascii_array(text: &str, key: &str) -> Option<Vec<f64>> {
     Some(values)
 }
 
+fn fbx_ascii_quoted(text: &str, layer_marker: &str, key: &str) -> Option<String> {
+    let start = text.find(layer_marker)?;
+    let rest = &text[start..];
+    let pos = rest.find(key)?;
+    let after = &rest[pos + key.len()..];
+    let q1 = after.find('"')?;
+    let q2 = after[q1 + 1..].find('"')?;
+    Some(after[q1 + 1..q1 + 1 + q2].to_string())
+}
+
 fn parse_fbx_ascii(text: &str) -> Result<MeshData, AssetError> {
     let decode = |m: &str| AssetError::Decode(m.to_string());
     let vertices = fbx_ascii_array(text, "Vertices:")
@@ -1795,14 +2037,41 @@ fn parse_fbx_ascii(text: &str) -> Result<MeshData, AssetError> {
         .chunks_exact(3)
         .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32])
         .collect();
-    let per_vertex = !normals3.is_empty() && normals3.len() == positions.len();
+    let uv_f = fbx_ascii_array(text, "UV:").unwrap_or_default();
+    let uvs: Vec<[f32; 2]> = uv_f
+        .chunks_exact(2)
+        .map(|c| [c[0] as f32, c[1] as f32])
+        .collect();
+    let uv_index_f = fbx_ascii_array(text, "UVIndex:").unwrap_or_default();
+    let uv_index: Vec<i32> = uv_index_f.iter().map(|v| *v as i32).collect();
+    let total_poly_vertices = indices.len();
+    let normal_map = fbx_resolve_attr_map(
+        fbx_ascii_quoted(text, "LayerElementNormal", "MappingInformationType:").as_deref(),
+        fbx_ascii_quoted(text, "LayerElementNormal", "ReferenceInformationType:").as_deref(),
+        normals3.len(),
+        positions.len(),
+        total_poly_vertices,
+        None,
+    );
+    let uv_map = fbx_resolve_attr_map(
+        fbx_ascii_quoted(text, "LayerElementUV", "MappingInformationType:").as_deref(),
+        fbx_ascii_quoted(text, "LayerElementUV", "ReferenceInformationType:").as_deref(),
+        uvs.len(),
+        positions.len(),
+        total_poly_vertices,
+        if uv_index.is_empty() {
+            None
+        } else {
+            Some(uv_index.as_slice())
+        },
+    );
     let mut corners = Vec::new();
-    fbx_triangulate(&indices, 0, positions.len(), per_vertex, &mut corners)?;
+    fbx_triangulate(&indices, 0, normal_map, uv_map, &mut corners)?;
     let (bounds_min, bounds_max) = fbx_bounds(&positions);
     Ok(MeshData {
         positions,
-        uvs: Vec::new(),
-        normals: if per_vertex { normals3 } else { Vec::new() },
+        uvs,
+        normals: normals3,
         corners,
         bounds_min,
         bounds_max,
@@ -1810,9 +2079,12 @@ fn parse_fbx_ascii(text: &str) -> Result<MeshData, AssetError> {
 }
 
 /// Parse an FBX mesh: binary (v7500+, node tree: Geometry →
-/// Vertices/PolygonVertexIndex/LayerElementNormal) or ASCII FBX text
-/// with the same arrays. Multiple geometries merge into one
-/// [`MeshData`]; UVs are not imported in this subset.
+/// Vertices/PolygonVertexIndex/LayerElementNormal/LayerElementUV) or
+/// ASCII FBX text with the same arrays. Multiple geometries merge
+/// into one [`MeshData`]. Normals and UVs are imported with their
+/// FBX mapping modes (ByVertex, or ByPolygonVertex Direct /
+/// IndexToDirect); layers without consistent mapping data degrade
+/// to absent attributes (`u32::MAX` in corners), never to garbage.
 pub fn parse_fbx(bytes: &[u8]) -> Result<MeshData, AssetError> {
     if bytes.starts_with(b"Kaydara FBX Binary") {
         parse_fbx_binary(bytes)
@@ -1825,6 +2097,489 @@ pub fn parse_fbx(bytes: &[u8]) -> Result<MeshData, AssetError> {
 pub fn import_fbx(path: &Path) -> Result<MeshData, AssetError> {
     let bytes = std::fs::read(path).map_err(io_err)?;
     parse_fbx(&bytes)
+}
+
+// ---------------------------------------------------------------------------
+// PLY / STL importers (hand parsers, bounds-checked)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PlyTy {
+    I8,
+    U8,
+    I16,
+    U16,
+    I32,
+    U32,
+    F32,
+    F64,
+}
+
+impl PlyTy {
+    fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "char" | "int8" => Self::I8,
+            "uchar" | "uint8" => Self::U8,
+            "short" | "int16" => Self::I16,
+            "ushort" | "uint16" => Self::U16,
+            "int" | "int32" => Self::I32,
+            "uint" | "uint32" => Self::U32,
+            "float" | "float32" => Self::F32,
+            "double" | "float64" => Self::F64,
+            _ => return None,
+        })
+    }
+
+    fn size(self) -> usize {
+        match self {
+            Self::I8 | Self::U8 => 1,
+            Self::I16 | Self::U16 => 2,
+            Self::I32 | Self::U32 | Self::F32 => 4,
+            Self::F64 => 8,
+        }
+    }
+}
+
+fn ply_read_scalar(
+    ty: PlyTy,
+    bytes: &[u8],
+    pos: &mut usize,
+    little: bool,
+) -> Result<f64, AssetError> {
+    let decode = |m: &str| AssetError::Decode(m.to_string());
+    let end = pos
+        .checked_add(ty.size())
+        .ok_or_else(|| decode("PLY offset overflow"))?;
+    let raw = bytes
+        .get(*pos..end)
+        .ok_or_else(|| decode("PLY binary body truncated"))?;
+    *pos = end;
+    let u16v = |b: &[u8]| {
+        if little {
+            u16::from_le_bytes(b.try_into().unwrap())
+        } else {
+            u16::from_be_bytes(b.try_into().unwrap())
+        }
+    };
+    let u32v = |b: &[u8]| {
+        if little {
+            u32::from_le_bytes(b.try_into().unwrap())
+        } else {
+            u32::from_be_bytes(b.try_into().unwrap())
+        }
+    };
+    let u64v = |b: &[u8]| {
+        if little {
+            u64::from_le_bytes(b.try_into().unwrap())
+        } else {
+            u64::from_be_bytes(b.try_into().unwrap())
+        }
+    };
+    Ok(match ty {
+        PlyTy::I8 => raw[0] as i8 as f64,
+        PlyTy::U8 => raw[0] as f64,
+        PlyTy::I16 => u16v(raw) as i16 as f64,
+        PlyTy::U16 => u16v(raw) as f64,
+        PlyTy::I32 => u32v(raw) as i32 as f64,
+        PlyTy::U32 => u32v(raw) as f64,
+        PlyTy::F32 => {
+            let bits = u32v(raw);
+            f32::from_bits(bits) as f64
+        }
+        PlyTy::F64 => {
+            let bits = u64v(raw);
+            f64::from_bits(bits)
+        }
+    })
+}
+
+#[derive(Debug, Clone)]
+struct PlyProp {
+    name: String,
+    /// Scalar type, or `list=(count_ty, item_ty)` for list properties.
+    kind: PlyKind,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PlyKind {
+    Scalar(PlyTy),
+    List(PlyTy, PlyTy),
+}
+
+#[derive(Debug, Clone)]
+struct PlyElement {
+    name: String,
+    count: usize,
+    props: Vec<PlyProp>,
+}
+
+/// Parse a PLY mesh: ASCII or binary (little/big endian) 1.0, with
+/// per-vertex `x/y/z`, optional `nx/ny/nz` normals, optional `s/t`
+/// (or `u/v`) texcoords, and `vertex_indices` faces fan-triangulated.
+/// Other elements are consumed and ignored.
+pub fn parse_ply(bytes: &[u8]) -> Result<MeshData, AssetError> {
+    let err = |m: &str| AssetError::Decode(m.to_string());
+
+    // Header: ASCII lines up to and including `end_header`.
+    let mut elements: Vec<PlyElement> = Vec::new();
+    let mut format: Option<String> = None;
+    let mut body_start: Option<usize> = None;
+    let mut pos = 0usize;
+    let mut first_line = true;
+    while pos < bytes.len() {
+        let line_end = bytes[pos..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|i| pos + i)
+            .unwrap_or(bytes.len());
+        let line = String::from_utf8_lossy(&bytes[pos..line_end]);
+        let line = line.trim_end_matches('\r');
+        pos = line_end + 1;
+        if first_line {
+            first_line = false;
+            if line.trim() != "ply" {
+                return Err(err("PLY file must start with `ply`"));
+            }
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        match parts.next() {
+            Some("format") => {
+                let kind = parts.next().unwrap_or("");
+                if !matches!(kind, "ascii" | "binary_little_endian" | "binary_big_endian") {
+                    return Err(AssetError::UnsupportedFormat(format!(
+                        "PLY format '{kind}' unsupported"
+                    )));
+                }
+                format = Some(kind.to_string());
+            }
+            Some("element") => {
+                let name = parts.next().unwrap_or("").to_string();
+                let count: usize = parts
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| err("PLY element without count"))?;
+                elements.push(PlyElement {
+                    name,
+                    count,
+                    props: Vec::new(),
+                });
+            }
+            Some("property") => {
+                let element = elements
+                    .last_mut()
+                    .ok_or_else(|| err("PLY property before element"))?;
+                let toks: Vec<&str> = parts.collect();
+                let prop = match toks.first() {
+                    Some(&"list") if toks.len() == 4 => {
+                        let count_ty =
+                            PlyTy::parse(toks[1]).ok_or_else(|| err("PLY bad list count type"))?;
+                        let item_ty =
+                            PlyTy::parse(toks[2]).ok_or_else(|| err("PLY bad list item type"))?;
+                        PlyProp {
+                            name: toks[3].to_string(),
+                            kind: PlyKind::List(count_ty, item_ty),
+                        }
+                    }
+                    Some(&ty) if toks.len() == 2 => PlyProp {
+                        name: toks[1].to_string(),
+                        kind: PlyKind::Scalar(
+                            PlyTy::parse(ty).ok_or_else(|| err("PLY bad property type"))?,
+                        ),
+                    },
+                    _ => return Err(err("PLY malformed property line")),
+                };
+                element.props.push(prop);
+            }
+            Some("end_header") => {
+                body_start = Some(pos);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let format = format.ok_or_else(|| err("PLY without format line"))?;
+    let body_start = body_start.ok_or_else(|| err("PLY without end_header"))?;
+    let little = format != "binary_big_endian";
+    let ascii = format == "ascii";
+
+    let vertex_el = elements
+        .iter()
+        .find(|e| e.name == "vertex")
+        .ok_or_else(|| err("PLY without vertex element"))?;
+    let scalar_index = |el: &PlyElement, name: &str| -> Option<usize> {
+        let mut idx = 0usize;
+        for p in &el.props {
+            if let PlyKind::Scalar(_) = p.kind {
+                if p.name == name {
+                    return Some(idx);
+                }
+                idx += 1;
+            }
+        }
+        None
+    };
+    let (ix, iy, iz) = (
+        scalar_index(vertex_el, "x").ok_or_else(|| err("PLY vertex without x"))?,
+        scalar_index(vertex_el, "y").ok_or_else(|| err("PLY vertex without y"))?,
+        scalar_index(vertex_el, "z").ok_or_else(|| err("PLY vertex without z"))?,
+    );
+    let inormal = (
+        scalar_index(vertex_el, "nx"),
+        scalar_index(vertex_el, "ny"),
+        scalar_index(vertex_el, "nz"),
+    );
+    let has_normals = inormal.0.is_some() && inormal.1.is_some() && inormal.2.is_some();
+    let iuv = (
+        scalar_index(vertex_el, "s").or_else(|| scalar_index(vertex_el, "u")),
+        scalar_index(vertex_el, "t").or_else(|| scalar_index(vertex_el, "v")),
+    );
+    let has_uv = iuv.0.is_some() && iuv.1.is_some();
+
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut corners: Vec<[u32; 3]> = Vec::new();
+    let vertex_count = vertex_el.count;
+
+    let mut push_vertex = |row: &[f64]| {
+        positions.push([row[ix] as f32, row[iy] as f32, row[iz] as f32]);
+        if has_normals {
+            normals.push([
+                row[inormal.0.unwrap()] as f32,
+                row[inormal.1.unwrap()] as f32,
+                row[inormal.2.unwrap()] as f32,
+            ]);
+        }
+        if has_uv {
+            uvs.push([row[iuv.0.unwrap()] as f32, row[iuv.1.unwrap()] as f32]);
+        }
+    };
+    let mut push_face = |indices: &[i64]| -> Result<(), AssetError> {
+        if indices.len() < 3 {
+            return Ok(());
+        }
+        let corner = |i: i64| -> Result<[u32; 3], AssetError> {
+            if i < 0 || i as usize >= vertex_count {
+                return Err(err("PLY face index out of range"));
+            }
+            let v = i as u32;
+            Ok([
+                v,
+                if has_uv { v } else { u32::MAX },
+                if has_normals { v } else { u32::MAX },
+            ])
+        };
+        for k in 1..indices.len() - 1 {
+            corners.push(corner(indices[0])?);
+            corners.push(corner(indices[k])?);
+            corners.push(corner(indices[k + 1])?);
+        }
+        Ok(())
+    };
+
+    if ascii {
+        let text = String::from_utf8_lossy(&bytes[body_start..]).into_owned();
+        let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+        for element in &elements {
+            let is_vertex = element.name == "vertex";
+            let face_prop = element.props.iter().position(|p| {
+                matches!(p.kind, PlyKind::List(_, _))
+                    && (p.name == "vertex_indices" || p.name == "vertex_index")
+            });
+            for _ in 0..element.count {
+                let line = lines
+                    .next()
+                    .ok_or_else(|| err("PLY ascii body truncated"))?;
+                let mut toks = line.split_whitespace();
+                let mut row: Vec<f64> = Vec::new();
+                let mut face_indices: Vec<i64> = Vec::new();
+                for (pi, prop) in element.props.iter().enumerate() {
+                    match prop.kind {
+                        PlyKind::Scalar(_) => {
+                            let tok = toks.next().ok_or_else(|| err("PLY ascii row too short"))?;
+                            row.push(
+                                tok.parse::<f64>()
+                                    .map_err(|_| err("PLY ascii bad number"))?,
+                            );
+                        }
+                        PlyKind::List(_, _) => {
+                            let count_tok =
+                                toks.next().ok_or_else(|| err("PLY ascii row too short"))?;
+                            let count: usize = count_tok
+                                .parse()
+                                .map_err(|_| err("PLY ascii bad list count"))?;
+                            let items: Vec<i64> = (0..count)
+                                .map(|_| {
+                                    toks.next()
+                                        .and_then(|t| t.parse::<i64>().ok())
+                                        .ok_or_else(|| err("PLY ascii bad list item"))
+                                })
+                                .collect::<Result<_, _>>()?;
+                            // List properties on vertices are consumed, not stored.
+                            if !is_vertex && Some(pi) == face_prop {
+                                face_indices = items;
+                            }
+                        }
+                    }
+                }
+                if is_vertex {
+                    push_vertex(&row);
+                } else if face_prop.is_some() {
+                    push_face(&face_indices)?;
+                }
+            }
+        }
+    } else {
+        let mut cur = body_start;
+        for element in &elements {
+            let is_vertex = element.name == "vertex";
+            let face_prop = element.props.iter().position(|p| {
+                matches!(p.kind, PlyKind::List(_, _))
+                    && (p.name == "vertex_indices" || p.name == "vertex_index")
+            });
+            for _ in 0..element.count {
+                let mut row: Vec<f64> = Vec::new();
+                let mut face_indices: Vec<i64> = Vec::new();
+                for (pi, prop) in element.props.iter().enumerate() {
+                    match prop.kind {
+                        PlyKind::Scalar(ty) => {
+                            row.push(ply_read_scalar(ty, bytes, &mut cur, little)?);
+                        }
+                        PlyKind::List(count_ty, item_ty) => {
+                            let count_f = ply_read_scalar(count_ty, bytes, &mut cur, little)?;
+                            let count = count_f as usize;
+                            let need = count
+                                .checked_mul(item_ty.size())
+                                .ok_or_else(|| err("PLY list size overflow"))?;
+                            if cur.checked_add(need).is_none_or(|e| e > bytes.len()) {
+                                return Err(err("PLY list extends past file"));
+                            }
+                            let mut items = Vec::with_capacity(count);
+                            for _ in 0..count {
+                                items.push(
+                                    ply_read_scalar(item_ty, bytes, &mut cur, little)? as i64,
+                                );
+                            }
+                            if !is_vertex && Some(pi) == face_prop {
+                                face_indices = items;
+                            }
+                        }
+                    }
+                }
+                if is_vertex {
+                    push_vertex(&row);
+                } else if face_prop.is_some() {
+                    push_face(&face_indices)?;
+                }
+            }
+        }
+    }
+
+    if positions.is_empty() {
+        return Err(err("PLY has no vertices"));
+    }
+    let (bounds_min, bounds_max) = fbx_bounds(&positions);
+    Ok(MeshData {
+        positions,
+        uvs,
+        normals,
+        corners,
+        bounds_min,
+        bounds_max,
+    })
+}
+
+pub fn import_ply(path: &Path) -> Result<MeshData, AssetError> {
+    let bytes = std::fs::read(path).map_err(io_err)?;
+    parse_ply(&bytes)
+}
+
+/// Parse an STL mesh: binary (80-byte header + triangle count +
+/// 50-byte triangles) or ASCII (`solid`/`facet`/`vertex` lines).
+/// Facet normals are ignored; positions are kept per-corner and
+/// normals/uvs are absent (`u32::MAX` in corners).
+pub fn parse_stl(bytes: &[u8]) -> Result<MeshData, AssetError> {
+    let err = |m: &str| AssetError::Decode(m.to_string());
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let binary_count = if bytes.len() >= 84 {
+        u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize
+    } else {
+        0
+    };
+    let binary_size_ok = bytes.len() >= 84
+        && binary_count
+            .checked_mul(50)
+            .and_then(|n| n.checked_add(84))
+            .is_some_and(|expected| expected == bytes.len());
+    if binary_size_ok {
+        let mut cur = 84usize;
+        for _ in 0..binary_count {
+            cur += 12; // facet normal, recomputed on use
+            for _ in 0..3 {
+                let mut v = [0f32; 3];
+                for c in &mut v {
+                    let raw = bytes
+                        .get(cur..cur + 4)
+                        .ok_or_else(|| err("STL binary body truncated"))?;
+                    *c = f32::from_le_bytes(raw.try_into().unwrap());
+                    cur += 4;
+                }
+                positions.push(v);
+            }
+            cur += 2; // attribute byte count
+        }
+    } else {
+        let mut start = 0usize;
+        while start < bytes.len() && bytes[start].is_ascii_whitespace() {
+            start += 1;
+        }
+        if !bytes[start..].starts_with(b"solid") {
+            if bytes.len() >= 84 {
+                return Err(err("STL binary size does not match triangle count"));
+            }
+            return Err(err("STL too small / unrecognized"));
+        }
+        let text = String::from_utf8_lossy(bytes);
+        for line in text.lines() {
+            let mut toks = line.split_whitespace();
+            if toks.next() == Some("vertex") {
+                let mut v = [0f32; 3];
+                for c in &mut v {
+                    let tok = toks
+                        .next()
+                        .ok_or_else(|| err("STL ascii vertex too short"))?;
+                    *c = tok
+                        .parse::<f32>()
+                        .map_err(|_| err("STL ascii bad number"))?;
+                }
+                positions.push(v);
+            }
+        }
+    }
+    if positions.is_empty() {
+        return Err(err("STL has no vertices"));
+    }
+    if positions.len() % 3 != 0 {
+        return Err(err("STL vertex count is not a multiple of 3"));
+    }
+    let corners: Vec<[u32; 3]> = (0..positions.len() as u32)
+        .map(|i| [i, u32::MAX, u32::MAX])
+        .collect();
+    let (bounds_min, bounds_max) = fbx_bounds(&positions);
+    Ok(MeshData {
+        positions,
+        uvs: Vec::new(),
+        normals: Vec::new(),
+        corners,
+        bounds_min,
+        bounds_max,
+    })
+}
+
+pub fn import_stl(path: &Path) -> Result<MeshData, AssetError> {
+    let bytes = std::fs::read(path).map_err(io_err)?;
+    parse_stl(&bytes)
 }
 
 // ---------------------------------------------------------------------------
@@ -1973,7 +2728,9 @@ pub fn import_audio_codec(path: &Path) -> Result<AudioClipData, AssetError> {
 /// [`gltf::GlbModel`] and is intentionally not part of the registry path,
 /// which stores a single [`LoadedAsset`].
 ///
-/// Text `.gltf` manifests are not imported: embed/convert to `.glb`.
+/// Text `.gltf` manifests are imported through the scene importer
+/// (external `.bin` buffers resolved relative to the file); `.ply`
+/// and `.stl` meshes are imported by their dedicated parsers.
 pub fn import_asset(path: &Path) -> Result<LoadedAsset, AssetError> {
     let ext = path
         .extension()
@@ -1993,9 +2750,9 @@ pub fn import_asset(path: &Path) -> Result<LoadedAsset, AssetError> {
         "obj" => Ok(LoadedAsset::Mesh(import_obj(path)?)),
         "fbx" => Ok(LoadedAsset::Mesh(import_fbx(path)?)),
         "glb" => Ok(LoadedAsset::Mesh(import_glb_mesh(path)?)),
-        "gltf" => Err(AssetError::UnsupportedFormat(format!(
-            "format .{ext} is a text glTF manifest; embed/convert to .glb (not imported)"
-        ))),
+        "gltf" => Ok(LoadedAsset::Mesh(import_gltf_mesh(path)?)),
+        "ply" => Ok(LoadedAsset::Mesh(import_ply(path)?)),
+        "stl" => Ok(LoadedAsset::Mesh(import_stl(path)?)),
         _ => Ok(LoadedAsset::Data(std::fs::read(path).map_err(io_err)?)),
     }
 }
@@ -3113,6 +3870,142 @@ mod tests {
     }
 
     #[test]
+    fn fbx_ascii_uv_and_normals_map_to_corners() {
+        // Один квад: нормали ByVertex, UV ByPolygonVertex/Direct —
+        // веерная триангуляция обязана пронести ordinal обоих слоёв.
+        let text = "Geometry: 1, \"Geometry::Mesh\", \"Mesh\" {\n\
+                    Vertices: *12 { a: 0,0,0, 1,0,0, 1,1,0, 0,1,0 }\n\
+                    PolygonVertexIndex: *4 { a: 0,1,2,-4 }\n\
+                    LayerElementNormal: 0 {\n\
+                    Normals: *12 { a: 0,0,1, 0,0,1, 0,0,1, 0,0,1 }\n\
+                    MappingInformationType: \"ByVertex\"\n\
+                    ReferenceInformationType: \"Direct\"\n\
+                    }\n\
+                    LayerElementUV: 0 {\n\
+                    UV: *8 { a: 0,0, 1,0, 1,1, 0,1 }\n\
+                    MappingInformationType: \"ByPolygonVertex\"\n\
+                    ReferenceInformationType: \"Direct\"\n\
+                    }\n\
+                    }\n";
+        let mesh = parse_fbx(text.as_bytes()).unwrap();
+        assert_eq!(mesh.uvs.len(), 4);
+        assert_eq!(mesh.normals.len(), 4);
+        assert_eq!(
+            mesh.corners,
+            vec![
+                [0, 0, 0],
+                [1, 1, 1],
+                [2, 2, 2],
+                [0, 0, 0],
+                [2, 2, 2],
+                [3, 3, 3]
+            ]
+        );
+    }
+
+    #[test]
+    fn ply_ascii_quad_with_normals_and_uvs() {
+        let text = "ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nproperty float nx\nproperty float ny\nproperty float nz\nproperty float s\nproperty float t\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0 0 0 1 0 0\n1 0 0 0 0 1 1 0\n1 1 0 0 0 1 1 1\n0 1 0 0 0 1 0 1\n4 0 1 2 3\n";
+        let mesh = parse_ply(text.as_bytes()).unwrap();
+        assert_eq!(mesh.positions.len(), 4);
+        assert_eq!(mesh.normals.len(), 4);
+        assert_eq!(
+            mesh.uvs,
+            vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+        );
+        assert_eq!(
+            mesh.corners,
+            vec![
+                [0, 0, 0],
+                [1, 1, 1],
+                [2, 2, 2],
+                [0, 0, 0],
+                [2, 2, 2],
+                [3, 3, 3]
+            ]
+        );
+        assert!(parse_ply(b"not a ply").is_err());
+    }
+
+    #[test]
+    fn ply_binary_triangle_parses() {
+        let mut bytes: Vec<u8> = b"ply\nformat binary_little_endian 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n".to_vec();
+        for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        bytes.push(3u8);
+        for i in [0i32, 1, 2] {
+            bytes.extend_from_slice(&i.to_le_bytes());
+        }
+        let mesh = parse_ply(&bytes).unwrap();
+        assert_eq!(mesh.positions.len(), 3);
+        assert_eq!(
+            mesh.corners,
+            vec![
+                [0, u32::MAX, u32::MAX],
+                [1, u32::MAX, u32::MAX],
+                [2, u32::MAX, u32::MAX]
+            ]
+        );
+        assert_eq!(mesh.bounds_max, [1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn stl_ascii_and_binary_parse() {
+        let ascii = "solid tri\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid tri\n";
+        let mesh = parse_stl(ascii.as_bytes()).unwrap();
+        assert_eq!(mesh.positions.len(), 3);
+        assert_eq!(mesh.corners.len(), 3);
+        assert_eq!(mesh.bounds_max, [1.0, 1.0, 0.0]);
+
+        let mut bin = vec![0u8; 80];
+        bin.extend_from_slice(&1u32.to_le_bytes());
+        for v in [
+            0.0f32, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        ] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        bin.extend_from_slice(&0u16.to_le_bytes());
+        let mesh = parse_stl(&bin).unwrap();
+        assert_eq!(mesh.positions.len(), 3);
+        assert_eq!(mesh.positions[1], [1.0, 0.0, 0.0]);
+        assert!(parse_stl(b"junk").is_err());
+    }
+
+    #[test]
+    fn gltf_text_imports_external_bin() {
+        let dir = std::env::temp_dir().join(format!("ferrum_gltf_mesh_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bin: Vec<u8> = Vec::new();
+        for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        for _ in 0..3 {
+            bin.extend_from_slice(&0.0f32.to_le_bytes());
+            bin.extend_from_slice(&0.0f32.to_le_bytes());
+            bin.extend_from_slice(&1.0f32.to_le_bytes());
+        }
+        for v in [0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        for i in [0u16, 1, 2] {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        std::fs::write(dir.join("tri.bin"), &bin).unwrap();
+        let json = format!(
+            "{{\"asset\":{{\"version\":\"2.0\"}},\"buffers\":[{{\"uri\":\"tri.bin\",\"byteLength\":{}}}],\"bufferViews\":[{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}},{{\"buffer\":0,\"byteOffset\":36,\"byteLength\":36}},{{\"buffer\":0,\"byteOffset\":72,\"byteLength\":24}},{{\"buffer\":0,\"byteOffset\":96,\"byteLength\":6}}],\"accessors\":[{{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}},{{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}},{{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"}},{{\"bufferView\":3,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}}],\"meshes\":[{{\"primitives\":[{{\"attributes\":{{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2}},\"indices\":3,\"mode\":4}}]}}]}}",
+            bin.len()
+        );
+        let path = dir.join("tri.gltf");
+        std::fs::write(&path, json).unwrap();
+        let mesh = import_gltf_mesh(&path).unwrap();
+        assert_eq!(mesh.positions.len(), 3);
+        assert_eq!(mesh.corners, vec![[0, 0, 0], [1, 1, 1], [2, 2, 2]]);
+        assert!(matches!(import_asset(&path).unwrap(), LoadedAsset::Mesh(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn fbx_binary_mesh_parses() {
         // Minimal spec-tree builder emitting absolute end offsets.
         enum Spec {
@@ -3309,14 +4202,7 @@ mod tests {
         assert_eq!(mesh.normals.len(), 3);
         assert_eq!(mesh.normals[0], [0.0, 0.0, 1.0]);
         assert_eq!(mesh.uvs, vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
-        assert_eq!(
-            mesh.corners,
-            vec![
-                [0, u32::MAX, u32::MAX],
-                [1, u32::MAX, u32::MAX],
-                [2, u32::MAX, u32::MAX]
-            ]
-        );
+        assert_eq!(mesh.corners, vec![[0, 0, 0], [1, 1, 1], [2, 2, 2]]);
         assert_eq!(mesh.bounds_min, [0.0, 0.0, 0.0]);
         assert_eq!(mesh.bounds_max, [1.0, 1.0, 0.0]);
         // Информационный парсер продолжает работать как раньше.

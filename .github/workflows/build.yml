@@ -58,6 +58,13 @@ jobs:
           cargo run -p ferrum-example-headless --bin ferrum-demo-3d
           cargo run -p ferrum-example-headless --bin ferrum-demo-net
           cargo run -p ferrum-example-headless --bin ferrum-demo-2d-particles
+      - name: "Run model-loading demo gates (OBJ/FBX/glTF/PLY/STL fixtures, headless)"
+        run: |
+          cargo run --locked -p ferrum-example-headless --bin ferrum-demo-model -- examples/headless-demo/fixtures/cube.obj --headless --frames=10
+          cargo run --locked -p ferrum-example-headless --bin ferrum-demo-model -- examples/headless-demo/fixtures/cube_ascii.fbx --headless --frames=10
+          cargo run --locked -p ferrum-example-headless --bin ferrum-demo-model -- examples/headless-demo/fixtures/cube.gltf --headless --frames=10
+          cargo run --locked -p ferrum-example-headless --bin ferrum-demo-model -- examples/headless-demo/fixtures/cube.ply --headless --frames=10
+          cargo run --locked -p ferrum-example-headless --bin ferrum-demo-model -- examples/headless-demo/fixtures/tetra.stl --headless --frames=10
       - name: Build runnable executables (release)
         run: |
           cargo build --release -p ferrum-example-headless --bins

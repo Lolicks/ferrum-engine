@@ -1,0 +1,25 @@
+; FBX 7.4.0 project file (ASCII fixture for ferrum-demo-model)
+Objects: {
+	Geometry: 1001, "Geometry::Mesh", "Cube" {
+		Vertices: *24 {
+			a: -0.5,-0.5,-0.5, 0.5,-0.5,-0.5, 0.5,0.5,-0.5, -0.5,0.5,-0.5, -0.5,-0.5,0.5, 0.5,-0.5,0.5, 0.5,0.5,0.5, -0.5,0.5,0.5
+		}
+		PolygonVertexIndex: *24 {
+			a: 0,3,2,-2, 4,5,6,-8, 0,4,7,-4, 1,2,6,-6, 0,1,5,-5, 3,7,6,-3
+		}
+		LayerElementNormal: 0 {
+			Normals: *24 {
+				a: 0,0,-1, 0,0,-1, 0,0,-1, 0,0,-1, 0,0,1, 0,0,1, 0,0,1, 0,0,1
+			}
+			MappingInformationType: "ByVertex"
+			ReferenceInformationType: "Direct"
+		}
+		LayerElementUV: 0 {
+			UV: *16 {
+				a: 0,0, 0,1, 1,1, 1,0, 0,0, 1,0, 1,1, 0,1
+			}
+			MappingInformationType: "ByVertex"
+			ReferenceInformationType: "Direct"
+		}
+	}
+}

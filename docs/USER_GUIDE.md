@@ -222,6 +222,7 @@ cargo run -p ferrum-example-headless --bin ferrum-demo-2d
 cargo run -p ferrum-example-headless --bin ferrum-demo-3d
 cargo run -p ferrum-example-headless --bin ferrum-demo-net
 cargo run -p ferrum-example-headless --bin ferrum-demo-2d-particles
+cargo run -p ferrum-example-headless --bin ferrum-demo-model -- examples/headless-demo/fixtures/cube.obj   # просмотр 3D-модели (поддерживаются OBJ/FBX/GLB/glTF/PLY/STL)
 cargo run -p ferrum-example-headless --bin ferrum-example-headless   # null-backend + debug-протокол
 ```
 
@@ -770,11 +771,41 @@ let (kind, loaded) = ferrum_assets::decode_cooked(&bytes).expect("decode");
 ```
 
 Поддерживаемые форматы: текстуры PNG/TGA/BMP/SVG/JPEG/WebP,
-звук WAV/FLAC/OGG, меши OBJ/FBX/GLB (текстовый glTF не импортируется
-— конвертируйте в GLB). Неподдерживаемый формат — это
-`AssetError::UnsupportedFormat`, а не молчаливый пропуск: в
-конвейере `ferrum-build cook` такие файлы попадают в отчёт
-`skipped`, битые файлы — в ошибку сборки.
+звук WAV/FLAC/OGG и 3D-модели всех ходовых форматов:
+
+| Формат | Расширения | Что импортируется |
+|---|---|---|
+| Wavefront OBJ | `.obj` | позиции, нормали, UV, полигоны (веерная триангуляция) |
+| FBX | `.fbx` | бинарный v7500+ и ASCII; позиции, нормали и UV с их FBX-режимами отображения (ByVertex, ByPolygonVertex Direct/IndexToDirect); несколько геометрий сливаются в одну |
+| glTF (бинарный) | `.glb` | геометрия примитивов из BIN-чанка: позиции/нормали/UV/индексы |
+| glTF (текстовый) | `.gltf` | то же + внешние `.bin`-буферы относительно файла модели |
+| PLY | `.ply` | ASCII и binary (LE/BE): позиции, нормали, UV (`s/t`), грани веером |
+| STL | `.stl` | ASCII и бинарный: треугольники как есть (нормали пересчитываются при конверсии в рендер-меш) |
+
+Единая точка входа для всех — `ferrum_assets::import_asset(path)`,
+для мешей возвращает `LoadedAsset::Mesh(MeshData)`. Полные сцены
+glTF/GLB с графом узлов, PBR-материалами, текстурами, скинами и
+анимациями доступны отдельно через
+`ferrum_assets::gltf::import_glb_scene(path) -> GlbModel`.
+
+Проверить загрузку своей модели можно демо-просмотрщиком
+(фикстуры лежат в `examples/headless-demo/fixtures/`):
+
+```powershell
+cargo run -p ferrum-example-headless --bin ferrum-demo-model -- path/to/model.fbx
+cargo run -p ferrum-example-headless --bin ferrum-demo-model -- path/to/model.glb --headless --frames=120
+```
+
+Демо печатает статистику меша (позиции/нормали/UV/углы, границы),
+центрирует и масштабирует модель под камеру и рисует её
+вращающейся software-рендерером. Конверсия `MeshData` →
+`ferrum_render::Mesh` показана прямо в его исходнике: уголки
+(corners) становятся вершинами, отсутствующие нормали
+вычисляются по грани.
+
+Неподдерживаемый формат — это `AssetError::UnsupportedFormat`,
+а не молчаливый пропуск: в конвертере `ferrum-build cook` такие
+файлы попадают в отчёт `skipped`, битые файлы — в ошибку сборки.
 
 Пакетная обработка каталога `assets/` проекта — командой CLI:
 
