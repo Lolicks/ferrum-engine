@@ -436,7 +436,9 @@ mod tests {
         // (A corrupt .gltf would be a Decode error instead: text glTF
         // is a supported format now.)
         let mut tga = vec![0u8; 18];
-        tga[2] = 99;
+        tga[2] = 99; // image type
+        tga[12] = 1; // width = 1 (zero dimensions are a Decode error first)
+        tga[14] = 1; // height = 1
         std::fs::write(assets.join("notes.tga"), &tga).unwrap();
         let cfg = ProjectConfig {
             assets_dir: assets.clone(),
