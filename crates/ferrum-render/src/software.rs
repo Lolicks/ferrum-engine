@@ -688,6 +688,9 @@ pub struct Rasterizer<'a> {
     mips: Option<&'a [Texture]>,
     sampler: Sampler,
     state: DrawState,
+    /// Hoisted fog enable (`set_state`): identical condition, one
+    /// predictable branch per fragment instead of two comparisons.
+    fog_enabled: bool,
     light: LightSample,
     /// Fragments that passed the depth test / were rejected by it.
     fragments: u64,
@@ -705,6 +708,7 @@ impl<'a> Rasterizer<'a> {
             mips: None,
             sampler: Sampler::default(),
             state: DrawState::default(),
+            fog_enabled: false,
             light: LightSample::default(),
             fragments: 0,
             depth_rejected: 0,
@@ -747,6 +751,7 @@ impl<'a> Rasterizer<'a> {
     }
 
     pub fn set_state(&mut self, state: DrawState) {
+        self.fog_enabled = state.fog_density > 0.0 || state.fog_end > state.fog_start;
         self.state = state;
     }
 
@@ -758,6 +763,17 @@ impl<'a> Rasterizer<'a> {
 
     /// Rasterize a clip-space triangle: clip, project, fill.
     pub fn draw_triangle(&mut self, a: ClipVertex, b: ClipVertex, c: ClipVertex) {
+        // Fast path (the overwhelmingly common case): fully inside
+        // the frustum — rasterize directly with no Vec allocation
+        // or polygon copy. Identical condition and vertices to
+        // `clip_polygon`'s own fast path, so output is unchanged.
+        let fully_inside = [a, b, c]
+            .iter()
+            .all(|v| (0..6).all(|plane| v.plane_distance(plane) >= 0.0));
+        if fully_inside {
+            self.raster_triangle(&a, &b, &c);
+            return;
+        }
         let polygon = clip_polygon(&[a, b, c]);
         if polygon.len() < 3 {
             return;
@@ -913,20 +929,25 @@ impl<'a> Rasterizer<'a> {
             Shading::Unlit => color,
             Shading::Flat => flat_color,
             Shading::Phong => {
-                let world = lerp3(va.world, vb.world, vc.world);
                 let n = normalize3(normal);
                 // Направление света постоянно на весь кадр: нормализуется
                 // один раз в set_light, здесь только используется.
                 let l = self.light.dir_to_light;
                 let ndotl = dot3(n, l).max(0.0);
-                let v = normalize3([
-                    self.light.eye[0] - world[0],
-                    self.light.eye[1] - world[1],
-                    self.light.eye[2] - world[2],
-                ]);
-                let h = normalize3([l[0] + v[0], l[1] + v[1], l[2] + v[2]]);
-                let spec =
-                    powi_fast(dot3(n, h).max(0.0), self.light.shininess) * self.light.specular;
+                // Specular off: skip both normalizations and the pow —
+                // the term would be multiplied by 0.0 anyway.
+                let spec = if self.light.specular > 0.0 {
+                    let world = lerp3(va.world, vb.world, vc.world);
+                    let v = normalize3([
+                        self.light.eye[0] - world[0],
+                        self.light.eye[1] - world[1],
+                        self.light.eye[2] - world[2],
+                    ]);
+                    let h = normalize3([l[0] + v[0], l[1] + v[1], l[2] + v[2]]);
+                    powi_fast(dot3(n, h).max(0.0), self.light.shininess) * self.light.specular
+                } else {
+                    0.0
+                };
                 [
                     color[0] * (self.light.ambient[0] + self.light.dir_color[0] * ndotl)
                         + spec * self.light.dir_color[0],
@@ -967,7 +988,7 @@ impl<'a> Rasterizer<'a> {
             out = [out[0] * r, out[1] * g, out[2] * b, out[3] * a];
         }
         // Fog on linear color.
-        if self.state.fog_density > 0.0 || self.state.fog_end > self.state.fog_start {
+        if self.fog_enabled {
             let dist = z;
             let factor = ((dist - self.state.fog_start)
                 / (self.state.fog_end - self.state.fog_start))
