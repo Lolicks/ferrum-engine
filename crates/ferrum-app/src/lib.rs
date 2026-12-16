@@ -46,7 +46,7 @@ use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::PhysicalKey;
-use winit::window::{Window, WindowAttributes, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowAttributes, WindowId};
 
 /// Renderer the game asks for. Explicit: the app never silently switches
 /// between CPU and GPU rendering.
@@ -162,6 +162,11 @@ pub struct AppConfig {
     pub headless: bool,
     /// Hard timeout for frame-limited runs (guards CI hangs).
     pub timeout: Duration,
+    /// Fixed simulation step in seconds; <= 0 disables fixed steps
+    /// (`Frame::fixed_steps` stays 0).
+    pub fixed_dt: f32,
+    /// Create the window borderless-fullscreen.
+    pub fullscreen: bool,
 }
 
 impl Default for AppConfig {
@@ -176,6 +181,8 @@ impl Default for AppConfig {
             target_frames: 0,
             headless: false,
             timeout: Duration::from_secs(30),
+            fixed_dt: 0.0,
+            fullscreen: false,
         }
     }
 }
@@ -222,6 +229,20 @@ impl AppConfig {
 
     pub fn with_backend_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
         self.backend_dirs.push(dir.into());
+        self
+    }
+
+    /// Fixed-step simulation: each frame reports whole steps of
+    /// `step_secs` seconds in `Frame::fixed_steps`/`Frame::fixed_dt`
+    /// (capped per frame to avoid a spiral of death).
+    pub fn with_fixed_step(mut self, step_secs: f32) -> Self {
+        self.fixed_dt = step_secs;
+        self
+    }
+
+    /// Create the window borderless-fullscreen.
+    pub fn with_fullscreen(mut self, fullscreen: bool) -> Self {
+        self.fullscreen = fullscreen;
         self
     }
 }
@@ -282,6 +303,13 @@ pub struct Frame<'a> {
     /// Set when the game draws through the GPU backend this frame; the
     /// app then does not present the software frame on top.
     pub gpu_drawn: &'a mut bool,
+    /// Whole fixed simulation steps accumulated for this frame
+    /// (0 when fixed stepping is disabled; see `AppConfig::with_fixed_step`).
+    pub fixed_steps: u32,
+    /// The configured fixed step in seconds (0 when disabled).
+    pub fixed_dt: f32,
+    cursor_visible: &'a mut Option<bool>,
+    cursor_grabbed: &'a mut Option<bool>,
 }
 
 impl Frame<'_> {
@@ -311,6 +339,18 @@ impl Frame<'_> {
             None => Ok(()),
         }
     }
+
+    /// Hide or show the OS cursor; applied by the app after the
+    /// callback (no-op without a window).
+    pub fn set_cursor_visible(&mut self, visible: bool) {
+        *self.cursor_visible = Some(visible);
+    }
+
+    /// Lock (grab) or release the cursor for pointer-lock controls
+    /// (FPS cameras); applied by the app after the callback.
+    pub fn set_cursor_grabbed(&mut self, grabbed: bool) {
+        *self.cursor_grabbed = Some(grabbed);
+    }
 }
 
 /// Summary printed when a frame-limited run finishes.
@@ -327,6 +367,37 @@ pub struct RunSummary {
 /// Per-frame user callback: draw into [`Frame`] or return an error
 /// string (which fails the run).
 pub type FrameCallback = dyn FnMut(&mut Frame<'_>) -> Result<(), String> + Send;
+
+/// Fixed-step accumulator (pure logic): converts variable frame
+/// dt into whole fixed steps, capped per frame so a long stall
+/// cannot spiral into unbounded catch-up work.
+#[derive(Debug, Clone, Copy)]
+struct FixedAccumulator {
+    step: f32,
+    acc: f32,
+}
+
+impl FixedAccumulator {
+    fn new(step: f32) -> Self {
+        Self { step, acc: 0.0 }
+    }
+
+    fn advance(&mut self, dt: f32) -> u32 {
+        if self.step <= 0.0 {
+            return 0;
+        }
+        self.acc += dt.max(0.0);
+        let mut steps = 0u32;
+        while self.acc >= self.step && steps < 8 {
+            self.acc -= self.step;
+            steps += 1;
+        }
+        if steps == 8 {
+            self.acc = 0.0;
+        }
+        steps
+    }
+}
 
 /// The application runner. `run` consumes it.
 pub struct App {
@@ -355,6 +426,9 @@ pub struct App {
     /// Whether the game issued any GPU draw this frame (begin/clear/end
     /// through the backend). If not, the software frame is presented.
     gpu_drawn: bool,
+    fixed: FixedAccumulator,
+    cursor_visible_req: Option<bool>,
+    cursor_grabbed_req: Option<bool>,
 }
 
 impl App {
@@ -364,6 +438,7 @@ impl App {
     {
         let (sw, sh) = (config.width.max(1), config.height.max(1));
         let software = SoftwareRenderer::new(sw, sh);
+        let fixed = FixedAccumulator::new(config.fixed_dt);
         Self {
             config,
             on_frame: Box::new(on_frame),
@@ -385,6 +460,9 @@ impl App {
             input: InputState::new(InputMap::new()),
             dpi: 1.0,
             gpu_drawn: false,
+            fixed,
+            cursor_visible_req: None,
+            cursor_grabbed_req: None,
         }
     }
 
@@ -624,6 +702,7 @@ impl App {
         self.last_frame = now;
         self.sync_software_size();
         self.gpu_drawn = false;
+        let fixed_steps = self.fixed.advance(dt);
         let frame_start = Instant::now();
         let backend = self.backend.as_ref();
         let mut frame = Frame {
@@ -638,12 +717,33 @@ impl App {
             software: &mut self.software,
             input: &self.input,
             gpu_drawn: &mut self.gpu_drawn,
+            fixed_steps,
+            fixed_dt: self.fixed.step,
+            cursor_visible: &mut self.cursor_visible_req,
+            cursor_grabbed: &mut self.cursor_grabbed_req,
         };
         let result = (self.on_frame)(&mut frame);
         // Consume events only after the callback has seen them. Winit
         // delivers them between redraws, not inside the frame callback.
         self.input.begin_frame();
         result?;
+        let visible_req = self.cursor_visible_req.take();
+        let grabbed_req = self.cursor_grabbed_req.take();
+        if let Some(window) = &self.window {
+            if let Some(visible) = visible_req {
+                window.set_cursor_visible(visible);
+            }
+            if let Some(grabbed) = grabbed_req {
+                let mode = if grabbed {
+                    CursorGrabMode::Locked
+                } else {
+                    CursorGrabMode::None
+                };
+                if let Err(e) = window.set_cursor_grab(mode) {
+                    eprintln!("ferrum-app: cursor grab failed: {e}");
+                }
+            }
+        }
         // A game that drew through the GPU backend owns the frame; otherwise
         // (a pure software renderer) the app presents the software image.
         if !self.gpu_drawn {
@@ -682,9 +782,12 @@ impl ApplicationHandler for App {
         if self.window.is_some() || self.backend.is_some() {
             return;
         }
-        let attrs = WindowAttributes::default()
+        let mut attrs = WindowAttributes::default()
             .with_title(self.config.title.clone())
             .with_inner_size(PhysicalSize::new(self.config.width, self.config.height));
+        if self.config.fullscreen {
+            attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
         match event_loop.create_window(attrs) {
             Ok(window) => self.setup_window(event_loop, window),
             Err(e) => self.fail(event_loop, format!("create_window failed: {e}")),
@@ -794,6 +897,42 @@ mod tests {
         app.input.on_mouse_wheel(0.0, 1.0);
         app.step().unwrap();
         app.step().unwrap();
+    }
+
+    #[test]
+    fn fixed_accumulator_steps_caps_and_disabled() {
+        let mut acc = FixedAccumulator::new(0.5);
+        assert_eq!(acc.advance(0.2), 0);
+        assert_eq!(acc.advance(0.4), 1);
+        assert_eq!(acc.advance(1.6), 3);
+        assert_eq!(acc.advance(100.0), 8);
+        assert_eq!(acc.advance(0.0), 0);
+        let mut off = FixedAccumulator::new(0.0);
+        assert_eq!(off.advance(10.0), 0);
+    }
+
+    #[test]
+    fn fixed_step_and_fullscreen_config_builders() {
+        let config = AppConfig::new("demo", 320, 240)
+            .with_fixed_step(0.016)
+            .with_fullscreen(true);
+        assert_eq!(config.fixed_dt, 0.016);
+        assert!(config.fullscreen);
+        let default = AppConfig::default();
+        assert_eq!(default.fixed_dt, 0.0);
+        assert!(!default.fullscreen);
+    }
+
+    #[test]
+    fn cursor_requests_are_consumed_by_step() {
+        let mut app = App::new(AppConfig::new("cursor", 1, 1), |frame| {
+            frame.set_cursor_visible(false);
+            frame.set_cursor_grabbed(true);
+            Ok(())
+        });
+        app.step().unwrap();
+        assert!(app.cursor_visible_req.is_none());
+        assert!(app.cursor_grabbed_req.is_none());
     }
 
     #[test]

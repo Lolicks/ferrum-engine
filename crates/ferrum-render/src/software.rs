@@ -2056,6 +2056,60 @@ impl SoftwareRenderer {
         }
     }
 
+    /// Draw text shaped by `ferrum-text`: rasterizes missing glyphs
+    /// into `atlas` (from `family`) and alpha-blends them at
+    /// `origin` (baseline origin of the first line, framebuffer
+    /// pixels). Per-glyph colors come from the layout spans.
+    pub fn draw_shaped_text(
+        &mut self,
+        family: &ferrum_text::FontFamily,
+        atlas: &mut ferrum_text::GlyphAtlas,
+        layout: &ferrum_text::TextLayout,
+        origin: [f32; 2],
+    ) {
+        self.begin_draw();
+        let (atlas_w, _atlas_h) = atlas.size();
+        let fb_w = self.fb.width as i32;
+        let fb_h = self.fb.height as i32;
+        for glyph in &layout.glyphs {
+            let Some(entry) = atlas.glyph(family, glyph.face, glyph.glyph_id, glyph.size) else {
+                continue;
+            };
+            let dest_x = (origin[0] + glyph.x + entry.bearing_x).floor() as i32;
+            let dest_y = (origin[1] + glyph.y - entry.bearing_y).floor() as i32;
+            let src = glyph.color;
+            let src_rgb = [src.0, src.1, src.2];
+            for row in 0..entry.height {
+                let dy = dest_y + row as i32;
+                if dy < 0 || dy >= fb_h {
+                    continue;
+                }
+                for col in 0..entry.width {
+                    let dx = dest_x + col as i32;
+                    if dx < 0 || dx >= fb_w {
+                        continue;
+                    }
+                    let cov = atlas.pixels[((entry.y + row) * atlas_w + entry.x + col) as usize]
+                        as f32
+                        / 255.0;
+                    let a = cov * (src.3 as f32 / 255.0);
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let idx = ((dy as u32 * self.fb.width + dx as u32) * 4) as usize;
+                    for ch in 0..3 {
+                        let s = src_rgb[ch] as f32;
+                        self.fb.color[idx + ch] =
+                            (s * a + self.fb.color[idx + ch] as f32 * (1.0 - a)) as u8;
+                    }
+                    self.fb.color[idx + 3] =
+                        (255.0 * a + self.fb.color[idx + 3] as f32 * (1.0 - a)) as u8;
+                }
+            }
+        }
+        self.dirty = Some((0, 0, self.fb.width, self.fb.height));
+    }
+
     /// Draw a particle system as additive quads.
     pub fn draw_particles(&mut self, particles: &ParticleSystem, texture: &Texture) {
         self.begin_draw();

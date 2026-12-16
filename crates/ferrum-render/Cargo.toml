@@ -9,6 +9,7 @@ description = "Renderer core logic: render graph, PBR materials and shader permu
 ferrum-core = { path = "../ferrum-core" }
 ferrum-assets = { path = "../ferrum-assets" }
 ferrum-facade = { path = "../ferrum-facade" }
+ferrum-text = { path = "../ferrum-text" }
 ferrum-runtime = { path = "../ferrum-runtime" }
 
 [dev-dependencies]

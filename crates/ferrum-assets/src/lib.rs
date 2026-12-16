@@ -3547,7 +3547,11 @@ mod tests {
     fn obj_mtllib_usemtl_colors_faces() {
         let dir = std::env::temp_dir().join(format!("ferrum_obj_mtl_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("cube.mtl"), "newmtl Red\nKd 1.0 0.25 0.15\nd 0.5\n").unwrap();
+        std::fs::write(
+            dir.join("cube.mtl"),
+            "newmtl Red\nKd 1.0 0.25 0.15\nd 0.5\n",
+        )
+        .unwrap();
         let obj = "mtllib cube.mtl\n\
                    v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n\
                    v 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\n\
@@ -3557,7 +3561,10 @@ mod tests {
         let path = dir.join("cube.obj");
         std::fs::write(&path, obj).unwrap();
         let mesh = import_obj(&path).unwrap();
-        assert_eq!(mesh.materials, vec![[1.0, 1.0, 1.0, 1.0], [1.0, 0.25, 0.15, 0.5]]);
+        assert_eq!(
+            mesh.materials,
+            vec![[1.0, 1.0, 1.0, 1.0], [1.0, 0.25, 0.15, 0.5]]
+        );
         assert_eq!(mesh.corner_materials.len(), mesh.corners.len());
         assert!(mesh.corner_materials[..6].iter().all(|m| *m == 0));
         assert!(mesh.corner_materials[6..].iter().all(|m| *m == 1));

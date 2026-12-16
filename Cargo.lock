@@ -986,6 +986,7 @@ dependencies = [
  "ferrum-facade",
  "ferrum-math",
  "ferrum-runtime",
+ "ferrum-text",
 ]
 
 [[package]]

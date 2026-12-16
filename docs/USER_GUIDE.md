@@ -423,6 +423,8 @@ let config = AppConfig::new("My Game", 1280, 720)   // заголовок окн
 | `.with_backend_kind(kind)` | Ограничить выбор одним видом backend, напр. `ferrum_facade::KIND_DX11` |
 | `.with_backend_dir(path)` | Добавить каталог поиска backend-DLL |
 | `.headless()` | Без окна; цикл гоняет Null-backend (серверы, CI, тесты) |
+| `.with_fixed_step(secs)` | Фиксированный шаг симуляции: в кадре появляются `frame.fixed_steps`/`frame.fixed_dt` |
+| `.with_fullscreen(bool)` | Окно без рамок на весь экран (borderless) |
 
 Свободные помощники: `ferrum_app::parse_target_frames()` читает
 `--frames=N` из аргументов или `FERRUM_GAME_FRAMES`;
@@ -448,6 +450,27 @@ let config = AppConfig::new("My Game", 1280, 720)   // заголовок окн
 | `frame.software` | `&mut SoftwareRenderer` | CPU-рендерер этого запуска (раздел 10) |
 | `frame.input` | `&InputState` | Состояние ввода (раздел 9) |
 | `frame.gpu_drawn` | `&mut bool` | Выставляется при рисовании через backend: тогда software-кадр поверх не презентуется |
+| `frame.fixed_steps` | `u32` | Целые фиксированные шаги, накопившиеся за этот кадр (0, если фикс-шаг отключён; не больше 8 за кадр) |
+| `frame.fixed_dt` | `f32` | Настроенный фиксированный шаг в секундах (0, если отключён) |
+
+Типичный цикл с фиксированным шагом:
+
+```rust
+let config = AppConfig::new("Game", 1280, 720)
+    .with_fixed_step(1.0 / 60.0);
+App::new(config, |frame| {
+    for _ in 0..frame.fixed_steps {
+        world.step(frame.fixed_dt);   // симуляция детерминированным шагом
+    }
+    render(frame);                    // отрисовка — каждый кадр
+    Ok(())
+})
+```
+
+Управление курсором из колбэка: `frame.set_cursor_visible(false)` —
+скрыть курсор; `frame.set_cursor_grabbed(true)` — захватить курсор
+(pointer lock для FPS-камер), `set_cursor_grabbed(false)` — отпустить.
+Запросы применяются приложением после колбэка; без окна это no-op.
 
 GPU-цикл кадра — три метода (`begin`/`clear`/`end` — no-op без
 backend, ошибку возвращают сразу):
@@ -618,6 +641,29 @@ frame.software.draw_sprite(&texture, &s, Sampler::default());
 `ferrum-particles` (см. демо `ferrum-demo-2d-particles`).
 GPU-путь для спрайтов — `SpriteBatch`/`SpriteRenderer` из того же
 крейта `ferrum-render` поверх backend (подробно в `GUIDE.md`, §9).
+
+### 10.4. Текст (TTF, кириллица, атлас)
+
+Настоящий текстовый рендер поверх `ferrum-text` (шейпинг, керning,
+переносы, глифовый атлас):
+
+```rust
+use ferrum_render::{layout_text, FontFace, FontFamily, GlyphAtlas, TextFormat};
+
+let mut family = FontFamily::new("Arial");
+family.add_face(FontFace::from_bytes(font_bytes, 0)?);
+let format = TextFormat { size: 32.0, ..TextFormat::default() };
+let layout = layout_text(&family, "Привет, мир!", &format);
+let mut atlas = GlyphAtlas::new(1024, 1024);   // живёт между кадрами
+
+// в колбэке кадра:
+frame.software.draw_shaped_text(&family, &mut atlas, &layout, [16.0, 48.0]);
+```
+
+`draw_shaped_text` сам растеризует недостающие глифы в атлас и
+альфа-б operationalно смешивает их с цветом спанов. Для простых
+ASCII-подписей без TTF есть прежний путь — `draw_text` с
+`BitmapFont` (готовится из текстуры-атласа вручную).
 
 ---
 
@@ -835,7 +881,18 @@ cargo run --manifest-path examples/editor-gui/Cargo.toml
 кладётся в CI-артефакт `engine-windows`.
 
 Главная сцена игры указывается в `ferrum.toml`
-(`build.entry_scene`, по умолчанию `scenes/main.json`). Иерархия
+(`build.entry_scene`, по умолчанию `scenes/main.json`). Рантайм-сохранение
+и загрузка сцен — бинарный формат `FERSCENE` из `ferrum-serialization`
+(компоненты должны быть `SerializableComponent` и зарегистрированы):
+
+```rust
+let mut registry = ferrum_serialization::ComponentRegistry::new();
+registry.register::<Position>();       // компонент игры
+let bytes = ferrum_serialization::save_scene(&world, &registry, "main")?;
+let (name, world) = ferrum_serialization::load_scene(&bytes, &registry)?;
+```
+
+Иерархия
 сцены в ядре: компоненты `Transform`/`WorldTransform`,
 `Children`/`ChildOf` и `propagate_world_transforms` для
 распространения мировых трансформов по дереву.

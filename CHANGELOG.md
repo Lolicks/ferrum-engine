@@ -29,6 +29,13 @@ breaking changes в публичном API Core — только в major-вер
 - OBJ: материалы из MTL (`mtllib`/`usemtl`/`Kd`/`d`/`Tr`) с назначением
   на угол; отсутствующая библиотека не фатальна (белый материал).
   CI: Linux-job (tiers + MSRV) теперь на каждом пуше.
+- `ferrum-app`: фиксированный шаг симуляции (`with_fixed_step`,
+  `Frame::fixed_steps`/`fixed_dt`, аккумулятор с капом 8 шагов/кадр),
+  управление курсором из кадра (`set_cursor_visible`/
+  `set_cursor_grabbed`) и borderless-fullscreen (`with_fullscreen`).
+- `ferrum-render`: `SoftwareRenderer::draw_shaped_text` поверх
+  `ferrum-text` (TTF-глифы в атлас, кириллица, цвета спанов);
+  типы текста реэкспортированы из корня крейта.
 - FBX переписан с нуля (`crates/ferrum-assets/src/fbx.rs`):
   спецификация-парсер бинаря (версии 7000–7499 с 32-битными
   заголовками узлов, напр. Blender 7.4, и 7500+ с 64-битными —

@@ -32,6 +32,12 @@ pub use software::{
     TileMap, ToneMap, Viewport, clip_polygon, draw_mesh_shadowed,
 };
 
+/// Text shaping/rasterization re-exported for [`SoftwareRenderer::draw_shaped_text`]
+/// and HUD text in games (see `ferrum-text`).
+pub use ferrum_text::{
+    FontFace, FontFamily, GlyphAtlas, TextFormat, TextLayout, layout_rich, layout_text,
+};
+
 // ---------------------------------------------------------------------------
 // Render graph
 // ---------------------------------------------------------------------------
