@@ -995,7 +995,7 @@ pub fn merge_glb_model(model: &gltf::GlbModel) -> Result<MeshData, AssetError> {
                     normal_base.map_or(u32::MAX, |b| b + i),
                 ])
             };
-            let mut emit = |mesh: &mut MeshData, seq: &[u32]| -> Result<(), AssetError> {
+            let emit = |mesh: &mut MeshData, seq: &[u32]| -> Result<(), AssetError> {
                 for tri in seq.chunks_exact(3) {
                     for v in tri {
                         mesh.corners.push(check(*v)?);
