@@ -1095,4 +1095,104 @@ C: \"OO\", 100, 0\n\
         assert!(mesh.corner_materials[..6].iter().all(|m| *m == 0));
         assert!(mesh.corner_materials[6..].iter().all(|m| *m == 1));
     }
+
+    #[test]
+    fn binary_zlib_compressed_vertices_7400() {
+        use std::io::Write as _;
+
+        // Минимальный 32-битный (7400) билдер для одного Geometry.
+        #[derive(Clone)]
+        struct Spec {
+            name: &'static str,
+            props: Vec<u8>,
+            nprops: usize,
+            children: Vec<Spec>,
+        }
+        fn spec_size(spec: &Spec) -> usize {
+            13 + spec.name.len()
+                + spec.props.len()
+                + spec.children.iter().map(spec_size).sum::<usize>()
+                + 13
+        }
+        fn emit(spec: &Spec, out: &mut Vec<u8>) {
+            let start = out.len();
+            out.extend_from_slice(&((start + spec_size(spec)) as u32).to_le_bytes());
+            out.extend_from_slice(&(spec.nprops as u32).to_le_bytes());
+            out.extend_from_slice(&(spec.props.len() as u32).to_le_bytes());
+            out.push(spec.name.len() as u8);
+            out.extend_from_slice(spec.name.as_bytes());
+            out.extend_from_slice(&spec.props);
+            for child in &spec.children {
+                emit(child, out);
+            }
+            out.extend_from_slice(&[0u8; 13]);
+        }
+        fn f64_array(values: &[f64], compress: bool) -> Vec<u8> {
+            let mut raw = Vec::new();
+            for x in values {
+                raw.extend_from_slice(&x.to_le_bytes());
+            }
+            let (encoding, stored) = if compress {
+                let mut enc =
+                    flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+                enc.write_all(&raw).unwrap();
+                (1u32, enc.finish().unwrap())
+            } else {
+                (0u32, raw)
+            };
+            let mut out = vec![b'd'];
+            out.extend_from_slice(&(values.len() as u32).to_le_bytes());
+            out.extend_from_slice(&encoding.to_le_bytes());
+            out.extend_from_slice(&(stored.len() as u32).to_le_bytes());
+            out.extend_from_slice(&stored);
+            out
+        }
+        fn i32_array(values: &[i32]) -> Vec<u8> {
+            let mut raw = Vec::new();
+            for x in values {
+                raw.extend_from_slice(&x.to_le_bytes());
+            }
+            let mut out = vec![b'i'];
+            out.extend_from_slice(&(values.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            out.extend_from_slice(&raw);
+            out
+        }
+        let leaf = |name: &'static str, props: Vec<u8>| Spec {
+            name,
+            props,
+            nprops: 1,
+            children: vec![],
+        };
+        let geometry = Spec {
+            name: "Geometry",
+            props: vec![],
+            nprops: 0,
+            children: vec![
+                leaf(
+                    "Vertices",
+                    f64_array(
+                        &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+                        true,
+                    ),
+                ),
+                leaf("PolygonVertexIndex", i32_array(&[0, 1, 2, -4])),
+            ],
+        };
+        let objects = Spec {
+            name: "Objects",
+            props: vec![],
+            nprops: 0,
+            children: vec![geometry],
+        };
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"Kaydara FBX Binary  \x00\x1a\x00");
+        bytes.extend_from_slice(&7400u32.to_le_bytes());
+        emit(&objects, &mut bytes);
+        let mesh = parse_fbx(&bytes).unwrap();
+        assert_eq!(mesh.positions.len(), 4);
+        assert_eq!(mesh.positions[2], [1.0, 1.0, 0.0]);
+        assert_eq!(mesh.corners.len(), 6);
+    }
 }

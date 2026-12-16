@@ -894,6 +894,7 @@ version = "2.2.2"
 dependencies = [
  "ferrum-alloc",
  "ferrum-app",
+ "ferrum-assets",
  "ferrum-core",
  "ferrum-debug-protocol",
  "ferrum-facade",

@@ -843,27 +843,106 @@ pub fn import_glb_mesh(path: &Path) -> Result<MeshData, AssetError> {
     parse_glb_mesh(&bytes)
 }
 
-/// Merge every primitive of a parsed glTF/GLB scene into one
-/// [`MeshData`] (geometry only: node transforms, materials, skins
-/// and animations are not baked in — same subset as
-/// [`parse_glb_mesh`], plus external buffers/images resolved by
-/// [`gltf::import_glb_scene`]).
+fn gltf_transform_point(m: [f32; 16], p: [f32; 3]) -> [f32; 3] {
+    let [x, y, z] = p;
+    [
+        m[0] * x + m[4] * y + m[8] * z + m[12],
+        m[1] * x + m[5] * y + m[9] * z + m[13],
+        m[2] * x + m[6] * y + m[10] * z + m[14],
+    ]
+}
+
+fn gltf_transform_normal(m: [f32; 16], n: [f32; 3]) -> [f32; 3] {
+    let (a, b, c) = (m[0], m[4], m[8]);
+    let (d, e, f) = (m[1], m[5], m[9]);
+    let (g, h, i) = (m[2], m[6], m[10]);
+    let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if det.abs() < 1e-12 {
+        return n;
+    }
+    let inv = 1.0 / det;
+    let nt = [
+        [
+            (e * i - f * h) * inv,
+            -(d * i - f * g) * inv,
+            (d * h - e * g) * inv,
+        ],
+        [
+            -(b * i - c * h) * inv,
+            (a * i - c * g) * inv,
+            -(a * h - b * g) * inv,
+        ],
+        [
+            (b * f - c * e) * inv,
+            -(a * f - c * d) * inv,
+            (a * e - b * d) * inv,
+        ],
+    ];
+    let [x, y, z] = n;
+    let v = [
+        nt[0][0] * x + nt[0][1] * y + nt[0][2] * z,
+        nt[1][0] * x + nt[1][1] * y + nt[1][2] * z,
+        nt[2][0] * x + nt[2][1] * y + nt[2][2] * z,
+    ];
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if len > 1e-12 {
+        [v[0] / len, v[1] / len, v[2] / len]
+    } else {
+        n
+    }
+}
+
+/// Merge a parsed glTF/GLB scene into one [`MeshData`]: every mesh
+/// instance reachable from the default scene contributes its
+/// primitives with the node's world transform baked in (a mesh
+/// instanced by several nodes duplicates geometry, as in glTF),
+/// and each primitive's material diffuse becomes an entry of
+/// `materials` referenced by `corner_materials`. Meshes not
+/// reachable from any scene node are imported once with identity.
+/// Skins, morphs and animations are not baked in — use
+/// [`gltf::import_glb_scene`] for the full scene.
 pub fn merge_glb_model(model: &gltf::GlbModel) -> Result<MeshData, AssetError> {
     let err = |m: &str| AssetError::Decode(m.to_string());
     let unsupported = |m: &str| AssetError::UnsupportedFormat(m.to_string());
+
+    // (mesh index, world matrix) instances in scene order.
+    let mut instances: Vec<(usize, [f32; 16])> = Vec::new();
+    if !model.scenes.is_empty() {
+        let scene_idx = model.default_scene.unwrap_or(0).min(model.scenes.len() - 1);
+        let worlds = model.node_world_transforms(scene_idx);
+        for (node_idx, node) in model.nodes.iter().enumerate() {
+            if let Some(mi) = node.mesh {
+                let w = worlds
+                    .get(node_idx)
+                    .copied()
+                    .unwrap_or_else(gltf::mat4_identity);
+                instances.push((mi, w));
+            }
+        }
+    }
+    if instances.is_empty() {
+        instances = (0..model.meshes.len())
+            .map(|i| (i, gltf::mat4_identity()))
+            .collect();
+    }
+
     let mut mesh = MeshData {
         positions: Vec::new(),
         uvs: Vec::new(),
         normals: Vec::new(),
         corners: Vec::new(),
         diffuse: [1.0, 1.0, 1.0, 1.0],
-        materials: vec![[1.0, 1.0, 1.0, 1.0]],
+        materials: Vec::new(),
         corner_materials: Vec::new(),
         bounds_min: [0.0; 3],
         bounds_max: [0.0; 3],
     };
     let mut any_primitive = false;
-    for gltf_mesh in &model.meshes {
+    for (mi, world) in &instances {
+        let Some(gltf_mesh) = model.meshes.get(*mi) else {
+            continue;
+        };
+        let identity = *world == gltf::mat4_identity();
         for prim in &gltf_mesh.primitives {
             if prim.positions.is_empty() {
                 continue;
@@ -871,11 +950,23 @@ pub fn merge_glb_model(model: &gltf::GlbModel) -> Result<MeshData, AssetError> {
             any_primitive = true;
             let vert_count = prim.positions.len() as u32;
             let base = mesh.positions.len() as u32;
-            mesh.positions.extend_from_slice(&prim.positions);
+            for p in &prim.positions {
+                mesh.positions.push(if identity {
+                    *p
+                } else {
+                    gltf_transform_point(*world, *p)
+                });
+            }
             let normal_base = if !prim.normals.is_empty() && prim.normals.len() as u32 == vert_count
             {
                 let b = mesh.normals.len() as u32;
-                mesh.normals.extend_from_slice(&prim.normals);
+                for n in &prim.normals {
+                    mesh.normals.push(if identity {
+                        *n
+                    } else {
+                        gltf_transform_normal(*world, *n)
+                    });
+                }
                 Some(b)
             } else {
                 None
@@ -887,6 +978,13 @@ pub fn merge_glb_model(model: &gltf::GlbModel) -> Result<MeshData, AssetError> {
             } else {
                 None
             };
+            let color = prim
+                .material
+                .and_then(|i| model.materials.get(i))
+                .map(|m| m.base_color)
+                .unwrap_or([1.0, 1.0, 1.0, 1.0]);
+            let mat_idx = mesh.materials.len() as u32;
+            mesh.materials.push(color);
             let check = |i: u32| -> Result<[u32; 3], AssetError> {
                 if i >= vert_count {
                     return Err(err("glTF index out of range for primitive"));
@@ -896,6 +994,15 @@ pub fn merge_glb_model(model: &gltf::GlbModel) -> Result<MeshData, AssetError> {
                     uv_base.map_or(u32::MAX, |b| b + i),
                     normal_base.map_or(u32::MAX, |b| b + i),
                 ])
+            };
+            let mut emit = |mesh: &mut MeshData, seq: &[u32]| -> Result<(), AssetError> {
+                for tri in seq.chunks_exact(3) {
+                    for v in tri {
+                        mesh.corners.push(check(*v)?);
+                        mesh.corner_materials.push(mat_idx);
+                    }
+                }
+                Ok(())
             };
             let seq: Vec<u32> = if prim.indices.is_empty() {
                 (0..vert_count).collect()
@@ -907,23 +1014,18 @@ pub fn merge_glb_model(model: &gltf::GlbModel) -> Result<MeshData, AssetError> {
                     if seq.len() % 3 != 0 {
                         return Err(err("glTF triangle index count not multiple of 3"));
                     }
-                    for tri in seq.chunks_exact(3) {
-                        mesh.corners.push(check(tri[0])?);
-                        mesh.corners.push(check(tri[1])?);
-                        mesh.corners.push(check(tri[2])?);
-                    }
+                    emit(&mut mesh, &seq)?;
                 }
                 5 => {
+                    let mut strip: Vec<u32> = Vec::new();
                     for i in 0..seq.len().saturating_sub(2) {
-                        let (a, b, c) = if i % 2 == 0 {
-                            (seq[i], seq[i + 1], seq[i + 2])
+                        if i % 2 == 0 {
+                            strip.extend_from_slice(&seq[i..i + 3]);
                         } else {
-                            (seq[i + 1], seq[i], seq[i + 2])
-                        };
-                        mesh.corners.push(check(a)?);
-                        mesh.corners.push(check(b)?);
-                        mesh.corners.push(check(c)?);
+                            strip.extend_from_slice(&[seq[i], seq[i + 2], seq[i + 1]]);
+                        }
                     }
+                    emit(&mut mesh, &strip)?;
                 }
                 other => {
                     return Err(unsupported(&format!(
@@ -935,6 +1037,9 @@ pub fn merge_glb_model(model: &gltf::GlbModel) -> Result<MeshData, AssetError> {
     }
     if !any_primitive {
         return Err(err("glTF contains no mesh primitives"));
+    }
+    if let Some(first) = mesh.materials.first() {
+        mesh.diffuse = *first;
     }
     let (bounds_min, bounds_max) = fbx_bounds(&mesh.positions);
     mesh.bounds_min = bounds_min;
@@ -2187,7 +2292,12 @@ pub fn import_asset(path: &Path) -> Result<LoadedAsset, AssetError> {
         "ogg" | "flac" => Ok(LoadedAsset::Audio(import_audio_codec(path)?)),
         "obj" => Ok(LoadedAsset::Mesh(import_obj(path)?)),
         "fbx" => Ok(LoadedAsset::Mesh(import_fbx(path)?)),
-        "glb" => Ok(LoadedAsset::Mesh(import_glb_mesh(path)?)),
+        // Scene path first (node transforms + materials); the
+        // embedded-only geometry parser remains as a fallback for
+        // containers the scene importer rejects.
+        "glb" => Ok(LoadedAsset::Mesh(
+            import_gltf_mesh(path).or_else(|_| import_glb_mesh(path))?,
+        )),
         "gltf" => Ok(LoadedAsset::Mesh(import_gltf_mesh(path)?)),
         "ply" => Ok(LoadedAsset::Mesh(import_ply(path)?)),
         "stl" => Ok(LoadedAsset::Mesh(import_stl(path)?)),
@@ -3484,6 +3594,43 @@ mod tests {
         assert_eq!(mesh.positions.len(), 3);
         assert_eq!(mesh.corners, vec![[0, 0, 0], [1, 1, 1], [2, 2, 2]]);
         assert!(matches!(import_asset(&path).unwrap(), LoadedAsset::Mesh(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gltf_text_applies_node_transform_and_material() {
+        // Сцена: корень +10 по X, меш-узел +2 по Y, материал красный.
+        let dir = std::env::temp_dir().join(format!("ferrum_gltf_xform_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bin: Vec<u8> = Vec::new();
+        for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        for _ in 0..3 {
+            bin.extend_from_slice(&0.0f32.to_le_bytes());
+            bin.extend_from_slice(&0.0f32.to_le_bytes());
+            bin.extend_from_slice(&1.0f32.to_le_bytes());
+        }
+        for v in [0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        for i in [0u16, 1, 2] {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        std::fs::write(dir.join("tri.bin"), &bin).unwrap();
+        let json = format!(
+            "{{\"asset\":{{\"version\":\"2.0\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],\"nodes\":[{{\"translation\":[10,0,0],\"children\":[1]}},{{\"mesh\":0,\"translation\":[0,2,0]}}],\"materials\":[{{\"pbrMetallicRoughness\":{{\"baseColorFactor\":[1,0,0,1]}}}}],\"buffers\":[{{\"uri\":\"tri.bin\",\"byteLength\":{}}}],\"bufferViews\":[{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}},{{\"buffer\":0,\"byteOffset\":36,\"byteLength\":36}},{{\"buffer\":0,\"byteOffset\":72,\"byteLength\":24}},{{\"buffer\":0,\"byteOffset\":96,\"byteLength\":6}}],\"accessors\":[{{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}},{{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}},{{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"}},{{\"bufferView\":3,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}}],\"meshes\":[{{\"primitives\":[{{\"attributes\":{{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2}},\"indices\":3,\"mode\":4,\"material\":0}}]}}]}}",
+            bin.len()
+        );
+        let path = dir.join("tri.gltf");
+        std::fs::write(&path, json).unwrap();
+        let mesh = import_gltf_mesh(&path).unwrap();
+        assert_eq!(mesh.positions[0], [10.0, 2.0, 0.0]);
+        assert_eq!(mesh.positions[1], [11.0, 2.0, 0.0]);
+        assert_eq!(mesh.materials, vec![[1.0, 0.0, 0.0, 1.0]]);
+        assert_eq!(mesh.diffuse, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(mesh.corner_materials, vec![0, 0, 0]);
+        assert_eq!(mesh.bounds_max, [11.0, 3.0, 0.0]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
