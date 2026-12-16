@@ -176,9 +176,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         data.bounds_min,
         data.bounds_max
     );
+    let tint = [
+        (data.diffuse[0].clamp(0.0, 1.0) * 255.0) as u8,
+        (data.diffuse[1].clamp(0.0, 1.0) * 255.0) as u8,
+        (data.diffuse[2].clamp(0.0, 1.0) * 255.0) as u8,
+        (data.diffuse[3].clamp(0.0, 1.0) * 255.0) as u8,
+    ];
     let model = Model {
         mesh,
-        texture: Texture::solid(4, 4, [200, 120, 60, 255]),
+        texture: Texture::solid(4, 4, tint),
     };
 
     let config = AppConfig::new("Ferrum model viewer", 640, 480).with_frames(frames);

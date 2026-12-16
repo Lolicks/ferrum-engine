@@ -119,6 +119,10 @@ pub struct MeshData {
     /// Per-corner (position, uv, normal) indices, triangulated fan order;
     /// uv/normal use u32::MAX when absent in the source face.
     pub corners: Vec<[u32; 3]>,
+    /// Diffuse material color (RGBA, linear-ish as authored).
+    /// Opaque white when the source carries no material; FBX binary
+    /// import fills it from the material connected to the geometry.
+    pub diffuse: [f32; 4],
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
 }
@@ -415,6 +419,7 @@ pub fn parse_obj_text_limited(text: &str, max_elements: usize) -> Result<MeshDat
         uvs,
         normals,
         corners,
+        diffuse: [1.0, 1.0, 1.0, 1.0],
         bounds_min,
         bounds_max,
     })
@@ -700,6 +705,7 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData, AssetError> {
         uvs: Vec::new(),
         normals: Vec::new(),
         corners: Vec::new(),
+        diffuse: [1.0, 1.0, 1.0, 1.0],
         bounds_min: [0.0; 3],
         bounds_max: [0.0; 3],
     };
@@ -836,6 +842,7 @@ pub fn merge_glb_model(model: &gltf::GlbModel) -> Result<MeshData, AssetError> {
         uvs: Vec::new(),
         normals: Vec::new(),
         corners: Vec::new(),
+        diffuse: [1.0, 1.0, 1.0, 1.0],
         bounds_min: [0.0; 3],
         bounds_max: [0.0; 3],
     };
@@ -1659,6 +1666,9 @@ impl<'a> FbxCursor<'a> {
     fn u32(&mut self) -> Result<u32, AssetError> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
+    fn u64(&mut self) -> Result<u64, AssetError> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
     fn i16(&mut self) -> Result<i16, AssetError> {
         Ok(i16::from_le_bytes(self.take(2)?.try_into().unwrap()))
     }
@@ -1721,14 +1731,23 @@ fn fbx_read_array(cur: &mut FbxCursor, elem_size: usize) -> Result<Vec<u8>, Asse
 /// into a controlled Decode error.
 const MAX_FBX_NODE_DEPTH: usize = 64;
 
-fn fbx_parse_node(cur: &mut FbxCursor, depth: usize) -> Result<Option<FbxNode>, AssetError> {
+fn fbx_parse_node(
+    cur: &mut FbxCursor,
+    depth: usize,
+    wide: bool,
+) -> Result<Option<FbxNode>, AssetError> {
     if depth > MAX_FBX_NODE_DEPTH {
         return Err(AssetError::Decode("FBX node nesting too deep".into()));
     }
     let start = cur.pos;
-    let end_offset = cur.u32()? as usize;
-    let num_props = cur.u32()? as usize;
-    let _prop_bytes = cur.u32()?;
+    // Node headers: FBX < 7500 uses three u32 fields + u8 name length;
+    // FBX >= 7500 widens the three numeric fields to u64.
+    let (end_offset, num_props) = if wide {
+        (cur.u64()? as usize, cur.u64()? as usize)
+    } else {
+        (cur.u32()? as usize, cur.u32()? as usize)
+    };
+    let _prop_bytes = if wide { cur.u64()? } else { cur.u32()? as u64 };
     let name_len = cur.u8()? as usize;
     if end_offset == 0 && num_props == 0 && name_len == 0 {
         return Ok(None); // null terminator record
@@ -1803,7 +1822,7 @@ fn fbx_parse_node(cur: &mut FbxCursor, depth: usize) -> Result<Option<FbxNode>, 
     }
     let mut children = Vec::new();
     while cur.pos < end_offset {
-        match fbx_parse_node(cur, depth + 1)? {
+        match fbx_parse_node(cur, depth + 1, wide)? {
             Some(child) => children.push(child),
             None => break,
         }
@@ -1913,9 +1932,245 @@ fn fbx_geometry_to_mesh(geometry: &FbxNode) -> Result<MeshData, AssetError> {
         uvs,
         normals: normals3,
         corners,
+        diffuse: [1.0, 1.0, 1.0, 1.0],
         bounds_min,
         bounds_max,
     })
+}
+
+struct FbxConnection {
+    kind: String,
+    child: i64,
+    parent: i64,
+}
+
+fn fbx_node_id(node: &FbxNode) -> Option<i64> {
+    node.props.iter().find_map(|p| match p {
+        FbxProp::Int(v) => Some(*v),
+        _ => None,
+    })
+}
+
+fn fbx_objects<'a>(roots: &'a [FbxNode]) -> HashMap<i64, &'a FbxNode> {
+    let mut map = HashMap::new();
+    for root in roots {
+        if root.name == "Objects" {
+            for child in &root.children {
+                if let Some(id) = fbx_node_id(child) {
+                    map.insert(id, child);
+                }
+            }
+        }
+    }
+    map
+}
+
+fn fbx_connections(roots: &[FbxNode]) -> Vec<FbxConnection> {
+    let mut out = Vec::new();
+    for root in roots {
+        if root.name != "Connections" {
+            continue;
+        }
+        for c in &root.children {
+            if c.name != "C" {
+                continue;
+            }
+            let kind = c.props.iter().find_map(|p| match p {
+                FbxProp::Text(s) => Some(s.clone()),
+                _ => None,
+            });
+            let mut ids = c.props.iter().filter_map(|p| match p {
+                FbxProp::Int(v) => Some(*v),
+                _ => None,
+            });
+            if let (Some(kind), Some(child), Some(parent)) = (kind, ids.next(), ids.next()) {
+                out.push(FbxConnection {
+                    kind,
+                    child,
+                    parent,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn fbx_prop70_values(node: &FbxNode, name: &str) -> Option<Vec<f64>> {
+    let props70 = node.children.iter().find(|c| c.name == "Properties70")?;
+    for p in &props70.children {
+        if p.name != "P" {
+            continue;
+        }
+        let pname = p.props.iter().find_map(|x| match x {
+            FbxProp::Text(s) => Some(s.as_str()),
+            _ => None,
+        });
+        if pname == Some(name) {
+            return Some(
+                p.props
+                    .iter()
+                    .filter_map(|x| match x {
+                        FbxProp::F64(v) => Some(*v),
+                        _ => None,
+                    })
+                    .collect(),
+            );
+        }
+    }
+    None
+}
+
+fn fbx_quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+/// Euler XYZ (degrees, intrinsic) to quaternion, matching FBX
+/// `Lcl Rotation` with the default rotation order.
+fn fbx_euler_xyz_quat(e: [f32; 3]) -> [f32; 4] {
+    let (hx, hy, hz) = (
+        e[0].to_radians() * 0.5,
+        e[1].to_radians() * 0.5,
+        e[2].to_radians() * 0.5,
+    );
+    let qx = [hx.sin(), 0.0, 0.0, hx.cos()];
+    let qy = [0.0, hy.sin(), 0.0, hy.cos()];
+    let qz = [0.0, 0.0, hz.sin(), hz.cos()];
+    fbx_quat_mul(fbx_quat_mul(qz, qy), qx)
+}
+
+fn fbx_prop70_vec3(node: &FbxNode, name: &str, fallback: [f32; 3]) -> [f32; 3] {
+    fbx_prop70_values(node, name)
+        .filter(|v| v.len() >= 3)
+        .map(|v| [v[0] as f32, v[1] as f32, v[2] as f32])
+        .unwrap_or(fallback)
+}
+
+fn fbx_model_local_matrix(model: &FbxNode) -> [f32; 16] {
+    let t = fbx_prop70_vec3(model, "Lcl Translation", [0.0, 0.0, 0.0]);
+    let r = fbx_prop70_vec3(model, "Lcl Rotation", [0.0, 0.0, 0.0]);
+    let s = fbx_prop70_vec3(model, "Lcl Scaling", [1.0, 1.0, 1.0]);
+    gltf::mat4_trs(t, fbx_euler_xyz_quat(r), s)
+}
+
+/// World matrix for a geometry: walk Model parents through OO
+/// connections (geometry → model → parent model → … → root) and
+/// compose local TRS matrices root-first.
+fn fbx_world_matrix(
+    geom_id: i64,
+    objects: &HashMap<i64, &FbxNode>,
+    conns: &[FbxConnection],
+) -> [f32; 16] {
+    let mut chain: Vec<i64> = Vec::new();
+    let mut cur = conns
+        .iter()
+        .find(|c| c.kind == "OO" && c.child == geom_id)
+        .map(|c| c.parent);
+    let mut guard = 0usize;
+    while let Some(mid) = cur {
+        guard += 1;
+        if guard > 64 {
+            break;
+        }
+        let Some(node) = objects.get(&mid) else {
+            break;
+        };
+        if node.name != "Model" {
+            break;
+        }
+        chain.push(mid);
+        cur = conns
+            .iter()
+            .find(|c| c.kind == "OO" && c.child == mid)
+            .map(|c| c.parent);
+    }
+    let mut world = gltf::mat4_identity();
+    for mid in chain.iter().rev() {
+        world = gltf::mat4_mul(world, fbx_model_local_matrix(objects[mid]));
+    }
+    world
+}
+
+fn fbx_apply_matrix(mesh: &mut MeshData, m: [f32; 16]) {
+    for p in &mut mesh.positions {
+        let [x, y, z] = *p;
+        *p = [
+            m[0] * x + m[4] * y + m[8] * z + m[12],
+            m[1] * x + m[5] * y + m[9] * z + m[13],
+            m[2] * x + m[6] * y + m[10] * z + m[14],
+        ];
+    }
+    // Normal matrix: inverse-transpose of the upper 3x3 (cofactor
+    // matrix divided by the determinant), renormalized.
+    let (a, b, c) = (m[0], m[4], m[8]);
+    let (d, e, f) = (m[1], m[5], m[9]);
+    let (g, h, i) = (m[2], m[6], m[10]);
+    let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if det.abs() < 1e-12 {
+        return;
+    }
+    let inv = 1.0 / det;
+    let n = [
+        [
+            (e * i - f * h) * inv,
+            -(d * i - f * g) * inv,
+            (d * h - e * g) * inv,
+        ],
+        [
+            -(b * i - c * h) * inv,
+            (a * i - c * g) * inv,
+            -(a * h - b * g) * inv,
+        ],
+        [
+            (b * f - c * e) * inv,
+            -(a * f - c * d) * inv,
+            (a * e - b * d) * inv,
+        ],
+    ];
+    for nrm in &mut mesh.normals {
+        let [x, y, z] = *nrm;
+        let v = [
+            n[0][0] * x + n[0][1] * y + n[0][2] * z,
+            n[1][0] * x + n[1][1] * y + n[1][2] * z,
+            n[2][0] * x + n[2][1] * y + n[2][2] * z,
+        ];
+        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if len > 1e-12 {
+            *nrm = [v[0] / len, v[1] / len, v[2] / len];
+        }
+    }
+}
+
+fn fbx_material_diffuse(mat: &FbxNode) -> [f32; 4] {
+    let rgb = fbx_prop70_values(mat, "Diffuse").or_else(|| fbx_prop70_values(mat, "DiffuseColor"));
+    let alpha = fbx_prop70_values(mat, "Opacity")
+        .and_then(|v| v.first().copied())
+        .unwrap_or(1.0);
+    match rgb {
+        Some(v) if v.len() >= 3 => [v[0] as f32, v[1] as f32, v[2] as f32, alpha as f32],
+        _ => [1.0, 1.0, 1.0, 1.0],
+    }
+}
+
+fn fbx_geometry_diffuse(
+    geom_id: i64,
+    objects: &HashMap<i64, &FbxNode>,
+    conns: &[FbxConnection],
+) -> [f32; 4] {
+    for c in conns {
+        if c.kind == "OO" && c.parent == geom_id {
+            if let Some(node) = objects.get(&c.child) {
+                if node.name == "Material" {
+                    return fbx_material_diffuse(node);
+                }
+            }
+        }
+    }
+    [1.0, 1.0, 1.0, 1.0]
 }
 
 fn parse_fbx_binary(bytes: &[u8]) -> Result<MeshData, AssetError> {
@@ -1923,18 +2178,21 @@ fn parse_fbx_binary(bytes: &[u8]) -> Result<MeshData, AssetError> {
         return Err(AssetError::Decode("FBX binary too small".into()));
     }
     let version = u32::from_le_bytes(bytes[23..27].try_into().unwrap());
-    if version < 7500 {
+    if version < 7000 {
         return Err(AssetError::UnsupportedFormat(format!(
-            "binary FBX version {version} unsupported (need >= 7500; export ASCII FBX instead)"
+            "binary FBX version {version} unsupported (need >= 7000; export a newer binary or ASCII FBX instead)"
         )));
     }
+    // FBX >= 7500 widens node header fields to u64; older binaries
+    // (7000..=7499, e.g. Blender's default 7.4) use u32 headers.
+    let wide = version >= 7500;
     let mut cur = FbxCursor {
         buf: bytes,
         pos: 27,
     };
     let mut roots = Vec::new();
     while cur.pos < bytes.len() {
-        match fbx_parse_node(&mut cur, 0)? {
+        match fbx_parse_node(&mut cur, 0, wide)? {
             Some(node) => roots.push(node),
             None => break,
         }
@@ -1948,14 +2206,29 @@ fn parse_fbx_binary(bytes: &[u8]) -> Result<MeshData, AssetError> {
             "FBX binary has no Geometry nodes".into(),
         ));
     }
+    let objects = fbx_objects(&roots);
+    let conns = fbx_connections(&roots);
     // Merge all geometries, offsetting indices (OBJ importer semantics:
-    // one MeshData out).
+    // one MeshData out). Model node transforms are baked into the
+    // vertices; the merged diffuse is the first connected material's
+    // color (per-geometry materials are a documented subset limit).
     let mut merged_positions = Vec::new();
     let mut merged_normals = Vec::new();
     let mut merged_uvs = Vec::new();
     let mut merged_corners = Vec::new();
+    let mut merged_diffuse: Option<[f32; 4]> = None;
     for geometry in geometries {
-        let mesh = fbx_geometry_to_mesh(geometry)?;
+        let mut mesh = fbx_geometry_to_mesh(geometry)?;
+        if let Some(geom_id) = fbx_node_id(geometry) {
+            let world = fbx_world_matrix(geom_id, &objects, &conns);
+            if world != gltf::mat4_identity() {
+                fbx_apply_matrix(&mut mesh, world);
+            }
+            let gdiffuse = fbx_geometry_diffuse(geom_id, &objects, &conns);
+            if merged_diffuse.is_none() && gdiffuse != [1.0, 1.0, 1.0, 1.0] {
+                merged_diffuse = Some(gdiffuse);
+            }
+        }
         let v_offset = merged_positions.len() as u32;
         let n_offset = merged_normals.len() as u32;
         let uv_offset = merged_uvs.len() as u32;
@@ -1984,6 +2257,7 @@ fn parse_fbx_binary(bytes: &[u8]) -> Result<MeshData, AssetError> {
         uvs: merged_uvs,
         normals: merged_normals,
         corners: merged_corners,
+        diffuse: merged_diffuse.unwrap_or([1.0, 1.0, 1.0, 1.0]),
         bounds_min,
         bounds_max,
     })
@@ -2072,18 +2346,23 @@ fn parse_fbx_ascii(text: &str) -> Result<MeshData, AssetError> {
         uvs,
         normals: normals3,
         corners,
+        diffuse: [1.0, 1.0, 1.0, 1.0],
         bounds_min,
         bounds_max,
     })
 }
 
-/// Parse an FBX mesh: binary (v7500+, node tree: Geometry →
-/// Vertices/PolygonVertexIndex/LayerElementNormal/LayerElementUV) or
-/// ASCII FBX text with the same arrays. Multiple geometries merge
-/// into one [`MeshData`]. Normals and UVs are imported with their
-/// FBX mapping modes (ByVertex, or ByPolygonVertex Direct /
+/// Parse an FBX mesh: binary (v7000+, node tree: Geometry →
+/// Vertices/PolygonVertexIndex/LayerElementNormal/LayerElementUV;
+/// 32-bit node headers below 7500, 64-bit from 7500) or ASCII FBX
+/// text with the same arrays. Multiple geometries merge into one
+/// [`MeshData`]. Normals and UVs are imported with their FBX
+/// mapping modes (ByVertex, or ByPolygonVertex Direct /
 /// IndexToDirect); layers without consistent mapping data degrade
 /// to absent attributes (`u32::MAX` in corners), never to garbage.
+/// Binary files also bake in Model node TRS transforms (hierarchy
+/// via Connections) and take the diffuse color of the first
+/// material connected to each geometry.
 pub fn parse_fbx(bytes: &[u8]) -> Result<MeshData, AssetError> {
     if bytes.starts_with(b"Kaydara FBX Binary") {
         parse_fbx_binary(bytes)
@@ -2484,6 +2763,7 @@ pub fn parse_ply(bytes: &[u8]) -> Result<MeshData, AssetError> {
         uvs,
         normals,
         corners,
+        diffuse: [1.0, 1.0, 1.0, 1.0],
         bounds_min,
         bounds_max,
     })
@@ -2571,6 +2851,7 @@ pub fn parse_stl(bytes: &[u8]) -> Result<MeshData, AssetError> {
         uvs: Vec::new(),
         normals: Vec::new(),
         corners,
+        diffuse: [1.0, 1.0, 1.0, 1.0],
         bounds_min,
         bounds_max,
     })
@@ -2761,7 +3042,7 @@ pub fn import_asset(path: &Path) -> Result<LoadedAsset, AssetError> {
 // ---------------------------------------------------------------------------
 
 const COOKED_MAGIC: &[u8; 4] = b"FER1";
-const COOKED_VERSION: u32 = 1;
+const COOKED_VERSION: u32 = 2; // v2: mesh payload appends diffuse RGBA (v1 decodes as opaque white)
 
 struct Cursor<'a> {
     buf: &'a [u8],
@@ -2828,6 +3109,9 @@ fn encode_payload(asset: &LoadedAsset) -> Vec<u8> {
                     out.extend_from_slice(&v.to_le_bytes());
                 }
             }
+            for f in &mesh.diffuse {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
         }
         LoadedAsset::Audio(clip) => {
             out.extend_from_slice(&clip.sample_rate.to_le_bytes());
@@ -2853,7 +3137,11 @@ fn encode_payload(asset: &LoadedAsset) -> Vec<u8> {
     out
 }
 
-fn decode_payload(kind: AssetKind, payload: &[u8]) -> Result<LoadedAsset, AssetError> {
+fn decode_payload(
+    kind: AssetKind,
+    payload: &[u8],
+    version: u32,
+) -> Result<LoadedAsset, AssetError> {
     let mut cur = Cursor {
         buf: payload,
         pos: 0,
@@ -2907,6 +3195,11 @@ fn decode_payload(kind: AssetKind, payload: &[u8]) -> Result<LoadedAsset, AssetE
             for _ in 0..corner_count {
                 corners.push([cur.u32()?, cur.u32()?, cur.u32()?]);
             }
+            let diffuse = if version >= 2 {
+                [cur.f32()?, cur.f32()?, cur.f32()?, cur.f32()?]
+            } else {
+                [1.0, 1.0, 1.0, 1.0]
+            };
             let positions: Vec<[f32; 3]> = flat_pos
                 .chunks_exact(3)
                 .map(|c| [c[0], c[1], c[2]])
@@ -2931,6 +3224,7 @@ fn decode_payload(kind: AssetKind, payload: &[u8]) -> Result<LoadedAsset, AssetE
                     .map(|c| [c[0], c[1], c[2]])
                     .collect(),
                 corners,
+                diffuse,
                 bounds_min,
                 bounds_max,
             }))
@@ -2982,7 +3276,7 @@ pub fn decode_cooked(bytes: &[u8]) -> Result<(AssetKind, LoadedAsset), AssetErro
         return Err(err("bad cooked magic"));
     }
     let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
-    if version != COOKED_VERSION {
+    if version != 1 && version != COOKED_VERSION {
         return Err(AssetError::Cooked(format!(
             "unsupported cooked version {version}"
         )));
@@ -3014,7 +3308,7 @@ pub fn decode_cooked(bytes: &[u8]) -> Result<(AssetKind, LoadedAsset), AssetErro
     } else {
         stored.to_vec()
     };
-    Ok((kind, decode_payload(kind, &payload)?))
+    Ok((kind, decode_payload(kind, &payload, version)?))
 }
 
 // ---------------------------------------------------------------------------
@@ -3750,6 +4044,7 @@ mod tests {
             uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
             normals: vec![[0.0, 0.0, 1.0]],
             corners: vec![[0, 0, 0], [1, 1, 0], [2, 2, 0]],
+            diffuse: [1.0, 1.0, 1.0, 1.0],
             bounds_min: [0.0, 0.0, 0.0],
             bounds_max: [1.0, 1.0, 0.0],
         });
@@ -4093,7 +4388,7 @@ mod tests {
         };
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"Kaydara FBX Binary  \x00\x1a\x00");
-        bytes.extend_from_slice(&7500u32.to_le_bytes());
+        bytes.extend_from_slice(&7400u32.to_le_bytes()); // 32-bit node headers (pre-7500)
         assert_eq!(bytes.len(), 27);
         emit(&spec, &mut bytes);
         let mesh = parse_fbx(&bytes).unwrap();
@@ -4132,7 +4427,7 @@ mod tests {
         }
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"Kaydara FBX Binary  \x00\x1a\x00");
-        bytes.extend_from_slice(&7500u32.to_le_bytes());
+        bytes.extend_from_slice(&7400u32.to_le_bytes()); // 32-bit node headers (pre-7500)
         emit_level(&mut bytes, 100);
         match parse_fbx(&bytes) {
             Err(AssetError::Decode(msg)) => {
@@ -4140,6 +4435,168 @@ mod tests {
             }
             other => panic!("expected depth Decode error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn fbx_binary_wide_headers_transform_and_material() {
+        // FBX >= 7500: 64-bit node headers. Model TRS (translation
+        // + uniform scale) baked in via Connections; diffuse taken
+        // from the Material connected to the geometry.
+        #[derive(Clone)]
+        struct Spec {
+            name: &'static str,
+            props: Vec<u8>,
+            nprops: usize,
+            children: Vec<Spec>,
+        }
+        fn spec_size(spec: &Spec) -> usize {
+            25 + spec.name.len()
+                + spec.props.len()
+                + spec.children.iter().map(spec_size).sum::<usize>()
+                + 25
+        }
+        fn emit(spec: &Spec, out: &mut Vec<u8>) {
+            let start = out.len();
+            out.extend_from_slice(&((start + spec_size(spec)) as u64).to_le_bytes());
+            out.extend_from_slice(&(spec.nprops as u64).to_le_bytes());
+            out.extend_from_slice(&(spec.props.len() as u64).to_le_bytes());
+            out.push(spec.name.len() as u8);
+            out.extend_from_slice(spec.name.as_bytes());
+            out.extend_from_slice(&spec.props);
+            for child in &spec.children {
+                emit(child, out);
+            }
+            out.extend_from_slice(&[0u8; 25]);
+        }
+        fn p_i64(v: i64) -> Vec<u8> {
+            let mut v8 = vec![b'L'];
+            v8.extend_from_slice(&v.to_le_bytes());
+            v8
+        }
+        fn p_text(s: &str) -> Vec<u8> {
+            let mut v = vec![b'S'];
+            v.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            v.extend_from_slice(s.as_bytes());
+            v
+        }
+        fn p_f64(v: f64) -> Vec<u8> {
+            let mut out = vec![b'D'];
+            out.extend_from_slice(&v.to_le_bytes());
+            out
+        }
+        fn p_f64_array(values: &[f64]) -> Vec<u8> {
+            let mut raw = Vec::new();
+            for x in values {
+                raw.extend_from_slice(&x.to_le_bytes());
+            }
+            let mut out = vec![b'd'];
+            out.extend_from_slice(&(values.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            out.extend_from_slice(&raw);
+            out
+        }
+        fn p_i32_array(values: &[i32]) -> Vec<u8> {
+            let mut raw = Vec::new();
+            for x in values {
+                raw.extend_from_slice(&x.to_le_bytes());
+            }
+            let mut out = vec![b'i'];
+            out.extend_from_slice(&(values.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            out.extend_from_slice(&raw);
+            out
+        }
+        fn join(parts: &[Vec<u8>]) -> Vec<u8> {
+            parts.iter().flatten().copied().collect()
+        }
+        fn leaf(name: &'static str, props: Vec<u8>, nprops: usize) -> Spec {
+            Spec {
+                name,
+                props,
+                nprops,
+                children: vec![],
+            }
+        }
+        fn p_node(label: &str, values: &[f64]) -> Spec {
+            let mut props = join(&[p_text(label), p_text(label), p_text(""), p_text("A")]);
+            for v in values {
+                props.extend_from_slice(&p_f64(*v));
+            }
+            leaf("P", props, 4 + values.len())
+        }
+        let model = Spec {
+            name: "Model",
+            props: join(&[p_i64(100), p_text("Model::Cube"), p_text("Mesh")]),
+            nprops: 3,
+            children: vec![Spec {
+                name: "Properties70",
+                props: vec![],
+                nprops: 0,
+                children: vec![
+                    p_node("Lcl Translation", &[10.0, 0.0, 0.0]),
+                    p_node("Lcl Scaling", &[2.0, 2.0, 2.0]),
+                ],
+            }],
+        };
+        let geometry = Spec {
+            name: "Geometry",
+            props: join(&[p_i64(200), p_text("Geometry::Mesh"), p_text("Mesh")]),
+            nprops: 3,
+            children: vec![
+                leaf(
+                    "Vertices",
+                    p_f64_array(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0]),
+                    1,
+                ),
+                leaf("PolygonVertexIndex", p_i32_array(&[0, 1, 2, -4]), 1),
+            ],
+        };
+        let material = Spec {
+            name: "Material",
+            props: join(&[p_i64(300), p_text("Material::Red"), p_text("")]),
+            nprops: 3,
+            children: vec![Spec {
+                name: "Properties70",
+                props: vec![],
+                nprops: 0,
+                children: vec![p_node("Diffuse", &[1.0, 0.0, 0.0])],
+            }],
+        };
+        let objects = Spec {
+            name: "Objects",
+            props: vec![],
+            nprops: 0,
+            children: vec![model, geometry, material],
+        };
+        let connections = Spec {
+            name: "Connections",
+            props: vec![],
+            nprops: 0,
+            children: vec![
+                leaf("C", join(&[p_text("OO"), p_i64(200), p_i64(100)]), 3),
+                leaf("C", join(&[p_text("OO"), p_i64(300), p_i64(200)]), 3),
+                leaf("C", join(&[p_text("OO"), p_i64(100), p_i64(0)]), 3),
+            ],
+        };
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"Kaydara FBX Binary  \x00\x1a\x00");
+        bytes.extend_from_slice(&7500u32.to_le_bytes());
+        emit(&objects, &mut bytes);
+        emit(&connections, &mut bytes);
+        let mesh = parse_fbx(&bytes).unwrap();
+        assert_eq!(
+            mesh.positions,
+            vec![
+                [10.0, 0.0, 0.0],
+                [12.0, 0.0, 0.0],
+                [12.0, 2.0, 0.0],
+                [10.0, 2.0, 0.0]
+            ]
+        );
+        assert_eq!(mesh.diffuse, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(mesh.bounds_max, [12.0, 2.0, 0.0]);
     }
 
     #[test]
