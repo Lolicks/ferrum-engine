@@ -15,10 +15,10 @@
    `ferrum-demo-2d-particles` (спрайт-батчинг + частицы),
    `ferrum-demo-software-render` (CPU-растеризатор: кадр 320×240 с z-буфером,
    освещением, мипами и постобработкой → PPM),
-   `ferrum-example-headless` (null-backend + debug-протокол), тесты
-   `games/example-game`.
-4. **Runtime-GPU** — локально (в CI нет GPU): `ferrum-demo-gpu` и
-   `games/simple-3d --frames=N` на DX11/DX12/Vulkan.
+   `ferrum-example-headless` (null-backend + debug-протокол),
+   smoke-сборка проекта, сгенерированного `ferrum-build new`.
+4. **Runtime-GPU** — локально (в CI нет GPU): `ferrum-demo-gpu`
+   (DX11/DX12) и `ferrum-demo-software-window` (CPU-рендер в окне).
 5. **Fuzz** — cargo-fuzz таргеты в `fuzz/` (еженедельный CI job,
    nightly): `parse_tga`, `decode_cooked`, `load_scene`, `parse_obj_text`.
 6. **Sanitizers** — CI job на nightly+ASan (Linux) для ECS/assets;
@@ -33,12 +33,11 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 python scripts/check_tiers.py
 cargo +1.85 check --workspace          # MSRV (CI job msrv)
-cargo test --manifest-path games/example-game/Cargo.toml
-cargo test --manifest-path games/simple-3d/Cargo.toml
 cargo test -p ferrum-audio --features device   # если есть аудиоустройство
 ```
 
-Standalone-пакеты вне корневого workspace (`games/*`, `examples/editor-gui`)
+Standalone-пакеты вне корневого workspace (`examples/editor-gui`, проекты,
+сгенерированные `ferrum-build new`)
 CI собирает отдельными шагами job `build` там, где это применимо;
 `examples/editor-gui` в CI не собирается (тяжёлый egui-стек; собирается
 локально — см. BUILDING.md).

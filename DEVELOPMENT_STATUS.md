@@ -5,8 +5,8 @@
 
 > **Верификация (обновлено 2026-12-12): локальные сборки разрешены
 > владельцем и выполнены на этой Windows-машине** — `cargo test
-> --workspace` зелёный целиком, демо 2d/3d/net зелёные, example-game
-> зелёный, GPU-демо на DX11 (120 кадров) и DX12 через WARP (60 кадров)
+> --workspace` зелёный целиком, демо 2d/3d/net зелёные,
+> GPU-демо на DX11 (120 кадров) и DX12 через WARP (60 кадров)
 > рендерит настоящие кадры, аудиотест с фичей `device` открыл реальное
 > устройство (Speakers, 48 kHz). GitHub Actions при этом остаётся
 > воротами на push (job `build` + ios/android/wasm, fuzz и санитайзеры
@@ -72,8 +72,10 @@
 1. Core API реализованы без заглушек — ✅ в коде фаз 2–9 (честные
    ограничения — в «Известных ограничениях», не изображаются готовыми).
 2. Core не зависит от Extensions/Games — ✅ `scripts/check_tiers.py` + CI.
-3. Extensions подключаются независимо — ✅ тесты example-game без второго расширения.
-4. Games собираются отдельно — ✅ `games/example-game` standalone workspace.
+3. Extensions подключаются независимо — ✅ тесты расширений по отдельности.
+4. Игры собираются отдельно вне репозитория — ✅ проект из `ferrum-build new`
+   со своим standalone workspace (smoke-сборка в CI); готовых игр в
+   репозитории нет.
 5. ECS correctness/stress — ✅ юнит/integration/alloc горячего пути + stress-модель.
 6. Scheduler с параллельными задачами — ✅ конфликт-батчи + disjoint-параллелизм.
 7. Renderer выводит 2D/3D — ✅ на железе локально: DX11 120 кадров и DX12/WARP
@@ -98,7 +100,7 @@
     sanitizers); зелёность — факт push в GitHub Actions.
 19. Документация соответствует коду — ✅ `docs/GUIDE.md` как §24 + ADR-0007.
 20. Демо собираются и запускаются — ✅ в CI job `build`: headless-demo,
-    demo-2d, demo-3d, demo-net, example-game tests.
+    demo-2d, demo-3d, demo-net, smoke-сборка сгенерированного проекта.
 
 ## Известные ошибки и ограничения
 

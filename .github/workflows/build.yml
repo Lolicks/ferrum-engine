@@ -52,8 +52,6 @@ jobs:
         run: |
           cargo run --locked -p ferrum-build -- new target/template-smoke/my-game --name "My Game" --template cross-platform --engine-path .
           cargo build --manifest-path target/template-smoke/my-game/Cargo.toml
-      - name: Test example game (Level 3 standalone workspace)
-        run: cargo test --manifest-path games/example-game/Cargo.toml
       - name: "Run headless demos (§22: 2D / 3D / netplay / particles, assertion-gated)"
         run: |
           cargo run -p ferrum-example-headless --bin ferrum-demo-2d
@@ -63,8 +61,6 @@ jobs:
       - name: Build runnable executables (release)
         run: |
           cargo build --release -p ferrum-example-headless --bins
-          cargo build --release --manifest-path games/simple-2d/Cargo.toml
-          cargo build --release --manifest-path games/simple-3d/Cargo.toml
       - name: Upload backend artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -88,8 +84,6 @@ jobs:
             target/release/ferrum-example-headless.exe
             target/release/ferrum-demo-gpu.exe
             examples/editor-gui/target/debug/ferrum-editor-gui.exe
-            games/simple-2d/target/release/simple-2d-game.exe
-            games/simple-3d/target/release/simple-3d-game.exe
           if-no-files-found: warn
 
   lint:

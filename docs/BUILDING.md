@@ -23,10 +23,12 @@ Backend'ы собираются как cdylib в `target/debug` (или `target/
 ## Standalone пакеты (свой workspace, не входят в корневой)
 
 ```sh
-cargo run --manifest-path games/simple-3d/Cargo.toml       # тестовая 3D-игра
-cargo test --manifest-path games/example-game/Cargo.toml   # эталонная игра Level 3
 cargo run --manifest-path examples/editor-gui/Cargo.toml   # GUI-редактор (egui)
 ```
+
+Готовых игр в репозитории нет: пользовательский проект (Level 3)
+создаётся снаружи — `cargo run -p ferrum-build -- new my-game --engine-path .` —
+и собирается своим `cargo run` в собственном каталоге.
 
 ## Профили
 

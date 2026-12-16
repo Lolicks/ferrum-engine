@@ -4,7 +4,8 @@
 Тир crate'а определяется каталогом:
   tier 1 (Core):       crates/*, backends/*
   tier 2 (Extensions): extensions/*
-  tier 3 (Games):      games/*, examples/* (примеры — потребители уровня игр)
+  tier 3 (Games):      examples/* (примеры — потребители уровня игр);
+                       пользовательские игры живут вне этого репозитория
 
 Правила (только внутренние зависимости, внешние игнорируются):
   - Core не зависит от Extensions/Games.
@@ -29,7 +30,7 @@ def tier_of(rel_path: str) -> int:
         return 1
     if parts[0] == "extensions":
         return 2
-    if parts[0] in ("games", "examples"):
+    if parts[0] == "examples":
         return 3
     return 0
 

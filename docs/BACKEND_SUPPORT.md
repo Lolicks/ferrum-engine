@@ -18,8 +18,7 @@
 | Уничтожение/shutdown | ✓ (load/unload тесты) | ✓ (drop в демо) | ✓ | ◐ drop в probe | ◐ |
 
 Доказательства прогонов (локально, Windows): `ferrum-demo-gpu` DX11 —
-120 кадров, DX12 (WARP) — 60 кадров; `games/simple-3d` на DX11 —
-120 кадров + визуальная проверка скриншотом. Не выдаём компиляцию
+120 кадров, DX12 (WARP) — 60 кадров. Не выдаём компиляцию
 за runtime-верификацию: Vulkan и OpenGL — **compile-tested only**
 до прогона на машине с ICD/GL.
 

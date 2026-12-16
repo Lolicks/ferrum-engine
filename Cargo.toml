@@ -37,8 +37,9 @@ members = [
     "extensions/ferrum-ext-physics",
 ]
 
-# Games are standalone workspaces (Level 3, ADR-0006) — never root members.
-exclude = ["games/example-game", "games/simple-2d", "games/simple-3d"]
+# Игры не живут в этом репозитории: пользовательские проекты (Level 3)
+# создаются снаружи через `ferrum-build new` и никогда не входят
+# в корневой workspace движка.
 
 [workspace.package]
 version = "2.2.2"

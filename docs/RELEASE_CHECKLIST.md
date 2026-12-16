@@ -21,7 +21,7 @@
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings`
 - [ ] `cargo +1.85 check --workspace` (MSRV)
 - [ ] `python scripts/check_tiers.py`
-- [ ] Standalone: `games/example-game`, `games/simple-3d` — тесты
+- [ ] Smoke: проект из `ferrum-build new --engine-path .` собирается
 - [ ] Демо: `ferrum-demo-2d`, `ferrum-demo-3d`, `ferrum-demo-net`
 - [ ] GPU: `ferrum-demo-gpu` на DX11 и DX12 (кадры + exit 0)
 - [ ] Аудио: `cargo test -p ferrum-audio --features device` (если устройство есть)

@@ -368,7 +368,7 @@ mod tests {
 
     #[test]
     fn build_plan_resolves_relative_manifest_from_its_working_directory() {
-        let root = Path::new("games/my game");
+        let root = Path::new("projects/my game");
         let config = ProjectConfig::parse_toml("[platform]\ntarget = \"auto\"", root).unwrap();
         assert_eq!(config.target, host_target());
 

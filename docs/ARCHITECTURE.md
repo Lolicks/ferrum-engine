@@ -6,7 +6,7 @@
 |---|---|---|
 | 1 · Core | `crates/*`, `backends/*` | Ни от чего выше; листья графа: `ferrum-math`, `ferrum-alloc`, `ferrum-jobs` |
 | 2 · Extensions | `extensions/*` | Только `ferrum-core` + `ferrum-extension-api` |
-| 3 · Games | `games/*` | Core + Extensions + `ferrum-facade`/`runtime`/`window` |
+| 3 · Games | вне репозитория (`ferrum-build new`) | Core + Extensions + `ferrum-facade`/`runtime`/`window`; готовых игр в репозитории нет |
 
 Проверяется `scripts/check_tiers.py` в CI (шаг job `linux`): Core не
 зависит от Extensions/Games; Extensions не зависят друг от друга и

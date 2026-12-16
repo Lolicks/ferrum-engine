@@ -28,25 +28,21 @@ ECS · сменные графические backend'ы · физика и ан�
 
 ## Быстрый старт
 
-Требуется стабильный Rust (MSRV 1.85). Сначала собираются backend'ы, затем запускается тестовая 3D-игра:
+Требуется стабильный Rust (MSRV 1.85). Соберите backend'ы и запустите
+software-демо — окно без GPU и без backend-DLL:
 
 ```sh
 cargo build -p ferrum-backend-dx11 -p ferrum-backend-dx12 -p ferrum-backend-null
-cargo run --manifest-path games/simple-3d/Cargo.toml
-```
-
-Vulkan/OpenGL для этого не нужны: на Windows опорные пути — DX12/DX11, а без
-backend-DLL работает CPU software-рендер (окно без GPU):
-
-```sh
 cargo run -p ferrum-example-headless --bin ferrum-demo-software-window
 ```
 
-Свою игру с нуля: `cargo run -p ferrum-build -- new my-game --engine-path .`
-создаст проект (в `main.rs` — оконный цикл на `ferrum-app`, рендер по умолчанию
-software), который сразу запускается `cargo run`.
+Vulkan/OpenGL для этого не нужны: на Windows опорные пути — DX12/DX11, а без
+backend-DLL работает CPU software-рендер (окно без GPU).
 
-Управление игрой: **WASD** — движение, **Space** — прыжок, **Shift** — спринт, **правая кнопка мыши** — обзор камеры, **Esc** — выход.
+Свою игру с нуля: `cargo run -p ferrum-build -- new my-game --engine-path .`
+создаст проект вне этого репозитория (в `main.rs` — оконный цикл на
+`ferrum-app`, рендер по умолчанию software), который сразу запускается
+`cargo run`. Готовых игр в репозитории движка нет и не должно быть.
 
 ## Для разработчиков
 
@@ -120,8 +116,8 @@ impl Extension for MyExtension {
 
 Не пишите цикл с нуля — копируйте ближайший шаблон:
 
-- [`games/simple-3d/src/main.rs`](games/simple-3d/src/main.rs) — полноценная оконная игра: окно → `select_backend` → surface → пайплайны → draw calls.
-- [`examples/headless-demo/src/bin/ferrum-demo-gpu.rs`](examples/headless-demo/src/bin/ferrum-demo-gpu.rs) — минимальный GPU-цикл на N кадров.
+- [`examples/headless-demo/src/bin/ferrum-demo-software-window.rs`](examples/headless-demo/src/bin/ferrum-demo-software-window.rs) — оконный цикл на `ferrum-app` (software-рендер, весь `src/main.rs` будущего проекта — оттуда).
+- [`examples/headless-demo/src/bin/ferrum-demo-gpu.rs`](examples/headless-demo/src/bin/ferrum-demo-gpu.rs) — минимальный GPU-цикл на N кадров: окно → `select_backend` → surface → draw calls.
 - [`examples/headless-demo/src/main.rs`](examples/headless-demo/src/main.rs) — headless-режим: null-backend, debug-протокол и MCP для ИИ-агентов.
 
 ### Сборка и проверка
@@ -131,7 +127,6 @@ cargo test --workspace                                      # все тесты 
 cargo clippy --workspace --all-targets -- -D warnings       # линты как в CI
 cargo fmt --all                                             # форматирование
 cargo run -p ferrum-example-headless --bin ferrum-demo-2d   # демо; также demo-3d, demo-net, demo-2d-particles
-cargo test --manifest-path games/simple-3d/Cargo.toml       # тесты игры
 cargo test -p ferrum-audio --features device                # опционально: реальное аудиоустройство
 python scripts/check_tiers.py                               # правила зависимостей уровней
 ```
@@ -153,15 +148,14 @@ python scripts/check_tiers.py                               # правила з�
 |---|---|---|
 | 1 · Core | `crates/*`, `backends/*` | Стабильное ядро с семантическим версионированием |
 | 2 · Extensions | `extensions/*` | Независимые расширения поверх публичного API Core |
-| 3 · Games | `games/*` | Отдельные игровые проекты со своим workspace |
+| 3 · Games | вне репозитория | Пользовательские проекты со своим workspace (создаются `ferrum-build new`; готовых игр в репозитории нет) |
 
 Графические backend'ы — вручную написанные cdylib поверх C-ABI фасада: загрузка в рантайме, выбор по приоритету, замена без изменения игры.
 
-## Игры и демо
+## Демо
 
-- **`games/simple-3d`** — оконная 3D-игра: кубик-игрок, препятствия, камера-третье лицо
-- **`games/example-game`** — эталон Level 3: Core + два расширения, запуск без GPU
 - **`ferrum-demo-2d` / `ferrum-demo-3d` / `ferrum-demo-net` / `ferrum-demo-2d-particles`** — headless-демо (ECS, сцена+IK, netplay, спрайты+частицы) пакета `examples/headless-demo`
+- **`ferrum-demo-gpu`** — минимальный GPU-цикл на DX11/DX12 из того же пакета
 - **`examples/editor-gui`** — GUI-оболочка редактора сцены на egui
 - **`ferrum-demo-software-window`** — игра в настоящем окне, полностью на CPU Software Renderer (GDI-вывод, без GPU и backend-DLL)
 

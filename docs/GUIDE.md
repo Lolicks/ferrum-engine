@@ -46,20 +46,20 @@ git clone https://github.com/Lolicks/ferrum-engine.git
 cd ferrum-engine
 
 # 1) Backend-библиотеки (cdylib), которые runtime грузит в рантайме:
-cargo build -p ferrum-backend-dx11 -p ferrum-backend-vulkan -p ferrum-backend-null
+cargo build -p ferrum-backend-dx11 -p ferrum-backend-dx12 -p ferrum-backend-null
 
-# 2) Запуск тестовой 3D-игры (standalone-workspace):
-cargo run --manifest-path games/simple-3d/Cargo.toml
+# 2) Оконное демо на CPU software-рендерере (без backend-DLL):
+cargo run -p ferrum-example-headless --bin ferrum-demo-software-window
 
 # 3) Проверка всего движка:
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-Управление игрой: WASD — движение, Space — прыжок, Shift — спринт,
-правая кнопка мыши — обзор, Esc — выход. Автопроверка без ручной игры:
-`cargo run --manifest-path games/simple-3d/Cargo.toml -- --frames=120`
-(выйти после N кадров, ненулевой код выхода при ошибке).
+GPU-проверка: `FERRUM_GPU_BACKEND=dx11 cargo run -p ferrum-example-headless
+--bin ferrum-demo-gpu` (120 кадров по умолчанию, ненулевой код выхода
+при ошибке). Готовых игр в репозитории нет — своя игра создаётся
+шаблоном `ferrum-build new` (раздел 3).
 
 ## 2. Карта репозитория и три уровня
 
@@ -67,7 +67,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 |---|---|---|
 | 1 · Core | `crates/*`, `backends/*` | Единая версия, semver; **не зависит** от Extensions и Games |
 | 2 · Extensions | `extensions/*` | Свои версии (0.1.0); зависимость только от `ferrum-core` + `ferrum-extension-api` |
-| 3 · Games | `games/*` | Standalone-workspace; может зависеть от Core и Extensions |
+| 3 · Games | вне репозитория | Standalone-workspace пользователя; может зависеть от Core и Extensions (в репозитории игр нет) |
 
 Правила зависимостей проверяет `python scripts/check_tiers.py` (CI-job
 `tiers`). Ключевые каталоги:
@@ -85,9 +85,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 ## 3. Подключение к игре
 
 Крейты на crates.io не опубликованы: зависимость — по path к клону
-движка. В монорепозитории игры лежат в `games/<name>` как собственный
-workspace (см. `games/example-game/Cargo.toml`,
-`games/simple-3d/Cargo.toml`):
+движка или по git-тегу. Игра живёт вне репозитория движка как
+собственный workspace; готовый каркас создаёт генератор (в корне
+чекаута движка):
+
+```sh
+cargo run -p ferrum-build -- new my-game --name "My Game" --engine-path .
+```
+
+Внутри такой проект выглядит так:
 
 ```toml
 [workspace]
@@ -106,12 +112,13 @@ ferrum-window = { path = "../../crates/ferrum-window" }
 winit = "0.30"
 ```
 
-В корневом `Cargo.toml` движка standalone-игры перечислены в
-`exclude`, чтобы не попадать в корневой workspace. Для внешнего
-репозитория путь меняется на относительный к расположению клона
-(`../ferrum-engine/crates/ferrum-core` и т.п.), структура та же.
+Путь меняется на относительный к расположению клона движка
+(`../ferrum-engine/crates/ferrum-core` и т.п.), структура та же;
+в корневой workspace движка чужие проекты не входят никогда.
 
-Главный цикл оконной игры целиком — в `games/simple-3d/src/main.rs`;
+Главный цикл оконной игры целиком — в `src/main.rs` проекта,
+сгенерированного `ferrum-build new` (и в
+`examples/headless-demo/src/bin/ferrum-demo-software-window.rs`);
 headless-цикл без окна — в `examples/headless-demo/src/main.rs`.
 
 ## 4. ECS
@@ -268,9 +275,8 @@ host.run_systems(dt);                            // один шаг всех с�
 - Снятие расширения: `unregister` хоста вызывает `shutdown` и чистит
   owned-регистрации.
 
-Эталон: `extensions/ferrum-ext-motion` (интеграция Velocity),
-`extensions/ferrum-ext-telemetry`, сборка в
-`games/example-game/src/main.rs`.
+Эталон: `extensions/ferrum-ext-motion` (интеграция Velocity) и
+`extensions/ferrum-ext-telemetry`.
 
 ## 6. Jobs и аллокаторы
 
@@ -331,8 +337,7 @@ let clip = view_proj * Vec4::new(p.x, p.y, p.z, 1.0); // NDC = clip.xyz / clip.w
 Слои: `ferrum-window` (winit → native handles) → `ferrum-runtime`
 (динамическая загрузка cdylib, выбор по приоритету) →
 `ferrum-facade` (C-ABI vtable). Полный рабочий цикл — в
-`examples/headless-demo/src/bin/ferrum-demo-gpu.rs` и
-`games/simple-3d/src/main.rs`; скелет:
+`examples/headless-demo/src/bin/ferrum-demo-gpu.rs`; скелет:
 
 ```rust
 use ferrum_facade::*;
@@ -343,7 +348,7 @@ use ferrum_window::info_for_window;
 let info = info_for_window(&window);
 let mut dirs = ferrum_runtime::default_search_dirs();
 dirs.push("target/debug".into()); // каталог с ferrum_backend_*.dll/.so
-let selection = select_backend(&dirs, &[KIND_DX11, KIND_VULKAN, KIND_NULL])?;
+let selection = select_backend(&dirs, &[KIND_DX12, KIND_DX11, KIND_NULL])?;
 let backend = selection.backend;
 let surface = backend.create_surface(&info.to_surface_desc())?;
 
@@ -635,9 +640,6 @@ broadphase (ячейка = наибольший экстент тела; пло�
 миром (см. тесты крейта). Ротационной динамики нет — задокументировано
 в `DEVELOPMENT_STATUS.md`, не имитируется.
 
-Простая AABB-физика без расширения (игрок на земле и кубах) — см.
-`resolve_obstacles`/`step_player` в `games/simple-3d/src/main.rs`.
-
 ## 14. Анимация
 
 `ferrum_core::animation`: `Skeleton` (кости с parent-индексами, rest-позы),
@@ -803,7 +805,6 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo test -p ferrum-audio --features device   # если есть аудиоустройство
-cargo test --manifest-path games/simple-3d/Cargo.toml
 python scripts/check_tiers.py
 ```
 
@@ -811,7 +812,7 @@ python scripts/check_tiers.py
 
 ```sh
 cargo run -p ferrum-example-headless --bin ferrum-demo-2d   # также demo-3d, demo-net
-cargo build -p ferrum-backend-dx11 -p ferrum-backend-vulkan -p ferrum-backend-null
+cargo build -p ferrum-backend-dx11 -p ferrum-backend-dx12 -p ferrum-backend-null
 FERRUM_GPU_BACKEND=dx11 cargo run -p ferrum-example-headless --bin ferrum-demo-gpu
 FERRUM_GPU_BACKEND=dx12 FERRUM_GPU_FRAMES=120 cargo run -p ferrum-example-headless --bin ferrum-demo-gpu
 ```
@@ -906,8 +907,7 @@ RUSTFLAGS="-Zsanitizer=address" cargo +nightly test -Zbuild-std \
 | `FERRUM_BACKEND_DIR` | runtime, демо, игры | Каталог с `ferrum_backend_*` dll/so (приоритет выше `target/debug`) |
 | `FERRUM_GPU_BACKEND` | `ferrum-demo-gpu` | `dx11` / `dx12` / `vulkan` / `opengl` / `null` |
 | `FERRUM_GPU_FRAMES` | `ferrum-demo-gpu` | Число кадров перед выходом (по умолчанию 30) |
-| `FERRUM_GAME_BACKEND` / `FERRUM_GAME_FRAMES` | `simple-3d` | Backend и число кадров автопрогона (также `--frames=N`) |
-| `FERRUM_GAME_DEBUG` | `simple-3d` | Периодический debug-вывод кадра (pos/yaw/keys) |
+| `FERRUM_GAME_BACKEND` / `FERRUM_GAME_FRAMES` | `ferrum-app`, проекты игр | Renderer (`dx11`/`dx12`/`software`/`null`) и число кадров автопрогона (также `--frames=N`) |
 | `FERRUM_DX12_DEBUG_LAYER` | DX12-backend | Включить D3D12 debug layer, дамп info queue при ошибках PSO |
 | `FERRUM_DEBUG_ADDR` | debug-протокол/MCP | Адрес HTTP-сервера отладки |
 | `FERRUM_ENGINE_WORKSPACE` | MCP `run_benchmark` | Каталог workspace для criterion-прогонов |

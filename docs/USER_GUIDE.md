@@ -98,24 +98,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p ferrum-example-headless --bin ferrum-demo-software-window
 ```
 
-### Оконные игры на DX11/DX12
+### GPU-демо на DX11/DX12
 
 Сначала соберите backend'ы (шаг 2), затем:
 
 ```powershell
-cargo run --manifest-path games/simple-3d/Cargo.toml
-cargo run --manifest-path games/simple-2d/Cargo.toml
+cargo run -p ferrum-example-headless --bin ferrum-demo-gpu
 ```
 
-Управление в `simple-3d`: **WASD** — движение, **Space** — прыжок,
-**Shift** — спринт, **правая кнопка мыши** — обзор камеры, **Esc** —
-выход.
-
-Проверка без окна и без рук (120 кадров и выход):
-
-```powershell
-cargo run --manifest-path games/simple-3d/Cargo.toml -- --frames=120
-```
+Backend выбирается переменной `FERRUM_GPU_BACKEND` (`dx11` по умолчанию,
+допустим `dx12`); число кадров — `FERRUM_GPU_FRAMES` (по умолчанию 120,
+после чего программа выходит с кодом 0). Это проверка рендера, а не игра:
+готовых игр в репозитории движка нет — своя создаётся шаблоном (раздел 4).
 
 ### Headless-демо (логика без окна)
 
