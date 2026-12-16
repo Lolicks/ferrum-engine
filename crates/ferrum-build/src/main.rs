@@ -6,7 +6,7 @@
 //!   ferrum-build build [--manifest-path Cargo.toml] [--release|--profile debug|development|release] [--target TRIPLE]
 //!   ferrum-build cook  [--manifest-path Cargo.toml]
 //!   ferrum-build plan  [--platform desktop|wasm|android|ios] [--manifest-path Cargo.toml]
-//!   ferrum-build new <dir> [--name N] [--template 2d|3d|cross-platform] [--engine v2.0.0]
+//!   ferrum-build new <dir> [--name N] [--template 2d|3d|cross-platform] [--engine v2.2.2] [--engine-path PATH]
 //!   ferrum-build init  [--dir PATH]
 //!   ferrum-build ci <init|validate|run|status> [--dir PATH]
 //!   ferrum-build engine <status|verify> [--dir PATH]
@@ -19,8 +19,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ferrum_build::{
-    BuildProfile, Platform, ProjectConfig, ProjectFile, Template, cook_assets, create_project,
-    init_ci, plan_build, plan_platform_build, run_build, run_local_ci, validate_ci_project,
+    BuildProfile, Platform, ProjectConfig, ProjectFile, Template, cook_assets,
+    create_project_with_engine, init_ci, plan_build, plan_platform_build, run_build, run_local_ci,
+    validate_ci_project,
 };
 
 fn project_command(command: &str, args: &[String]) -> ExitCode {
@@ -28,7 +29,8 @@ fn project_command(command: &str, args: &[String]) -> ExitCode {
     let mut dir = PathBuf::from(".");
     let mut template = Template::CrossPlatform;
     let mut name: Option<String> = None;
-    let mut engine_ref = "v2.0.0".to_string();
+    let mut engine_ref = "v2.2.2".to_string();
+    let mut engine_path: Option<PathBuf> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut sub = String::new();
     let mut i = 0;
@@ -63,6 +65,10 @@ fn project_command(command: &str, args: &[String]) -> ExitCode {
                     engine_ref = v.clone();
                 }
             }
+            "--engine-path" => {
+                i += 1;
+                engine_path = args.get(i).map(PathBuf::from);
+            }
             other if other.starts_with('-') => {
                 eprintln!("ferrum-build: unknown argument '{other}'");
                 return ExitCode::from(2);
@@ -89,12 +95,18 @@ fn project_command(command: &str, args: &[String]) -> ExitCode {
                     .unwrap_or("game")
                     .to_string()
             });
-            create_project(&dir, &project_name, template, &engine_ref)
-                .map(|files| {
-                    println!("created {} file(s) in {}", files.len(), dir.display());
-                    println!("next: cd {} && cargo run", dir.display());
-                })
-                .map_err(|e| e.to_string())
+            create_project_with_engine(
+                &dir,
+                &project_name,
+                template,
+                &engine_ref,
+                engine_path.as_deref(),
+            )
+            .map(|files| {
+                println!("created {} file(s) in {}", files.len(), dir.display());
+                println!("next: cd {} && cargo run", dir.display());
+            })
+            .map_err(|e| e.to_string())
         }
         "init" => init_ci(&dir)
             .map(|p| println!("wrote {}", p.display()))

@@ -48,6 +48,10 @@ jobs:
         run: cargo test --locked --workspace
       - name: Build scene editor
         run: cargo build --locked --manifest-path examples/editor-gui/Cargo.toml
+      - name: Smoke-build generated game template (path deps, no Vulkan needed)
+        run: |
+          cargo run --locked -p ferrum-build -- new target/template-smoke/my-game --name "My Game" --template cross-platform --engine-path .
+          cargo build --manifest-path target/template-smoke/my-game/Cargo.toml
       - name: Test example game (Level 3 standalone workspace)
         run: cargo test --manifest-path games/example-game/Cargo.toml
       - name: "Run headless demos (§22: 2D / 3D / netplay / particles, assertion-gated)"

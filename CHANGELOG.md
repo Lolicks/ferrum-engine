@@ -17,6 +17,13 @@ breaking changes в публичном API Core — только в major-вер
   и включает его в артефакты движка.
 - Еженедельный fuzz-прогон устанавливает `cargo-fuzz` через явный параметр
   action и запускает проверки на nightly с учётом корневого toolchain-файла.
+- `ferrum-build new`: генерирует реально запускаемую оконную игру на
+  `ferrum-app` (software-рендер по умолчанию, без backend-DLL), а не
+  headless-заглушку; добавлен `--engine-path` для path-зависимостей
+  от локального чекаута движка. Windows-job собирает сгенерированный
+  проект как smoke-тест.
+- `ferrum-runtime::default_priority` на Windows больше не включает
+  Vulkan/OpenGL: опорный путь — DX12 → DX11 → Null.
 
 ## [2.2.2] - 2026-12-14
 

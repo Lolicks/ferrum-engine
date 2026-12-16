@@ -31,9 +31,20 @@ ECS · сменные графические backend'ы · физика и ан�
 Требуется стабильный Rust (MSRV 1.85). Сначала собираются backend'ы, затем запускается тестовая 3D-игра:
 
 ```sh
-cargo build -p ferrum-backend-dx11 -p ferrum-backend-vulkan -p ferrum-backend-null
+cargo build -p ferrum-backend-dx11 -p ferrum-backend-dx12 -p ferrum-backend-null
 cargo run --manifest-path games/simple-3d/Cargo.toml
 ```
+
+Vulkan/OpenGL для этого не нужны: на Windows опорные пути — DX12/DX11, а без
+backend-DLL работает CPU software-рендер (окно без GPU):
+
+```sh
+cargo run -p ferrum-example-headless --bin ferrum-demo-software-window
+```
+
+Свою игру с нуля: `cargo run -p ferrum-build -- new my-game --engine-path .`
+создаст проект (в `main.rs` — оконный цикл на `ferrum-app`, рендер по умолчанию
+software), который сразу запускается `cargo run`.
 
 Управление игрой: **WASD** — движение, **Space** — прыжок, **Shift** — спринт, **правая кнопка мыши** — обзор камеры, **Esc** — выход.
 

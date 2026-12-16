@@ -11,8 +11,8 @@
 
 pub mod project;
 pub use project::{
-    GraphicsBackend, ProjectFile, TargetPlatform, Template, create_project, init_ci, run_local_ci,
-    validate_ci_project,
+    GraphicsBackend, ProjectFile, TargetPlatform, Template, create_project,
+    create_project_with_engine, init_ci, run_local_ci, validate_ci_project,
 };
 
 use std::path::{Path, PathBuf};

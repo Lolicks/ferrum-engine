@@ -440,14 +440,10 @@ pub fn load_backend(path: &Path) -> Result<LoadedBackend, LoadError> {
 pub fn default_priority() -> Vec<u32> {
     #[cfg(windows)]
     {
-        vec![
-            KIND_DX12,
-            KIND_VULKAN,
-            KIND_DX11,
-            KIND_OPENGL,
-            KIND_DX9,
-            KIND_NULL,
-        ]
+        // Windows-first path: DX12/DX11 + null. Vulkan/OpenGL are legacy
+        // backends and are never part of the default Windows selection,
+        // so games do not need a Vulkan loader or ICD to run.
+        vec![KIND_DX12, KIND_DX11, KIND_NULL]
     }
     #[cfg(target_os = "macos")]
     {

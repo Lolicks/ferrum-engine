@@ -246,6 +246,30 @@ pub fn create_project(
     template: Template,
     engine_ref: &str,
 ) -> Result<Vec<PathBuf>, BuildError> {
+    create_project_with_engine(dir, name, template, engine_ref, None)
+}
+
+/// Like [`create_project`], but when `engine_path` is given the generated
+/// `Cargo.toml` depends on a local engine checkout (path dependencies)
+/// instead of the pinned git tag — the supported Windows-first setup:
+/// the game runs on the DX11/DX12 backends or the CPU software renderer
+/// with no Vulkan/OpenGL involved.
+pub fn create_project_with_engine(
+    dir: &Path,
+    name: &str,
+    template: Template,
+    engine_ref: &str,
+    engine_path: Option<&Path>,
+) -> Result<Vec<PathBuf>, BuildError> {
+    let engine_root: Option<PathBuf> = match engine_path {
+        Some(p) if p.is_absolute() => Some(p.to_path_buf()),
+        Some(p) => Some(
+            std::env::current_dir()
+                .map_err(|e| BuildError::Io(format!("current_dir: {e}")))?
+                .join(p),
+        ),
+        None => None,
+    };
     if dir.exists() {
         let non_empty = std::fs::read_dir(dir)
             .map(|mut it| it.next().is_some())
@@ -271,17 +295,32 @@ pub fn create_project(
         Ok(())
     };
 
+    let dep_crates = ["ferrum-app", "ferrum-core", "ferrum-input", "ferrum-render"];
+    let dep_lines: Vec<String> = match &engine_root {
+        Some(root) => {
+            let root = root.display().to_string().replace('\\', "/");
+            dep_crates
+                .iter()
+                .map(|c| format!("{c} = {{ path = \"{root}/crates/{c}\" }}"))
+                .collect()
+        }
+        None => dep_crates
+            .iter()
+            .map(|c| {
+                format!("{c} = {{ git = \"https://github.com/Lolicks/ferrum-engine\", tag = \"{engine_ref}\" }}")
+            })
+            .collect(),
+    };
+    let engine_version = if engine_root.is_some() {
+        "local".to_string()
+    } else {
+        engine_ref.to_string()
+    };
     write(
         "Cargo.toml",
         format!(
-            "[package]\nname = \"{crate_name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.85\"\n\n[workspace]\n\n\
-             [dependencies]\nferrum-core = {{ git = \"https://github.com/Lolicks/ferrum-engine\", tag = \"{engine_ref}\" }}\n\
-             ferrum-ecs = {{ git = \"https://github.com/Lolicks/ferrum-engine\", tag = \"{engine_ref}\" }}\n\
-             ferrum-math = {{ git = \"https://github.com/Lolicks/ferrum-engine\", tag = \"{engine_ref}\" }}\n\
-             ferrum-input = {{ git = \"https://github.com/Lolicks/ferrum-engine\", tag = \"{engine_ref}\" }}\n\
-             ferrum-text = {{ git = \"https://github.com/Lolicks/ferrum-engine\", tag = \"{engine_ref}\" }}\n\
-             ferrum-serialization = {{ git = \"https://github.com/Lolicks/ferrum-engine\", tag = \"{engine_ref}\" }}\n\
-             serde_json = \"1\"\n\n[profile.release]\nlto = \"fat\"\ncodegen-units = 1\n"
+            "[package]\nname = \"{crate_name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.85\"\n\n[workspace]\n\n[dependencies]\n{}\n\n[profile.release]\nlto = \"fat\"\ncodegen-units = 1\n",
+            dep_lines.join("\n")
         ),
     )?;
     let scene = match template {
@@ -291,7 +330,7 @@ pub fn create_project(
     write(
         "ferrum.toml",
         format!(
-            "[project]\nname = \"{name}\"\nversion = \"0.1.0\"\nengine_version = \"{engine_ref}\"\n\
+            "[project]\nname = \"{name}\"\nversion = \"0.1.0\"\nengine_version = \"{engine_version}\"\n\
              bundle_identifier = \"com.example.{crate_name}\"\n\n[platform]\ntarget = \"auto\"\n\n\
              [graphics]\nbackend = \"auto\"\n\n[assets]\ndirectories = [\"assets\"]\n\
              shader_directories = [\"shaders\"]\nfont_directories = [\"fonts\"]\nscene_directories = [\"scenes\"]\n\n\
@@ -305,15 +344,165 @@ pub fn create_project(
             "//! Cross-platform demo: shared 2D/3D logic, keyboard and touch input.\n"
         }
     };
-    write(
-        "src/main.rs",
-        format!(
-            "{demo}mod game;\n\nfn main() {{\n    let mut game = game::Game::new();\n    game.run();\n}}\n"
-        ),
-    )?;
+    let mut main_rs = demo.to_string();
+    main_rs.push_str(
+        r#"mod game;
+
+use ferrum_app::{App, AppConfig};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let frames = ferrum_app::parse_target_frames();
+    let config = AppConfig::new(env!("CARGO_PKG_NAME"), 800, 600)
+        .with_software_renderer()
+        .with_frames(frames);
+    let mut game = game::Game::new();
+    App::new(config, move |frame| game.draw(frame)).run()?;
+    Ok(())
+}
+"#,
+    );
+    write("src/main.rs", main_rs)?;
     write(
         "src/game.rs",
-        "use ferrum_ecs::World;\n\npub struct Game {\n    pub world: World,\n}\n\nimpl Game {\n    pub fn new() -> Self {\n        Self { world: World::new() }\n    }\n\n    pub fn run(&mut self) {\n        // The windowed runtime drives update/render; headless runs the loop too.\n        println!(\"ferrum game started\");\n    }\n}\n".to_string(),
+        r#"use ferrum_app::Frame;
+use ferrum_core::math::Mat4;
+use ferrum_input::KeyCode;
+use ferrum_render::{
+    Camera3D, DrawState, LightSample, Mesh, MeshDraw, MeshVertex, Shading, Texture,
+};
+
+/// Axis-aligned cube mesh centered at the origin.
+fn cube_mesh(half: f32) -> Mesh {
+    let mut vertices = Vec::with_capacity(24);
+    let mut indices = Vec::with_capacity(36);
+    let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
+        (
+            [0.0, 0.0, -1.0],
+            [
+                [-1.0, -1.0, -1.0],
+                [1.0, -1.0, -1.0],
+                [1.0, 1.0, -1.0],
+                [-1.0, 1.0, -1.0],
+            ],
+        ),
+        (
+            [0.0, 0.0, 1.0],
+            [
+                [-1.0, -1.0, 1.0],
+                [1.0, -1.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [-1.0, 1.0, 1.0],
+            ],
+        ),
+        (
+            [-1.0, 0.0, 0.0],
+            [
+                [-1.0, -1.0, -1.0],
+                [-1.0, -1.0, 1.0],
+                [-1.0, 1.0, 1.0],
+                [-1.0, 1.0, -1.0],
+            ],
+        ),
+        (
+            [1.0, 0.0, 0.0],
+            [
+                [1.0, -1.0, -1.0],
+                [1.0, -1.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [-1.0, 1.0, 1.0],
+            ],
+        ),
+        (
+            [0.0, -1.0, 0.0],
+            [
+                [-1.0, -1.0, -1.0],
+                [1.0, -1.0, -1.0],
+                [1.0, 1.0, -1.0],
+                [-1.0, -1.0, 1.0],
+            ],
+        ),
+        (
+            [0.0, 1.0, 0.0],
+            [
+                [-1.0, 1.0, -1.0],
+                [1.0, 1.0, -1.0],
+                [1.0, 1.0, 1.0],
+                [-1.0, 1.0, 1.0],
+            ],
+        ),
+    ];
+    for (normal, corners) in faces {
+        let base = vertices.len() as u32;
+        for corner in corners {
+            vertices.push(MeshVertex::new(
+                [corner[0] * half, corner[1] * half, corner[2] * half],
+                normal,
+                [0.0, 0.0],
+            ));
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    Mesh::new(vertices, indices)
+}
+
+pub struct Game {
+    mesh: Mesh,
+    texture: Texture,
+    angle: f32,
+}
+
+impl Game {
+    pub fn new() -> Self {
+        Self {
+            mesh: cube_mesh(1.0),
+            texture: Texture::solid(4, 4, [200, 120, 60, 255]),
+            angle: 0.0,
+        }
+    }
+
+    /// One frame: update from input, then draw into the frame the app owns.
+    pub fn draw(&mut self, frame: &mut Frame<'_>) -> Result<(), String> {
+        // Hold Space to spin faster: input arrives through the frame.
+        let speed = if frame.input.key_down(KeyCode::Space) {
+            2.4
+        } else {
+            0.8
+        };
+        self.angle += frame.dt * speed;
+        let (w, h) = (frame.software.width(), frame.software.height());
+        frame.software.clear([18, 20, 34, 255]);
+        let camera = Camera3D::perspective(
+            [3.2, 2.4, 4.2],
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            std::f32::consts::FRAC_PI_4,
+            w as f32 / h.max(1) as f32,
+            0.1,
+            100.0,
+        );
+        let draw = MeshDraw {
+            model: Mat4::from_rotation_y(self.angle) * Mat4::from_rotation_x(self.angle * 0.7),
+            texture: Some(&self.texture),
+            state: DrawState {
+                shading: Shading::Phong,
+                ..DrawState::default()
+            },
+            light: LightSample {
+                dir_to_light: [0.4, 1.0, 0.3],
+                ambient: [0.25, 0.25, 0.3],
+                dir_color: [0.9, 0.85, 0.8],
+                specular: 0.5,
+                shininess: 24.0,
+                ..LightSample::default()
+            },
+            ..MeshDraw::default()
+        };
+        frame.software.draw_mesh(&self.mesh, &camera, &draw);
+        Ok(())
+    }
+}
+"#
+        .to_string(),
     )?;
     for dir_name in ["assets", "shaders", "fonts", "config"] {
         write(&format!("{dir_name}/.gitkeep"), String::new())?;
@@ -326,7 +515,13 @@ pub fn create_project(
     write(
         "README.md",
         format!(
-            "# {name}\n\nA Ferrum Engine game project.\n\n```bash\ncargo run\n```\n\n\
+            "# {name}\n\nA Ferrum Engine game project (Windows-first).\n\n\
+             The starter draws with the CPU software renderer, so `cargo run` opens a\n\
+             window with no graphics backend DLLs at all — no Vulkan/OpenGL needed.\n\
+             To render through DX11/DX12 instead, set `FERRUM_GAME_BACKEND=dx11`\n\
+             (or `dx12`) and build the backend from your engine checkout first:\n\n\
+             ```bash\ncargo run\n```\n\n\
+             Hold **Space** to spin the cube faster. Close the window to quit.\n\
              Cloud builds run on push via `.github/workflows/build.yml`.\n"
         ),
     )?;
@@ -486,6 +681,38 @@ profile = "debug"
         assert!(create_project(&dir, "Other", Template::ThreeD, "v2.0.0").is_err());
         let problems = validate_ci_project(&dir);
         assert!(problems.is_empty(), "{problems:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_project_with_engine_path_uses_local_path_deps() {
+        let dir = std::env::temp_dir().join(format!(
+            "ferrum-new-path-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine_root = std::env::temp_dir();
+        create_project_with_engine(
+            &dir,
+            "Path Game",
+            Template::ThreeD,
+            "v2.2.2",
+            Some(&engine_root),
+        )
+        .unwrap();
+        let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains("ferrum-app = { path ="), "{manifest}");
+        assert!(manifest.contains("ferrum-render = { path ="), "{manifest}");
+        assert!(!manifest.contains("git ="), "{manifest}");
+        let main_rs = std::fs::read_to_string(dir.join("src/main.rs")).unwrap();
+        assert!(
+            main_rs.contains("with_software_renderer"),
+            "starter must run without any backend DLL: {main_rs}"
+        );
+        let game_rs = std::fs::read_to_string(dir.join("src/game.rs")).unwrap();
+        assert!(game_rs.contains("frame.input.key_down"), "{game_rs}");
+        assert!(game_rs.contains("draw_mesh"), "{game_rs}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
