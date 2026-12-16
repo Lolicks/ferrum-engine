@@ -2,9 +2,7 @@
 //! from ferrum-text, base64) — Latin + Cyrillic glyphs must land in
 //! the framebuffer and populate the atlas.
 
-use ferrum_render::{
-    FontFace, FontFamily, GlyphAtlas, SoftwareRenderer, TextFormat, layout_text,
-};
+use ferrum_render::{FontFace, FontFamily, GlyphAtlas, SoftwareRenderer, TextFormat, layout_text};
 
 fn arial() -> Vec<u8> {
     let b64 = include_str!("../../ferrum-text/tests/fixtures/arial.ttf.b64");
