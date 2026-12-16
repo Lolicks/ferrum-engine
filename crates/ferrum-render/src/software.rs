@@ -678,7 +678,15 @@ fn edge_fn(a: &ScreenVertex, b: &ScreenVertex, px: f32, py: f32) -> f32 {
 
 /// A rasterizer bound to one framebuffer and one draw state.
 pub struct Rasterizer<'a> {
-    fb: &'a mut Framebuffer,
+    /// Framebuffer slices owned by this rasterizer: the whole frame
+    /// (`new`) or one horizontal band (`new_band`, parallel path).
+    color: &'a mut [u8],
+    depth: &'a mut [f32],
+    /// Full frame dimensions (coordinates stay full-frame).
+    width: u32,
+    height: u32,
+    /// First row of this rasterizer's band.
+    y_offset: u32,
     viewport: Viewport,
     texture: Option<&'a Texture>,
     /// Uniform texel color when the bound texture is a small solid
@@ -701,8 +709,42 @@ impl<'a> Rasterizer<'a> {
     pub fn new(fb: &'a mut Framebuffer) -> Self {
         let viewport = Viewport::full(fb.width, fb.height);
         Self {
-            fb,
+            color: &mut fb.color,
+            depth: &mut fb.depth,
+            width: fb.width,
+            height: fb.height,
+            y_offset: 0,
             viewport,
+            texture: None,
+            texture_solid: None,
+            mips: None,
+            sampler: Sampler::default(),
+            state: DrawState::default(),
+            fog_enabled: false,
+            light: LightSample::default(),
+            fragments: 0,
+            depth_rejected: 0,
+        }
+    }
+
+    /// Rasterizer over one horizontal band (rows `y_offset..`) of a
+    /// framebuffer, for the parallel mesh path: each thread owns
+    /// disjoint rows, so per-pixel order and results are identical
+    /// to the sequential rasterizer.
+    fn new_band(
+        color: &'a mut [u8],
+        depth: &'a mut [f32],
+        width: u32,
+        height: u32,
+        y_offset: u32,
+    ) -> Self {
+        Self {
+            color,
+            depth,
+            width,
+            height,
+            y_offset,
+            viewport: Viewport::full(width, height),
             texture: None,
             texture_solid: None,
             mips: None,
@@ -804,12 +846,16 @@ impl<'a> Rasterizer<'a> {
         let max_x = va.x.max(vb.x).max(vc.x);
         let min_y = va.y.min(vb.y).min(vc.y);
         let max_y = va.y.max(vb.y).max(vc.y);
-        let vp_right = (self.viewport.x + self.viewport.width).min(self.fb.width as f32);
-        let vp_bottom = (self.viewport.y + self.viewport.height).min(self.fb.height as f32);
+        let vp_right = (self.viewport.x + self.viewport.width).min(self.width as f32);
+        let vp_bottom = (self.viewport.y + self.viewport.height).min(self.height as f32);
+        // Band clamp (full-frame band from `new` never clips).
+        let band_top = self.y_offset as f32;
+        let band_bottom =
+            (self.y_offset as usize + self.color.len() / (self.width.max(1) as usize * 4)) as f32;
         let x0 = min_x.floor().max(self.viewport.x).max(0.0) as i32;
         let x1 = max_x.ceil().min(vp_right) as i32;
-        let y0 = min_y.floor().max(self.viewport.y).max(0.0) as i32;
-        let y1 = max_y.ceil().min(vp_bottom) as i32;
+        let y0 = min_y.floor().max(self.viewport.y).max(0.0).max(band_top) as i32;
+        let y1 = max_y.ceil().min(vp_bottom).min(band_bottom) as i32;
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -867,8 +913,9 @@ impl<'a> Rasterizer<'a> {
                     let b2 = e2 * inv_area;
                     let z = b0 * depth[0] + b1 * depth[1] + b2 * depth[2];
                     if (0.0..=1.0).contains(&z) {
-                        let idx = (y as u32 * self.fb.width + x as u32) as usize;
-                        if z < self.fb.depth[idx] {
+                        let idx =
+                            (((y - self.y_offset as i32) as u32) * self.width + x as u32) as usize;
+                        if z < self.depth[idx] {
                             let sum = b0 * iw[0] + b1 * iw[1] + b2 * iw[2];
                             if sum > 1e-8 {
                                 let p0 = b0 * iw[0] / sum;
@@ -1007,28 +1054,28 @@ impl<'a> Rasterizer<'a> {
         let cidx = idx * 4;
         match self.state.blend {
             Blend::Opaque => {
-                self.fb.color[cidx..cidx + 4].copy_from_slice(&src);
+                self.color[cidx..cidx + 4].copy_from_slice(&src);
                 if self.state.write_depth {
-                    self.fb.depth[idx] = z;
+                    self.depth[idx] = z;
                 }
             }
             Blend::Mask(cutoff) => {
                 if alpha >= cutoff {
-                    self.fb.color[cidx..cidx + 4].copy_from_slice(&src);
+                    self.color[cidx..cidx + 4].copy_from_slice(&src);
                     if self.state.write_depth {
-                        self.fb.depth[idx] = z;
+                        self.depth[idx] = z;
                     }
                 }
             }
             Blend::Alpha => {
                 let mut dst = [
-                    self.fb.color[cidx],
-                    self.fb.color[cidx + 1],
-                    self.fb.color[cidx + 2],
-                    self.fb.color[cidx + 3],
+                    self.color[cidx],
+                    self.color[cidx + 1],
+                    self.color[cidx + 2],
+                    self.color[cidx + 3],
                 ];
                 blend_over(&mut dst, src, alpha);
-                self.fb.color[cidx..cidx + 4].copy_from_slice(&dst);
+                self.color[cidx..cidx + 4].copy_from_slice(&dst);
             }
         }
     }
@@ -1871,6 +1918,96 @@ impl SoftwareRenderer {
         let texture = texture_handle
             .and_then(|h| self.textures.get(&h))
             .or(draw.texture);
+        let indices_src = subset.unwrap_or(&mesh.indices);
+        // Parallel band rasterization for large draws on multi-core
+        // machines: each thread owns disjoint framebuffer rows and
+        // processes triangles in the original order, so every pixel
+        // (including transparent blends) is bit-identical to the
+        // sequential path. Triangle/cull stats are counted by band 0.
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        let use_parallel = threads > 1
+            && indices_src.len() >= 6000
+            && (self.fb.width as usize) * (self.fb.height as usize) >= 230_000;
+        if use_parallel {
+            let threads = threads.min(4);
+            let fb_w = self.fb.width as usize;
+            let fb_h = self.fb.height as usize;
+            let band_rows = fb_h.div_ceil(threads).max(1);
+            let color_chunks: Vec<&mut [u8]> =
+                self.fb.color.chunks_mut(fb_w * 4 * band_rows).collect();
+            let depth_chunks: Vec<&mut [f32]> =
+                self.fb.depth.chunks_mut(fb_w * band_rows).collect();
+            let viewport = self.viewport;
+            let sampler = draw.sampler;
+            let state = draw.state;
+            let (mut total_fragments, mut total_rejected) = (0u64, 0u64);
+            let (mut total_triangles, mut total_culled) = (0u64, 0u64);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for (band_idx, (color, depth)) in
+                    color_chunks.into_iter().zip(depth_chunks).enumerate()
+                {
+                    let y_offset = (band_idx * band_rows) as u32;
+                    let count_stats = band_idx == 0;
+                    handles.push(scope.spawn(move || {
+                        let mut raster = Rasterizer::new_band(
+                            color,
+                            depth,
+                            fb_w as u32,
+                            fb_h as u32,
+                            y_offset,
+                        );
+                        raster.set_viewport(viewport);
+                        raster.set_texture(texture);
+                        raster.set_mips(mips);
+                        raster.set_sampler(sampler);
+                        raster.set_state(state);
+                        raster.set_light(light);
+                        let (mut triangles, mut culled) = (0u64, 0u64);
+                        for tri in indices_src.chunks_exact(3) {
+                            let [i0, i1, i2] =
+                                [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+                            if i0 >= mesh.vertices.len()
+                                || i1 >= mesh.vertices.len()
+                                || i2 >= mesh.vertices.len()
+                            {
+                                continue;
+                            }
+                            let a = mesh_to_clip(&mesh.vertices[i0], &vp, &normal_matrix);
+                            let b = mesh_to_clip(&mesh.vertices[i1], &vp, &normal_matrix);
+                            let c = mesh_to_clip(&mesh.vertices[i2], &vp, &normal_matrix);
+                            if triangle_rejected(&a, &b, &c, state.cull) {
+                                if count_stats {
+                                    culled += 1;
+                                }
+                                continue;
+                            }
+                            if count_stats {
+                                triangles += 1;
+                            }
+                            raster.draw_triangle(a, b, c);
+                        }
+                        let (fragments, rejected) = raster.fragment_stats();
+                        (fragments, rejected, triangles, culled)
+                    }));
+                }
+                for handle in handles {
+                    let (fragments, rejected, triangles, culled) =
+                        handle.join().unwrap_or((0, 0, 0, 0));
+                    total_fragments += fragments;
+                    total_rejected += rejected;
+                    total_triangles += triangles;
+                    total_culled += culled;
+                }
+            });
+            self.stats.fragments += total_fragments;
+            self.stats.depth_rejected += total_rejected;
+            self.stats.triangles += total_triangles;
+            self.stats.culled += total_culled;
+            return;
+        }
         let mut raster = Rasterizer::new(&mut self.fb);
         raster.set_viewport(self.viewport);
         raster.set_texture(texture);
@@ -1878,7 +2015,7 @@ impl SoftwareRenderer {
         raster.set_sampler(draw.sampler);
         raster.set_state(draw.state);
         raster.set_light(light);
-        for tri in subset.unwrap_or(&mesh.indices).chunks_exact(3) {
+        for tri in indices_src.chunks_exact(3) {
             let [i0, i1, i2] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
             if i0 >= mesh.vertices.len() || i1 >= mesh.vertices.len() || i2 >= mesh.vertices.len() {
                 continue;
@@ -2743,6 +2880,69 @@ mod tests {
         assert_eq!(fb.color().len(), MAX_FRAMEBUFFER_DIM as usize * 4);
         let zero = Framebuffer::new(0, 0);
         assert_eq!((zero.width(), zero.height()), (1, 1));
+    }
+
+    #[test]
+    fn parallel_mesh_draw_matches_sequential_strips() {
+        // Grid plane 50x20 quads = 2000 triangles (6000 indices): at
+        // 800x450 this crosses the parallel threshold. The same
+        // triangles drawn as smaller sequential row strips must
+        // produce a byte-identical framebuffer.
+        let cols = 50usize;
+        let rows = 20usize;
+        let mut vertices: Vec<MeshVertex> = Vec::new();
+        for j in 0..=rows {
+            for i in 0..=cols {
+                let x = -6.0 + 12.0 * i as f32 / cols as f32;
+                let y = -2.0 + 4.0 * j as f32 / rows as f32;
+                vertices.push(MeshVertex::new([x, y, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0]));
+            }
+        }
+        let mut indices: Vec<u32> = Vec::new();
+        for j in 0..rows {
+            for i in 0..cols {
+                let a = (j * (cols + 1) + i) as u32;
+                let b = a + 1;
+                let c = a + (cols + 1) as u32;
+                let d = c + 1;
+                indices.extend_from_slice(&[a, b, c, b, d, c]);
+            }
+        }
+        let camera = Camera3D::perspective(
+            [0.0, 0.3, 6.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            std::f32::consts::FRAC_PI_4,
+            800.0 / 450.0,
+            0.1,
+            50.0,
+        );
+        let draw = MeshDraw {
+            state: DrawState {
+                shading: Shading::Unlit,
+                cull: false,
+                ..DrawState::default()
+            },
+            ..MeshDraw::default()
+        };
+        let grid = Mesh::new(vertices.clone(), indices.clone());
+        let mut parallel = SoftwareRenderer::new(800, 450);
+        parallel.clear([10, 20, 30, 255]);
+        parallel.draw_mesh(&grid, &camera, &draw);
+
+        let mut sequential = SoftwareRenderer::new(800, 450);
+        sequential.clear([10, 20, 30, 255]);
+        let strip_indices = 1500usize; // 500 triangles: below the parallel threshold
+        for strip_start in (0..indices.len()).step_by(strip_indices) {
+            let end = (strip_start + strip_indices).min(indices.len());
+            let part = Mesh::new(vertices.clone(), indices[strip_start..end].to_vec());
+            sequential.draw_mesh(&part, &camera, &draw);
+        }
+        assert!(
+            parallel.pixels().chunks_exact(4).any(|p| p != [10, 20, 30, 255]),
+            "grid must be visible"
+        );
+        assert_eq!(parallel.pixels(), sequential.pixels());
     }
 
     #[test]
