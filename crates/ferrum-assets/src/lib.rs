@@ -313,18 +313,33 @@ fn resolve_obj_index(token: &str, count: usize) -> Result<u32, AssetError> {
 /// lines must fail cleanly instead of exhausting memory.
 pub const MAX_OBJ_ELEMENTS: usize = 16 * 1024 * 1024;
 
-/// Parse OBJ text (v/vt/vn/f, fan triangulation, negative relative indices).
-/// Materials (mtllib/usemtl) are ignored in this MVP.
+/// Parse OBJ text (v/vt/vn/f, fan triangulation, negative relative
+/// indices). `usemtl` groups become `materials`/`corner_materials`
+/// entries; colors resolve from the palette built from `mtllib`
+/// files by [`import_obj`] (white without one). `mtllib` lines are
+/// ignored here — this entry point has no file access.
 pub fn parse_obj_text(text: &str) -> Result<MeshData, AssetError> {
-    parse_obj_text_limited(text, MAX_OBJ_ELEMENTS)
+    parse_obj_text_impl(text, MAX_OBJ_ELEMENTS, &HashMap::new())
 }
 
 /// [`parse_obj_text`] with an explicit element cap (tests use small caps).
 pub fn parse_obj_text_limited(text: &str, max_elements: usize) -> Result<MeshData, AssetError> {
+    parse_obj_text_impl(text, max_elements, &HashMap::new())
+}
+
+fn parse_obj_text_impl(
+    text: &str,
+    max_elements: usize,
+    palette: &HashMap<String, [f32; 4]>,
+) -> Result<MeshData, AssetError> {
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut corners: Vec<[u32; 3]> = Vec::new();
+    let mut materials: Vec<[f32; 4]> = vec![[1.0, 1.0, 1.0, 1.0]];
+    let mut material_names: Vec<String> = vec![String::new()];
+    let mut current_material: u32 = 0;
+    let mut corner_materials: Vec<u32> = Vec::new();
     let decode = |m: &str| AssetError::Decode(m.to_string());
     let over_limit = |what: &str| {
         AssetError::Decode(format!(
@@ -405,8 +420,21 @@ pub fn parse_obj_text_limited(text: &str, max_elements: usize) -> Result<MeshDat
                 }
                 for i in 1..face.len() - 1 {
                     corners.push(face[0]);
+                    corner_materials.push(current_material);
                     corners.push(face[i]);
+                    corner_materials.push(current_material);
                     corners.push(face[i + 1]);
+                    corner_materials.push(current_material);
+                }
+            }
+            Some("usemtl") => {
+                let name = line.strip_prefix("usemtl").unwrap_or("").trim();
+                if let Some(idx) = material_names.iter().position(|n| n == name) {
+                    current_material = idx as u32;
+                } else {
+                    materials.push(palette.get(name).copied().unwrap_or([1.0, 1.0, 1.0, 1.0]));
+                    material_names.push(name.to_string());
+                    current_material = (materials.len() - 1) as u32;
                 }
             }
             _ => {}
@@ -429,17 +457,86 @@ pub fn parse_obj_text_limited(text: &str, max_elements: usize) -> Result<MeshDat
         uvs,
         normals,
         corners,
-        diffuse: [1.0, 1.0, 1.0, 1.0],
-        materials: vec![[1.0, 1.0, 1.0, 1.0]],
-        corner_materials: Vec::new(),
+        diffuse: materials[0],
+        materials,
+        corner_materials,
         bounds_min,
         bounds_max,
     })
 }
 
+/// Parse an MTL library: `newmtl` names mapped to diffuse colors
+/// from `Kd` (and `d`/`Tr` alpha). Unknown statements are ignored.
+fn parse_mtl_text(text: &str) -> HashMap<String, [f32; 4]> {
+    let mut map: HashMap<String, [f32; 4]> = HashMap::new();
+    let mut current: Option<String> = None;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        match parts.next() {
+            Some("newmtl") => {
+                current = parts.next().map(|s| s.to_string());
+                if let Some(name) = &current {
+                    map.entry(name.clone()).or_insert([1.0, 1.0, 1.0, 1.0]);
+                }
+            }
+            Some("Kd") => {
+                if let Some(name) = &current {
+                    let rgb: Vec<f32> = parts.take(3).filter_map(|t| t.parse().ok()).collect();
+                    if rgb.len() >= 3 {
+                        if let Some(entry) = map.get_mut(name) {
+                            entry[0] = rgb[0];
+                            entry[1] = rgb[1];
+                            entry[2] = rgb[2];
+                        }
+                    }
+                }
+            }
+            Some("d") => {
+                if let (Some(name), Some(a)) =
+                    (&current, parts.next().and_then(|t| t.parse::<f32>().ok()))
+                {
+                    if let Some(entry) = map.get_mut(name) {
+                        entry[3] = a;
+                    }
+                }
+            }
+            Some("Tr") => {
+                if let (Some(name), Some(t)) =
+                    (&current, parts.next().and_then(|t| t.parse::<f32>().ok()))
+                {
+                    if let Some(entry) = map.get_mut(name) {
+                        entry[3] = 1.0 - t;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    map
+}
+
 pub fn import_obj(path: &Path) -> Result<MeshData, AssetError> {
     let text = std::fs::read_to_string(path).map_err(io_err)?;
-    parse_obj_text(&text)
+    // Resolve `mtllib` libraries relative to the OBJ file; a missing
+    // library is not fatal (materials fall back to white).
+    let mut palette: HashMap<String, [f32; 4]> = HashMap::new();
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if let Some(rest) = line.strip_prefix("mtllib") {
+            let fname = rest.trim();
+            if !fname.is_empty() {
+                if let Ok(mtl) = std::fs::read_to_string(base.join(fname)) {
+                    palette.extend(parse_mtl_text(&mtl));
+                }
+            }
+        }
+    }
+    parse_obj_text_impl(&text, MAX_OBJ_ELEMENTS, &palette)
 }
 
 pub fn parse_glb(bytes: &[u8]) -> Result<GlbInfo, AssetError> {
@@ -3444,6 +3541,28 @@ mod tests {
         assert!(clip.samples.iter().map(|s| s.abs()).max().unwrap_or(0) > 8000);
 
         assert!(parse_audio_codec(b"garbage", "flac").is_err());
+    }
+
+    #[test]
+    fn obj_mtllib_usemtl_colors_faces() {
+        let dir = std::env::temp_dir().join(format!("ferrum_obj_mtl_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cube.mtl"), "newmtl Red\nKd 1.0 0.25 0.15\nd 0.5\n").unwrap();
+        let obj = "mtllib cube.mtl\n\
+                   v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n\
+                   v 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\n\
+                   f 1 2 3 4\n\
+                   usemtl Red\n\
+                   f 5 6 7 8\n";
+        let path = dir.join("cube.obj");
+        std::fs::write(&path, obj).unwrap();
+        let mesh = import_obj(&path).unwrap();
+        assert_eq!(mesh.materials, vec![[1.0, 1.0, 1.0, 1.0], [1.0, 0.25, 0.15, 0.5]]);
+        assert_eq!(mesh.corner_materials.len(), mesh.corners.len());
+        assert!(mesh.corner_materials[..6].iter().all(|m| *m == 0));
+        assert!(mesh.corner_materials[6..].iter().all(|m| *m == 1));
+        assert_eq!(mesh.diffuse, [1.0, 1.0, 1.0, 1.0]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

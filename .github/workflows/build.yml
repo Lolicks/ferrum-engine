@@ -3,10 +3,10 @@ name: build
 # Target platforms (spec §1): Windows DX12/DX11, iOS/iPadOS Metal, Null
 # headless. Non-target platforms are not built or tested here.
 #
-# Автоматические прогоны (push/pull_request/schedule) собирают ТОЛЬКО под
-# Windows (job `windows` + `lint`). Остальные платформы (linux/macos/ios/
-# android/wasm) запускаются лишь вручную через workflow_dispatch с
-# include_platform_jobs=true, пока владелец не включит их постоянно.
+# Автоматические прогоны (push/pull_request/schedule) собирают Windows
+# (job `windows` + `lint`) и проверяют tiers/MSRV на Linux (job `linux`).
+# Остальные платформы (macos/ios/android/wasm) запускаются лишь вручную
+# через workflow_dispatch с include_platform_jobs=true.
 
 on:
   push:
@@ -109,7 +109,8 @@ jobs:
 
   linux:
     name: linux (null backend, MSRV, tiers)
-    if: inputs.include_platform_jobs
+    # Runs on every push: tier rules + MSRV 1.85 are cheap and catch
+    # dependency/MSRV regressions immediately (local builds are not used).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
