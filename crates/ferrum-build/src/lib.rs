@@ -115,6 +115,7 @@ impl ProjectConfig {
             let value = value.trim().trim_matches('"');
             match key {
                 "name" => cfg.name = value.to_string(),
+                "target" if value.eq_ignore_ascii_case("auto") => cfg.target = host_target(),
                 "target" => cfg.target = value.to_string(),
                 "profile" => cfg.profile = BuildProfile::parse(value)?,
                 "assets" => cfg.assets_dir = root.join(value),
@@ -191,24 +192,7 @@ impl Platform {
 /// Pure build-plan construction (no execution): cargo build for the
 /// configured target/profile against the game manifest.
 pub fn plan_build(config: &ProjectConfig, manifest_path: &Path) -> Vec<BuildCommand> {
-    let mut args = vec![
-        "build".to_string(),
-        "--target".to_string(),
-        config.target.clone(),
-        "--manifest-path".to_string(),
-        manifest_path.display().to_string(),
-    ];
-    if config.profile != BuildProfile::Debug {
-        args.push("--release".to_string());
-    }
-    vec![BuildCommand {
-        program: "cargo".to_string(),
-        args,
-        cwd: manifest_path
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| PathBuf::from(".")),
-    }]
+    plan_platform_build(config, manifest_path, Platform::Desktop)
 }
 
 /// Build plan for a deployment [`Platform`] (still pure data — nothing
@@ -228,50 +212,34 @@ pub fn plan_platform_build(
 ) -> Vec<BuildCommand> {
     let cwd = manifest_path
         .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let release = config.profile != BuildProfile::Debug;
-    let with_release = |args: &mut Vec<String>| {
-        if release {
-            args.push("--release".to_string());
-        }
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let manifest_name = manifest_path
+        .file_name()
+        .unwrap_or(manifest_path.as_os_str());
+    let target = match platform {
+        Platform::Desktop => &config.target,
+        _ => platform.target_triple(),
     };
-    match platform {
-        Platform::Desktop => plan_build(config, manifest_path),
-        Platform::WebAssembly | Platform::Ios => {
-            let mut args = vec![
-                "build".to_string(),
-                "--target".to_string(),
-                platform.target_triple().to_string(),
-                "--manifest-path".to_string(),
-                manifest_path.display().to_string(),
-            ];
-            with_release(&mut args);
-            vec![BuildCommand {
-                program: "cargo".to_string(),
-                args,
-                cwd,
-            }]
-        }
-        Platform::Android => {
-            let mut args = vec![
-                "ndk".to_string(),
-                "-t".to_string(),
-                platform.target_triple().to_string(),
-                "build".to_string(),
-                "--target".to_string(),
-                platform.target_triple().to_string(),
-                "--manifest-path".to_string(),
-                manifest_path.display().to_string(),
-            ];
-            with_release(&mut args);
-            vec![BuildCommand {
-                program: "cargo".to_string(),
-                args,
-                cwd,
-            }]
-        }
+    let mut args = Vec::new();
+    if platform == Platform::Android {
+        args.extend(["ndk".into(), "-t".into(), target.into()]);
     }
+    args.extend([
+        "build".into(),
+        "--target".into(),
+        target.into(),
+        "--manifest-path".into(),
+        manifest_name.to_string_lossy().into_owned(),
+    ]);
+    if config.profile != BuildProfile::Debug {
+        args.push("--release".into());
+    }
+    vec![BuildCommand {
+        program: "cargo".into(),
+        args,
+        cwd: cwd.to_path_buf(),
+    }]
 }
 
 #[derive(Debug, Default, Clone)]
@@ -395,6 +363,25 @@ mod tests {
             !plan_build(&dbg, &root.join("Cargo.toml"))[0]
                 .to_shell_string()
                 .contains("--release")
+        );
+    }
+
+    #[test]
+    fn build_plan_resolves_relative_manifest_from_its_working_directory() {
+        let root = Path::new("games/my game");
+        let config = ProjectConfig::parse_toml("[platform]\ntarget = \"auto\"", root).unwrap();
+        assert_eq!(config.target, host_target());
+
+        let commands = plan_build(&config, &root.join("Cargo.toml"));
+        assert_eq!(commands[0].cwd, root);
+        assert!(
+            commands[0]
+                .args
+                .ends_with(&["--manifest-path".into(), "Cargo.toml".into()])
+        );
+        assert_eq!(
+            plan_build(&config, Path::new("Cargo.toml"))[0].cwd,
+            Path::new(".")
         );
     }
 

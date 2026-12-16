@@ -42,8 +42,12 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Build backends (release)
         run: cargo build --release -p ferrum-backend-null -p ferrum-backend-dx11 -p ferrum-backend-dx12
+      - name: Build null backend for runtime tests
+        run: cargo build --locked -p ferrum-backend-null
       - name: Test workspace
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
+      - name: Build scene editor
+        run: cargo build --locked --manifest-path examples/editor-gui/Cargo.toml
       - name: Test example game (Level 3 standalone workspace)
         run: cargo test --manifest-path games/example-game/Cargo.toml
       - name: "Run headless demos (§22: 2D / 3D / netplay / particles, assertion-gated)"
@@ -79,6 +83,7 @@ jobs:
             target/release/ferrum-demo-2d-particles.exe
             target/release/ferrum-example-headless.exe
             target/release/ferrum-demo-gpu.exe
+            examples/editor-gui/target/debug/ferrum-editor-gui.exe
             games/simple-2d/target/release/simple-2d-game.exe
             games/simple-3d/target/release/simple-3d-game.exe
           if-no-files-found: warn

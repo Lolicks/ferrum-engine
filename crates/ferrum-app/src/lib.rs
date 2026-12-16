@@ -276,8 +276,8 @@ pub struct Frame<'a> {
     /// CPU software renderer, created once per run and resized only when
     /// the viewport changes: draw here in Software mode (or headless).
     pub software: &'a mut SoftwareRenderer,
-    /// Keyboard/mouse/gamepad state for this frame (edges already
-    /// cleared; window events were applied before the callback).
+    /// Input state for this frame. Key and button edges and wheel deltas
+    /// include events received since the previous callback.
     pub input: &'a InputState,
     /// Set when the game draws through the GPU backend this frame; the
     /// app then does not present the software frame on top.
@@ -415,6 +415,7 @@ impl App {
         if self.config.headless {
             return self.run_headless();
         }
+        renderer_from_env()?;
         let event_loop = EventLoop::new()?;
         event_loop.run_app(&mut self)?;
         self.finish()
@@ -422,6 +423,8 @@ impl App {
 
     /// Run without a window: the null backend drives the frame loop.
     pub fn run_headless(mut self) -> Result<Option<RunSummary>, Box<dyn std::error::Error>> {
+        renderer_from_env()?;
+        self.config.headless = true;
         self.setup_headless()?;
         let target = self.config.target_frames;
         loop {
@@ -445,10 +448,14 @@ impl App {
 
     fn finish(mut self) -> Result<Option<RunSummary>, Box<dyn std::error::Error>> {
         let kind = self.backend.as_ref().map(|b| b.info().kind).unwrap_or(0);
+        let renderer = match self.effective_renderer() {
+            RendererChoice::Auto if self.backend.is_some() => RendererChoice::Gpu,
+            renderer => renderer,
+        };
         self.summary = Some(RunSummary {
             frames: self.frames,
             backend_kind: kind,
-            renderer: self.effective_renderer(),
+            renderer,
             elapsed: self.started.elapsed(),
             metrics: self.metrics,
         });
@@ -487,7 +494,9 @@ impl App {
     ///   (to present the framebuffer); without one the app runs fully on
     ///   the CPU with no backend at all.
     fn select(&self) -> Result<Option<LoadedBackend>, String> {
-        let kinds: Vec<u32> = if self.software_mode() {
+        let kinds: Vec<u32> = if self.config.headless {
+            vec![KIND_NULL]
+        } else if self.software_mode() {
             if !self.config.backends.is_empty() {
                 self.config.backends.clone()
             } else {
@@ -495,11 +504,6 @@ impl App {
             }
         } else if !self.config.backends.is_empty() {
             self.config.backends.clone()
-        } else if self.config.headless {
-            // Headless runs have no window/surface: the null backend is
-            // the only one that can create an offscreen surface, so it
-            // must win over GPU backends that may also be present.
-            vec![KIND_NULL]
         } else {
             preferred_kinds()
         };
@@ -522,6 +526,15 @@ impl App {
                 .create_surface(&desc)
                 .map_err(|e| format!("create_surface failed: {e:?}"))?;
             self.surface = surface;
+            if !self.software_mode() {
+                let handle = backend.try_clone().map_err(|e| e.to_string())?;
+                self.presenter = Some(Presenter::Gpu(GpuPresenter::new(
+                    handle,
+                    surface,
+                    self.config.width,
+                    self.config.height,
+                )?));
+            }
         }
         self.viewport = (self.config.width.max(1), self.config.height.max(1));
         self.backend = backend;
@@ -530,6 +543,7 @@ impl App {
 
     fn setup_window(&mut self, event_loop: &ActiveEventLoop, window: Window) {
         let info = info_for_window(&window);
+        self.dpi = window.scale_factor() as f32;
         if info.width > 0 && info.height > 0 {
             self.viewport = (info.width, info.height);
         }
@@ -609,8 +623,7 @@ impl App {
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
         self.sync_software_size();
-        // Edges (just pressed/released) live for exactly one frame.
-        self.input.begin_frame();
+        self.gpu_drawn = false;
         let frame_start = Instant::now();
         let backend = self.backend.as_ref();
         let mut frame = Frame {
@@ -626,9 +639,11 @@ impl App {
             input: &self.input,
             gpu_drawn: &mut self.gpu_drawn,
         };
-        if let Err(message) = (self.on_frame)(&mut frame) {
-            return Err(message.into());
-        }
+        let result = (self.on_frame)(&mut frame);
+        // Consume events only after the callback has seen them. Winit
+        // delivers them between redraws, not inside the frame callback.
+        self.input.begin_frame();
+        result?;
         // A game that drew through the GPU backend owns the frame; otherwise
         // (a pure software renderer) the app presents the software image.
         if !self.gpu_drawn {
@@ -755,6 +770,31 @@ impl ApplicationHandler for App {
 mod tests {
     use super::*;
 
+    // The null DLL stores frame state and statistics at module scope.
+    static NULL_BACKEND_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn frame_consumes_input_edges_and_resets_gpu_draw_flag() {
+        let mut app = App::new(AppConfig::new("frame-test", 1, 1), |frame| {
+            assert!(!*frame.gpu_drawn);
+            assert!(frame.input.key_down(KeyCode::KeyW));
+            assert_eq!(
+                frame.input.key_just_pressed(KeyCode::KeyW),
+                frame.index == 0
+            );
+            assert_eq!(
+                frame.input.mouse_wheel().1,
+                if frame.index == 0 { 1.0 } else { 0.0 }
+            );
+            *frame.gpu_drawn = true;
+            Ok(())
+        });
+        app.input.on_key_event(KeyCode::KeyW, true);
+        app.input.on_mouse_wheel(0.0, 1.0);
+        app.step().unwrap();
+        app.step().unwrap();
+    }
+
     #[test]
     fn frame_metrics_average_and_counters() {
         let mut m = FrameMetrics::default();
@@ -848,11 +888,11 @@ mod tests {
             eprintln!("skipping: null backend not built");
             return;
         }
-        let mut config = AppConfig::new("present-test", 32, 24)
+        let _backend_guard = NULL_BACKEND_TEST.lock().unwrap();
+        let config = AppConfig::new("present-test", 32, 24)
             .with_frames(2)
             .headless()
             .with_gpu_renderer();
-        config.backends = vec![ferrum_facade::KIND_NULL];
         let app = App::new(config, |frame| {
             frame.software.clear([200, 100, 50, 255]);
             Ok(())
@@ -860,6 +900,7 @@ mod tests {
         let summary = app.run_headless().expect("run").expect("summary");
         assert_eq!(summary.frames, 2);
         assert_eq!(summary.renderer, RendererChoice::Gpu);
+        assert_eq!(summary.metrics.draw_calls, 2);
     }
 
     #[test]
@@ -870,7 +911,8 @@ mod tests {
         }
         let config = AppConfig::new("headless-test", 64, 64)
             .with_frames(3)
-            .headless();
+            .with_backend_kind(KIND_DX11);
+        let _backend_guard = NULL_BACKEND_TEST.lock().unwrap();
         let clears = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let counter = clears.clone();
         let app = App::new(config, move |frame| {
@@ -897,6 +939,7 @@ mod tests {
             eprintln!("skipping: null backend not built");
             return;
         }
+        let _backend_guard = NULL_BACKEND_TEST.lock().unwrap();
         let config = AppConfig::new("software-test", 64, 48)
             .with_frames(3)
             .with_software_renderer()
@@ -968,11 +1011,11 @@ mod tests {
     fn backend_selection_error_is_reported() {
         // An impossible backend kind in a missing directory forces the
         // load-failure path without needing any built cdylib.
-        let mut config = AppConfig::new("fail", 64, 64).with_frames(5).headless();
+        let mut config = AppConfig::new("fail", 64, 64).with_frames(5);
         config.backends = vec![u32::MAX];
         config.backend_dirs = vec!["definitely/missing/dir".into()];
         let app = App::new(config, |_| Ok(()));
-        let err = app.run_headless().expect_err("missing backend must fail");
+        let err = app.select().err().expect("missing backend must fail");
         assert!(
             err.to_string().contains("backend selection failed"),
             "{err}"
@@ -1000,6 +1043,7 @@ mod tests {
             eprintln!("skipping: null backend not built");
             return;
         }
+        let _backend_guard = NULL_BACKEND_TEST.lock().unwrap();
         let config = AppConfig::new("fail", 64, 64).with_frames(5).headless();
         let app = App::new(config, |_| Err("boom".into()));
         let err = app
