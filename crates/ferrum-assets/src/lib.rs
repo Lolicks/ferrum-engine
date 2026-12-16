@@ -1548,15 +1548,13 @@ fn fbx_resolve_attr_map<'a>(
                 return FbxAttrMap::Direct;
             }
         }
-        (Some("ByPolygonVertex"), _) => {
-            if array_len >= total_poly_vertices && total_poly_vertices > 0 {
-                return FbxAttrMap::Direct;
-            }
+        (Some("ByPolygonVertex"), _)
+            if array_len >= total_poly_vertices && total_poly_vertices > 0 =>
+        {
+            return FbxAttrMap::Direct;
         }
-        (Some("ByVertex"), _) => {
-            if array_len == positions_len && positions_len > 0 {
-                return FbxAttrMap::ByVertex;
-            }
+        (Some("ByVertex"), _) if array_len == positions_len && positions_len > 0 => {
+            return FbxAttrMap::ByVertex;
         }
         _ => {}
     }
@@ -3790,11 +3788,12 @@ mod tests {
 
     #[test]
     fn unsupported_formats_are_honest_errors() {
-        // glTF text manifests stay unsupported (convert to .glb); every
-        // other former-unsupported format now decodes (or honestly
-        // reports Io/Decode) instead of UnsupportedFormat.
-        let match_err = import_asset(Path::new("x.gltf"));
-        assert!(matches!(match_err, Err(AssetError::UnsupportedFormat(_))));
+        // Text glTF manifests are imported now (see
+        // `gltf_text_imports_external_bin`); missing files of every
+        // supported format honestly report Io instead of
+        // UnsupportedFormat.
+        let match_err = import_asset(Path::new("does-not-exist.gltf"));
+        assert!(matches!(match_err, Err(AssetError::Io(_))));
         assert!(matches!(
             import_asset(Path::new("does-not-exist.fbx")),
             Err(AssetError::Io(_))
