@@ -127,6 +127,45 @@ fn renderer_for_backend_value(value: &str) -> Result<Option<RendererChoice>, Str
     }
 }
 
+/// Clamp a render scale into the supported range (NaN/inf -> 1.0).
+pub fn clamp_render_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(0.25, 1.0)
+    } else {
+        1.0
+    }
+}
+
+/// Parse a render-scale value (`FERRUM_RENDER_SCALE`, builder config):
+/// finite floats only, clamped to `0.25..=1.0` via [`clamp_render_scale`].
+pub fn parse_render_scale(value: &str) -> Option<f32> {
+    value
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(clamp_render_scale)
+}
+
+/// Render scale requested through `FERRUM_RENDER_SCALE` (wins over
+/// [`AppConfig::render_scale`], like the backend env var wins over
+/// the configured renderer). Invalid values are ignored (None).
+pub fn render_scale_from_env() -> Option<f32> {
+    std::env::var("FERRUM_RENDER_SCALE")
+        .ok()
+        .and_then(|v| parse_render_scale(&v))
+}
+
+/// Internal software-framebuffer size for a surface size and scale:
+/// the weak-laptop lever — render less, present scaled up.
+pub fn scaled_size(width: u32, height: u32, scale: f32) -> (u32, u32) {
+    let s = clamp_render_scale(scale);
+    (
+        ((width as f32 * s).round() as u32).max(1),
+        ((height as f32 * s).round() as u32).max(1),
+    )
+}
+
 /// Parse `--frames=N` or `FERRUM_GAME_FRAMES` (0 = unlimited).
 pub fn parse_target_frames() -> u32 {
     if let Ok(v) = std::env::var("FERRUM_GAME_FRAMES") {
@@ -167,6 +206,11 @@ pub struct AppConfig {
     pub fixed_dt: f32,
     /// Create the window borderless-fullscreen.
     pub fullscreen: bool,
+    /// Internal render scale for the software renderer (1.0 = native
+    /// resolution). Lower values render fewer pixels and present
+    /// scaled up — the main lever on weak hardware. Clamped to
+    /// `0.25..=1.0`; `FERRUM_RENDER_SCALE` wins when set.
+    pub render_scale: f32,
 }
 
 impl Default for AppConfig {
@@ -183,6 +227,7 @@ impl Default for AppConfig {
             timeout: Duration::from_secs(30),
             fixed_dt: 0.0,
             fullscreen: false,
+            render_scale: 1.0,
         }
     }
 }
@@ -243,6 +288,14 @@ impl AppConfig {
     /// Create the window borderless-fullscreen.
     pub fn with_fullscreen(mut self, fullscreen: bool) -> Self {
         self.fullscreen = fullscreen;
+        self
+    }
+
+    /// Internal render scale for the software renderer (clamped to
+    /// `0.25..=1.0`): lower values trade sharpness for frame rate on
+    /// weak hardware. `FERRUM_RENDER_SCALE` overrides this.
+    pub fn with_render_scale(mut self, scale: f32) -> Self {
+        self.render_scale = scale;
         self
     }
 }
@@ -427,6 +480,7 @@ pub struct App {
     /// through the backend). If not, the software frame is presented.
     gpu_drawn: bool,
     fixed: FixedAccumulator,
+    render_scale: f32,
     cursor_visible_req: Option<bool>,
     cursor_grabbed_req: Option<bool>,
 }
@@ -436,7 +490,9 @@ impl App {
     where
         F: FnMut(&mut Frame<'_>) -> Result<(), String> + Send + 'static,
     {
-        let (sw, sh) = (config.width.max(1), config.height.max(1));
+        let render_scale =
+            render_scale_from_env().unwrap_or_else(|| clamp_render_scale(config.render_scale));
+        let (sw, sh) = scaled_size(config.width.max(1), config.height.max(1), render_scale);
         let software = SoftwareRenderer::new(sw, sh);
         let fixed = FixedAccumulator::new(config.fixed_dt);
         Self {
@@ -461,6 +517,7 @@ impl App {
             dpi: 1.0,
             gpu_drawn: false,
             fixed,
+            render_scale,
             cursor_visible_req: None,
             cursor_grabbed_req: None,
         }
@@ -689,7 +746,11 @@ impl App {
     /// Keep the software renderer at the viewport size: resize (which
     /// reuses the framebuffer allocation) only when it really changed.
     fn sync_software_size(&mut self) {
-        let size = (self.viewport.0.max(1), self.viewport.1.max(1));
+        let size = scaled_size(
+            self.viewport.0.max(1),
+            self.viewport.1.max(1),
+            self.render_scale,
+        );
         if size != self.software_size {
             self.software.resize(size.0, size.1);
             self.software_size = size;
@@ -748,7 +809,7 @@ impl App {
         // (a pure software renderer) the app presents the software image.
         if !self.gpu_drawn {
             if let Some(presenter) = &mut self.presenter {
-                if let Err(e) = presenter.present(&self.software) {
+                if let Err(e) = presenter.present(&self.software, self.viewport) {
                     self.failure = Some(format!("present failed: {e}"));
                     return Err(e.into());
                 }
@@ -933,6 +994,25 @@ mod tests {
         app.step().unwrap();
         assert!(app.cursor_visible_req.is_none());
         assert!(app.cursor_grabbed_req.is_none());
+    }
+
+    #[test]
+    fn render_scale_clamps_parses_and_scales() {
+        assert_eq!(clamp_render_scale(0.1), 0.25);
+        assert_eq!(clamp_render_scale(2.0), 1.0);
+        assert_eq!(clamp_render_scale(f32::NAN), 1.0);
+        assert_eq!(clamp_render_scale(f32::INFINITY), 1.0);
+        assert_eq!(parse_render_scale("0.5"), Some(0.5));
+        assert_eq!(parse_render_scale(" 0.75 "), Some(0.75));
+        assert_eq!(parse_render_scale("2"), Some(1.0));
+        assert_eq!(parse_render_scale("abc"), None);
+        assert_eq!(scaled_size(1920, 1080, 0.5), (960, 540));
+        assert_eq!(scaled_size(1919, 1079, 0.5), (960, 540));
+        assert_eq!(scaled_size(800, 600, 0.0), (200, 150));
+        assert_eq!(scaled_size(1, 1, 0.25), (1, 1));
+        let config = AppConfig::new("demo", 320, 240).with_render_scale(0.6);
+        assert_eq!(config.render_scale, 0.6);
+        assert_eq!(AppConfig::default().render_scale, 1.0);
     }
 
     #[test]

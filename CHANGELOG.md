@@ -56,6 +56,11 @@ breaking changes в публичном API Core — только в major-вер
 
 ### Fixed
 
+- `ferrum-app`: внутренний render-scale software-рендера
+  (`with_render_scale`, env `FERRUM_RENDER_SCALE`, кламп 0.25–1.0):
+  рендер в меньшем разрешении с растяжением при презентации
+  (GDI StretchDIBits в COLORONCOLOR, GPU-quad на размер окна) —
+  главный рычаг FPS на слабом железе.
 - `ferrum-render` (software, слабые машины без GPU): теневой проход
   `draw_mesh_shadowed` больше не клонирует вершинный буфер на каждую
   группу/кадр (subset-индексы в том же растеризаторе), одноцветные

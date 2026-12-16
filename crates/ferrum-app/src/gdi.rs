@@ -27,6 +27,8 @@ impl GdiPresenter {
             // SAFETY: HWND приходит из winit как валидный handle живого окна;
             // GetDC для окна клиентской области не владеет ресурсом окна.
             let dc = unsafe { GetDC(hwnd) };
+            // Fast scaling mode for StretchDIBits (render-scale path).
+            let _ = unsafe { SetStretchBltMode(dc, 0x0003) }; // COLORONCOLOR
             Self {
                 hwnd,
                 dc,
@@ -48,10 +50,19 @@ impl GdiPresenter {
     /// Blit the software framebuffer into the window. The staging buffer
     /// and DIB header are reused between calls: no per-frame allocation
     /// after the first frame at a given size.
-    pub fn present(&mut self, software: &ferrum_render::SoftwareRenderer) -> bool {
+    pub fn present(
+        &mut self,
+        software: &ferrum_render::SoftwareRenderer,
+        dst_size: (u32, u32),
+    ) -> bool {
         #[cfg(windows)]
         {
             let (w, h) = (software.width(), software.height());
+            let (dst_w, dst_h) = if dst_size == (0, 0) {
+                (w, h)
+            } else {
+                (dst_size.0.max(1), dst_size.1.max(1))
+            };
             if w == 0 || h == 0 || self.dc == 0 {
                 return false;
             }
@@ -83,8 +94,8 @@ impl GdiPresenter {
                     self.dc,
                     0,
                     0,
-                    w as i32,
-                    h as i32,
+                    dst_w as i32,
+                    dst_h as i32,
                     0,
                     0,
                     w as i32,
@@ -99,7 +110,7 @@ impl GdiPresenter {
         }
         #[cfg(not(windows))]
         {
-            let _ = software;
+            let _ = (software, dst_size);
             false
         }
     }
@@ -156,6 +167,7 @@ struct BitmapInfoHeader {
 unsafe extern "system" {
     fn GetDC(hwnd: isize) -> isize;
     fn ReleaseDC(hwnd: isize, dc: isize) -> i32;
+    fn SetStretchBltMode(dc: isize, mode: i32) -> i32;
 }
 
 #[cfg(windows)]
