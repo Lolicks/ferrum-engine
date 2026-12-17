@@ -113,6 +113,8 @@ pub struct Scene {
     display_ps: ID3D11PixelShader,
     frame: ID3D11Buffer,
     object: ID3D11Buffer,
+    front_to_back: bool,
+    opaque_order: Vec<(f32, usize)>,
     raster: ID3D11RasterizerState,
     linear: ID3D11SamplerState,
     compare: ID3D11SamplerState,
@@ -257,7 +259,44 @@ fn visible(d: &Draw<'_>, vp: &Matrix) -> bool {
     }
     false
 }
+// The input index makes equal depth keys stable even with an in-place sort.
+fn sort_opaque(order: &mut [(f32, usize)]) {
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+}
+
+#[test]
+fn opaque_sort_preserves_depth_ties() {
+    let mut order = [(0.8, 0), (0.3, 1), (0.8, 2), (0.1, 3), (0.3, 4)];
+    sort_opaque(&mut order);
+    assert_eq!(order.map(|entry| entry.1), [3, 1, 4, 0, 2]);
+}
+
 impl Scene {
+    /// Enable approximate front-to-back ordering for opaque camera draws.
+    /// Leave disabled for coplanar overlays that rely on submission order.
+    /// The scratch buffer grows only when the visible draw count increases.
+    pub fn set_front_to_back(&mut self, enabled: bool) {
+        self.front_to_back = enabled;
+    }
+
+    fn prepare_opaque(&mut self, draws: &[Draw<'_>], vp: &Matrix, stats: &mut Stats) {
+        self.opaque_order.clear();
+        for (index, d) in draws.iter().enumerate() {
+            if !visible(d, vp) {
+                stats.culled += 1;
+                continue;
+            }
+            let mut center = [1.; 4];
+            for (k, x) in center[..3].iter_mut().enumerate() {
+                *x = 0.5 * (d.mesh.min[k] + d.mesh.max[k]);
+            }
+            let [_, _, z, w] = project(vp, project(&d.object.model, center));
+            let depth = if w > 0. { (z / w).clamp(0., 1.) } else { 0. };
+            self.opaque_order.push((depth.abs(), index));
+        }
+        sort_opaque(&mut self.opaque_order);
+    }
+
     /// Offscreen SM4 reference device for CI. Never chosen automatically on hardware.
     pub fn warp(w: u32, h: u32, res: u32) -> Result<Self> {
         Self::new(None, w, h, res)
@@ -402,6 +441,8 @@ impl Scene {
                 mesh_ps,
                 light_ps,
                 display_ps,
+                front_to_back: false,
+                opaque_order: Vec::new(),
                 raster: raster.unwrap(),
                 layout: layout.unwrap(),
                 linear: sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR)?,
@@ -477,11 +518,19 @@ impl Scene {
     }
     fn geometry(&self, draws: &[Draw<'_>], vp: &Matrix, shadow: bool, stats: &mut Stats) {
         let c = &self.ctx;
-        for d in draws {
+        let sorted = !shadow && self.front_to_back;
+        let count = if sorted {
+            self.opaque_order.len()
+        } else {
+            draws.len()
+        };
+        for i in 0..count {
+            let index = if sorted { self.opaque_order[i].1 } else { i };
+            let d = &draws[index];
             if shadow && !d.casts_shadow {
                 continue;
             }
-            if !visible(d, vp) {
+            if !sorted && !visible(d, vp) {
                 if !shadow {
                     stats.culled += 1;
                 }
@@ -543,6 +592,9 @@ impl Scene {
             self.contact = Some(color(&self.dev, aw, ah, DXGI_FORMAT_R16G16_FLOAT)?);
         }
         let mut stats = Stats::default();
+        if self.front_to_back {
+            self.prepare_opaque(draws, &f.camera, &mut stats);
+        }
         f.size = [
             1. / self.width as f32,
             1. / self.height as f32,
@@ -721,6 +773,7 @@ fn warp_indexed_and_culled() {
         ao_radius: 0.5,
         ao_strength: 2.,
     };
+    s.set_front_to_back(true);
     let list = std::slice::from_ref(&draw);
     let reference = s.pixels().unwrap();
     let enhanced = s.render_with(frame, list, 4, quality).unwrap();
