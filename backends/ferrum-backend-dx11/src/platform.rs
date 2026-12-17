@@ -587,7 +587,7 @@ mod imp {
         }
     }
 
-    fn compile_hlsl(
+    pub(crate) fn compile_hlsl(
         src: &str,
         entry: &'static [u8],
         target: &'static [u8],
