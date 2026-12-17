@@ -64,7 +64,6 @@ pub struct Environment {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
 struct Uniforms {
     frame: Frame,
     near: Matrix,
@@ -145,6 +144,7 @@ pub struct Scene {
     layout: ID3D11InputLayout,
     mesh_vs: ID3D11VertexShader,
     depth_vs: ID3D11VertexShader,
+    restore_ps: ID3D11PixelShader,
     screen_vs: ID3D11VertexShader,
     mesh_ps: ID3D11PixelShader,
     light_ps: ID3D11PixelShader,
@@ -487,6 +487,7 @@ impl Scene {
                 object: buffer::<Object>(&dev, D3D11_BIND_CONSTANT_BUFFER, None)?,
                 mesh_vs,
                 depth_vs,
+                restore_ps: ps(b"RestoreDepthPS\0")?,
                 screen_vs,
                 mesh_ps,
                 light_ps,
@@ -625,11 +626,18 @@ impl Scene {
                     c.ClearDepthStencilView(view, D3D11_CLEAR_DEPTH.0 as u32, 1., 0);
                     self.geometry(draws, vp, Pass::Stationary, stats);
                 }
-                c.OMSetRenderTargets(None, None);
-                // Discard the previous frame's dynamic depths before restoring the static layer.
-                c.ClearDepthStencilView(&target.view, D3D11_CLEAR_DEPTH.0 as u32, 1., 0);
-                c.CopySubresourceRegion(&target.texture, 0, 0, 0, 0, &cache.map.texture, 0, None);
+                // Feature level 10 cannot use a depth-stencil surface as a copy destination.
                 c.OMSetRenderTargets(None, &target.view);
+                c.ClearDepthStencilView(&target.view, D3D11_CLEAR_DEPTH.0 as u32, 1., 0);
+                c.IASetInputLayout(None);
+                c.VSSetShader(&self.screen_vs, None);
+                c.PSSetShader(&self.restore_ps, None);
+                c.PSSetShaderResources(0, Some(&[Some(cache.map.srv.clone())]));
+                c.Draw(3, 0);
+                c.PSSetShaderResources(0, Some(&[None]));
+                c.PSSetShader(None, None);
+                c.VSSetShader(&self.depth_vs, None);
+                c.IASetInputLayout(&self.layout);
                 self.geometry(draws, vp, Pass::Moving, stats);
             } else {
                 c.OMSetRenderTargets(None, &target.view);
@@ -748,7 +756,7 @@ impl Scene {
             1. / self.res as f32,
             mode.clamp(1, 4) as f32,
         ];
-        let uniforms = Uniforms {
+        let mut uniforms = Uniforms {
             frame: f,
             near: cascade.map_or(f.sun_camera, |s| s.camera),
             environment: [
@@ -771,6 +779,7 @@ impl Scene {
                 let ptr = std::ptr::from_ref(data).cast();
                 c.UpdateSubresource(&self.frame, 0, None, ptr, 0, 0);
             };
+            update(&uniforms);
             c.VSSetConstantBuffers(0, Some(&buffers));
             c.PSSetConstantBuffers(0, Some(&buffers));
             c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -780,19 +789,15 @@ impl Scene {
                 self.viewport(self.res, self.res);
                 c.VSSetShader(&self.depth_vs, None);
                 c.PSSetShader(None, None);
-                // Only the light projection is an input to the shadow pass.
-                let mut light = uniforms;
-                light.frame.camera = f.sun_camera;
-                update(&light);
                 self.sun_pass(0, far_dirty, draws, &f.sun_camera, &mut stats);
                 if let Some(split) = cascade {
-                    light.frame.camera = split.camera;
-                    light.frame.sun_camera = split.camera;
-                    update(&light);
+                    uniforms.frame.sun_camera = split.camera;
+                    update(&uniforms);
                     self.sun_pass(1, near_dirty, draws, &split.camera, &mut stats);
+                    uniforms.frame.sun_camera = f.sun_camera;
+                    update(&uniforms);
                 }
             }
-            update(&uniforms);
             self.viewport(self.width, self.height);
             c.OMSetRenderTargets(
                 Some(&[
