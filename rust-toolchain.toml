@@ -1,5 +1,0 @@
-# Nightly запрещён в основных крейтах (ADR-0001). Пин на 1.85 здесь НЕ ставим:
-# MSRV проверяется отдельным CI-job `cargo +1.85 check` (ADR-0002).
-[toolchain]
-channel = "stable"
-profile = "minimal"

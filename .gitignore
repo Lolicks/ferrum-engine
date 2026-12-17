@@ -1,4 +1,0 @@
-target/
-*.log
-# Demo output (ferrum-demo-software-render writes a PPM frame).
-*.ppm

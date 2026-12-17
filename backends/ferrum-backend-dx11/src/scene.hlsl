@@ -228,9 +228,9 @@ float4 DisplayPS(Quad q):SV_Target {
         c=(lum(bb)<lo||lum(bb)>hi)?aa:bb;
     }
     float2 r=px*3.5;
-    float3 glow=max(0,tap(uv+r)-0.75)+max(0,tap(uv-r)-0.75)
-        +max(0,tap(uv+float2(r.x,-r.y))-0.75)+max(0,tap(uv+float2(-r.x,r.y))-0.75);
-    c+=0.11*glow;
+    float3 glow=max(0,tap(uv+float2(r.x,0))-0.75)+max(0,tap(uv-float2(r.x,0))-0.75)
+        +max(0,tap(uv+float2(0,r.y))-0.75)+max(0,tap(uv-float2(0,r.y))-0.75);
+    c+=0.22*glow;
     c=c*(1+0.24*c)/(1+0.38*c);
     return float4(c*(1.1-0.56*dot(uv-0.5,uv-0.5)),1);
 }

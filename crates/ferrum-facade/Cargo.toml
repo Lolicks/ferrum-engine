@@ -1,8 +1,0 @@
-[package]
-name = "ferrum-facade"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-description = "Stable C-ABI facade between ferrum-engine and graphics backends."
-
-[dependencies]

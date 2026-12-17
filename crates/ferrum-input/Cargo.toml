@@ -1,9 +1,0 @@
-[package]
-name = "ferrum-input"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-description = "Unified input mapping and state (keyboard/mouse/touch, contexts, deadzones) for Ferrum (Level 1)."
-
-[dependencies]
-winit = "0.30"

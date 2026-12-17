@@ -1,8 +1,0 @@
-[package]
-name = "ferrum-shader"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-description = "Shader system: HLSL/GLSL preprocessing (#include), permutation cache, reflection of cbuffer layouts (Level 1)."
-
-[dependencies]
