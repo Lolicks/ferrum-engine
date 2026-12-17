@@ -179,7 +179,10 @@ mod tests {
         a.0.optional_dependencies = &["b"];
         b.0.optional_dependencies = &["a"];
         let mut host = ExtensionBuilder::default().with(b).with(a).build().unwrap();
-        assert!(host.register_extension_owned(probe("a", &[], &log)).is_err());
+        assert!(
+            host.register_extension_owned(probe("a", &[], &log))
+                .is_err()
+        );
         host.unregister_extension("b").unwrap();
         drop(host);
         assert_eq!(*log.lock().unwrap(), ["b", "a", "-b", "-a"]);
