@@ -626,7 +626,9 @@ impl Scene {
                     self.geometry(draws, vp, Pass::Stationary, stats);
                 }
                 c.OMSetRenderTargets(None, None);
-                c.CopyResource(&target.texture, &cache.map.texture);
+                // Discard the previous frame's dynamic depths before restoring the static layer.
+                c.ClearDepthStencilView(&target.view, D3D11_CLEAR_DEPTH.0 as u32, 1., 0);
+                c.CopySubresourceRegion(&target.texture, 0, 0, 0, 0, &cache.map.texture, 0, None);
                 c.OMSetRenderTargets(None, &target.view);
                 self.geometry(draws, vp, Pass::Moving, stats);
             } else {
