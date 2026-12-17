@@ -1,0 +1,46 @@
+name: Windows starter
+on:
+  push:
+    branches: [starter/windows-mvp]
+permissions:
+  contents: read
+jobs:
+  starter:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate and build starter
+        shell: pwsh
+        run: |
+          cargo run --locked -p ferrum-build -- new MyGame --name MyGame --template 3d --engine 6a0ebce5e124fd94cec38a94cc8a414d95b0cd8e
+          if ($LASTEXITCODE) { throw 'generation failed' }
+          Set-Location MyGame
+          (Get-Content Cargo.toml -Raw).Replace('tag = "', 'rev = "').Replace('lto = "fat"', 'lto = false').Replace('codegen-units = 1','codegen-units = 16') | Set-Content Cargo.toml
+          cargo build --release --target-dir ../out
+          if ($LASTEXITCODE) { throw 'build failed' }
+          Copy-Item ../out/release/*.exe .
+          Get-ChildItem *.exe -ErrorAction Stop
+          New-Item -ItemType Directory -Force .github/workflows
+          @'
+          name: Build MyGame
+          on: [push, workflow_dispatch]
+          permissions:
+            contents: read
+          jobs:
+            windows:
+              runs-on: windows-latest
+              steps:
+                - uses: actions/checkout@v4
+                - run: cargo build --locked --release
+                - uses: actions/upload-artifact@v4
+                  with:
+                    name: MyGame
+                    path: |
+                      target/release/*.exe
+                      assets/**
+          '@ | Set-Content .github/workflows/game.yml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyGame-Windows
+          path: MyGame/
+          include-hidden-files: true
