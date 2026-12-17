@@ -477,6 +477,116 @@ mod imp {
         assert!(compile_hlsl(src, b"PSMain\0", b"ps_4_0\0").is_ok());
     }
 
+    // Exercise the real SM4 segment test and material shader on a WARP device.
+    // A neutral relief sample isolates geometric visibility from texture filtering.
+    #[test]
+    fn moving_light_releases_sphere_and_wall_shadows() {
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+
+        let src = include_str!("../../../crates/ferrum-render/src/dynamic.hlsl");
+        let mut shader = src.replace(
+            "relief.Sample(surfaceSampler, f.xy * 1.7)",
+            "float4(128.0 / 255.0, 128.0 / 255.0, 1, 1)",
+        );
+        assert_ne!(shader, src);
+        shader.push_str(
+            r#"
+    float4 ProbeVS(uint id : SV_VertexID) : SV_Position {
+        return float4(id == 1 ? 3 : -1, id == 2 ? -3 : 1, 0, 1);
+    }
+    float4 ProbePS(float4 pos : SV_Position) : SV_Target {
+        Frame f;
+        f.clip = pos;
+        f.xy = float2(pos.x < 2 ? 0 : -0.5, 0);
+        f.lamp = float4(frac(pos.x * 0.5) < 0.5 ? 1 : -1, 0, 1.5, 1.5);
+        f.a = float4(0, 0, 0.25, 0.25);
+        f.b = float4(0.5, 0, 1, 0.2);
+        return PSMain(f);
+    }
+    "#,
+        );
+        let vs_code = compile_hlsl(&shader, b"ProbeVS\0", b"vs_4_0\0").unwrap();
+        let ps_code = compile_hlsl(&shader, b"ProbePS\0", b"ps_4_0\0").unwrap();
+        let mut device = None;
+        let mut context = None;
+        // SAFETY: D3D owns all COM resources for the duration of the draw.
+        // The staging texture is four RGBA8 pixels; copy them before unmapping.
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_FLAG(0),
+                Some(&[D3D_FEATURE_LEVEL_10_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .unwrap();
+            let device = device.unwrap();
+            let ctx = context.unwrap();
+            let mut vs = None;
+            let mut ps = None;
+            device
+                .CreateVertexShader(&vs_code, None, Some(&mut vs))
+                .unwrap();
+            device
+                .CreatePixelShader(&ps_code, None, Some(&mut ps))
+                .unwrap();
+            let mut desc = D3D11_TEXTURE2D_DESC {
+                Width: 4,
+                Height: 1,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                ..Default::default()
+            };
+            let mut target = None;
+            device
+                .CreateTexture2D(&desc, None, Some(&mut target))
+                .unwrap();
+            let target = target.unwrap();
+            let mut view = None;
+            device
+                .CreateRenderTargetView(&target, None, Some(&mut view))
+                .unwrap();
+            ctx.OMSetRenderTargets(Some(&[view]), None);
+            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                Width: 4.0,
+                Height: 1.0,
+                MaxDepth: 1.0,
+                ..Default::default()
+            }]));
+            ctx.VSSetShader(&vs.unwrap(), None);
+            ctx.PSSetShader(&ps.unwrap(), None);
+            ctx.IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.Draw(3, 0);
+            ctx.OMSetRenderTargets(None, None);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            let mut readback = None;
+            device
+                .CreateTexture2D(&desc, None, Some(&mut readback))
+                .unwrap();
+            let readback = readback.unwrap();
+            ctx.CopyResource(&readback, &target);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(&readback, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .unwrap();
+            let pixels = mapped.pData.cast::<[u8; 16]>().read_unaligned();
+            ctx.Unmap(&readback, 0);
+            assert!(pixels[5] > pixels[1].saturating_add(30), "{pixels:?}");
+            assert!(pixels[12] > pixels[8].saturating_add(30), "{pixels:?}");
+        }
+    }
+
     fn compile_hlsl(
         src: &str,
         entry: &'static [u8],
