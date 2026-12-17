@@ -35,6 +35,7 @@ pub struct Frame {
 pub struct Object {
     pub model: Matrix,
     pub normal: Matrix,
+    /// Metal, roughness, surface (negative water, zero solid, positive unlit), bump.
     pub material: [f32; 4],
 }
 /// A tighter orthographic sun projection with the same light direction as Frame.
@@ -53,10 +54,20 @@ pub struct Effects {
     pub ao_strength: f32,
 }
 
+/// Optional SM4 shading. Bounce needs AO, scattering needs a sun depth pass.
+#[derive(Clone, Copy, Default)]
+pub struct Environment {
+    pub seconds: f32,
+    pub bounce: f32,
+    pub pbr: bool,
+    pub haze: f32,
+}
+
 #[repr(C)]
 struct Uniforms {
     frame: Frame,
     near: Matrix,
+    environment: [f32; 4],
     quality: [f32; 4],
 }
 
@@ -113,6 +124,8 @@ pub struct Scene {
     display_ps: ID3D11PixelShader,
     frame: ID3D11Buffer,
     object: ID3D11Buffer,
+    front_to_back: bool,
+    opaque_order: Vec<(f32, usize)>,
     raster: ID3D11RasterizerState,
     linear: ID3D11SamplerState,
     compare: ID3D11SamplerState,
@@ -257,7 +270,44 @@ fn visible(d: &Draw<'_>, vp: &Matrix) -> bool {
     }
     false
 }
+// The input index makes equal depth keys stable even with an in-place sort.
+fn sort_opaque(order: &mut [(f32, usize)]) {
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+}
+
+#[test]
+fn opaque_sort_preserves_depth_ties() {
+    let mut order = [(0.8, 0), (0.3, 1), (0.8, 2), (0.1, 3), (0.3, 4)];
+    sort_opaque(&mut order);
+    assert_eq!(order.map(|entry| entry.1), [3, 1, 4, 0, 2]);
+}
+
 impl Scene {
+    /// Enable approximate front-to-back ordering for opaque camera draws.
+    /// Leave disabled for coplanar overlays that rely on submission order.
+    /// The scratch buffer grows only when the visible draw count increases.
+    pub fn set_front_to_back(&mut self, enabled: bool) {
+        self.front_to_back = enabled;
+    }
+
+    fn prepare_opaque(&mut self, draws: &[Draw<'_>], vp: &Matrix, stats: &mut Stats) {
+        self.opaque_order.clear();
+        for (index, d) in draws.iter().enumerate() {
+            if !visible(d, vp) {
+                stats.culled += 1;
+                continue;
+            }
+            let mut center = [1.; 4];
+            for (k, x) in center[..3].iter_mut().enumerate() {
+                *x = 0.5 * (d.mesh.min[k] + d.mesh.max[k]);
+            }
+            let [_, _, z, w] = project(vp, project(&d.object.model, center));
+            let depth = if w > 0. { (z / w).clamp(0., 1.) } else { 0. };
+            self.opaque_order.push((depth.abs(), index));
+        }
+        sort_opaque(&mut self.opaque_order);
+    }
+
     /// Offscreen SM4 reference device for CI. Never chosen automatically on hardware.
     pub fn warp(w: u32, h: u32, res: u32) -> Result<Self> {
         Self::new(None, w, h, res)
@@ -319,15 +369,24 @@ impl Scene {
             } else {
                 tex(&dev, desc(w, h, fmt, D3D11_BIND_RENDER_TARGET.0 as u32))?
             };
-            let source = include_str!("scene.hlsl");
+            let source = include_str!("scene.hlsl").replace(
+                "// ENVIRONMENT_MODULES",
+                concat!(
+                    include_str!("water.hlsl"),
+                    "\n",
+                    include_str!("pbr.hlsl"),
+                    "\n",
+                    include_str!("atmosphere.hlsl")
+                ),
+            );
             let vs = |entry: &'static [u8]| -> Result<_> {
-                let code = compile_hlsl(source, entry, b"vs_4_0\0").map_err(|_| invalid())?;
+                let code = compile_hlsl(&source, entry, b"vs_4_0\0").map_err(|_| invalid())?;
                 let mut out = None;
                 dev.CreateVertexShader(&code, None, Some(&mut out))?;
                 Ok((out.unwrap(), code))
             };
             let ps = |entry: &'static [u8]| -> Result<_> {
-                let code = compile_hlsl(source, entry, b"ps_4_0\0").map_err(|_| invalid())?;
+                let code = compile_hlsl(&source, entry, b"ps_4_0\0").map_err(|_| invalid())?;
                 let mut out = None;
                 dev.CreatePixelShader(&code, None, Some(&mut out))?;
                 Ok(out.unwrap())
@@ -402,6 +461,8 @@ impl Scene {
                 mesh_ps,
                 light_ps,
                 display_ps,
+                front_to_back: false,
+                opaque_order: Vec::new(),
                 raster: raster.unwrap(),
                 layout: layout.unwrap(),
                 linear: sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR)?,
@@ -477,11 +538,19 @@ impl Scene {
     }
     fn geometry(&self, draws: &[Draw<'_>], vp: &Matrix, shadow: bool, stats: &mut Stats) {
         let c = &self.ctx;
-        for d in draws {
+        let sorted = !shadow && self.front_to_back;
+        let count = if sorted {
+            self.opaque_order.len()
+        } else {
+            draws.len()
+        };
+        for i in 0..count {
+            let index = if sorted { self.opaque_order[i].1 } else { i };
+            let d = &draws[index];
             if shadow && !d.casts_shadow {
                 continue;
             }
-            if !visible(d, vp) {
+            if !sorted && !visible(d, vp) {
                 if !shadow {
                     stats.culled += 1;
                 }
@@ -522,10 +591,21 @@ impl Scene {
     /// Allocate optional targets on first use only. A plain render skips both passes.
     pub fn render_with(
         &mut self,
+        f: Frame,
+        draws: &[Draw<'_>],
+        mode: u8,
+        effects: Effects,
+    ) -> Result<Stats> {
+        self.render_environment(f, draws, mode, effects, Environment::default())
+    }
+
+    pub fn render_environment(
+        &mut self,
         mut f: Frame,
         draws: &[Draw<'_>],
         mode: u8,
         effects: Effects,
+        env: Environment,
     ) -> Result<Stats> {
         let mut cascade = effects.cascade.filter(|_| mode >= 3);
         if let Some(split) = &mut cascade {
@@ -540,9 +620,12 @@ impl Scene {
         let ao = mode >= 2 && effects.ao_radius > 0. && effects.ao_strength > 0.;
         let (aw, ah) = (self.width.div_ceil(2), self.height.div_ceil(2));
         if ao && self.contact.is_none() {
-            self.contact = Some(color(&self.dev, aw, ah, DXGI_FORMAT_R16G16_FLOAT)?);
+            self.contact = Some(color(&self.dev, aw, ah, DXGI_FORMAT_R16G16B16A16_FLOAT)?);
         }
         let mut stats = Stats::default();
+        if self.front_to_back {
+            self.prepare_opaque(draws, &f.camera, &mut stats);
+        }
         f.size = [
             1. / self.width as f32,
             1. / self.height as f32,
@@ -552,6 +635,12 @@ impl Scene {
         let mut uniforms = Uniforms {
             frame: f,
             near: cascade.map_or(f.sun_camera, |s| s.camera),
+            environment: [
+                env.seconds,
+                if ao { env.bounce } else { 0. },
+                if env.pbr { 1. } else { 0. },
+                if mode >= 3 { env.haze } else { 0. },
+            ],
             quality: [
                 if ao { effects.ao_radius } else { 0. },
                 effects.ao_strength,
@@ -618,6 +707,7 @@ impl Scene {
                     Some(self.albedo.srv.clone()),
                     Some(self.normal.srv.clone()),
                     Some(self.depth.srv.clone()),
+                    Some(self.shadow.srv.clone()),
                 ];
                 c.PSSetShaderResources(0, Some(&sources));
                 c.PSSetShader(&self.contact_ps, None);
@@ -721,6 +811,7 @@ fn warp_indexed_and_culled() {
         ao_radius: 0.5,
         ao_strength: 2.,
     };
+    s.set_front_to_back(true);
     let list = std::slice::from_ref(&draw);
     let reference = s.pixels().unwrap();
     let enhanced = s.render_with(frame, list, 4, quality).unwrap();
