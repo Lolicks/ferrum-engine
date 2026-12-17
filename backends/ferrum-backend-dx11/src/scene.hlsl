@@ -6,7 +6,9 @@ cbuffer Frame : register(b0) {
     float4 eye;
     float4 sun;
     float4 size; // inverse width, inverse height, inverse shadow width, pass
-    float4 lamp; // xyz + intensity
+    float4 lamp;
+    float4x4 closeSun;
+    float4 quality; // AO radius, strength, cascade distance, fade width
 };
 cbuffer Object : register(b1) {
     float4x4 model;
@@ -47,19 +49,80 @@ Texture2D baseTex:register(t0);
 Texture2D normalTex:register(t1);
 Texture2D<float> depthTex:register(t2);
 Texture2D<float> sunTex:register(t3);
+Texture2D<float> closeTex:register(t4);
+Texture2D<float2> aoTex:register(t5);
 SamplerState bilinear:register(s0);
 SamplerComparisonState compareDepth:register(s1);
-float visibility(float3 p,float nl){
-    float4 h=mul(sunCamera,float4(p,1));
-    float3 s=h.xyz/h.w;
+float filterSun(Texture2D<float> sm,float3 s,float nl,float biasScale){
     float2 uv=s.xy*float2(0.5,-0.5)+0.5;
     if(any(abs(s.xy)>1)||s.z<0||s.z>1)return 1;
-    float z=s.z-size.z*(0.45+1.15*(1-nl));
+    float z=s.z-size.z*biasScale*(0.45+1.15*(1-nl));
     float2 d=float2(0.53,0.53)*size.z;
-    return 0.25*(sunTex.SampleCmpLevelZero(compareDepth,uv+d,z)
-                +sunTex.SampleCmpLevelZero(compareDepth,uv-d,z)
-                +sunTex.SampleCmpLevelZero(compareDepth,uv+float2(-d.x,d.y),z)
-                +sunTex.SampleCmpLevelZero(compareDepth,uv+float2(d.x,-d.y),z));
+    return 0.25*(sm.SampleCmpLevelZero(compareDepth,uv+d,z)
+                +sm.SampleCmpLevelZero(compareDepth,uv-d,z)
+                +sm.SampleCmpLevelZero(compareDepth,uv+float2(-d.x,d.y),z)
+                +sm.SampleCmpLevelZero(compareDepth,uv+float2(d.x,-d.y),z));
+}
+float visibility(float3 p,float nl){
+    float weight=0;
+    float nearLight=1;
+    if(quality.z>0){
+        float4 h=mul(closeSun,float4(p,1));
+        float3 q=h.xyz/h.w;
+        float edge=1-max(abs(q.x),abs(q.y));
+        weight=smoothstep(0.005,0.105,edge)*(1-smoothstep(quality.z-quality.w,quality.z,length(eye.xyz-p)));
+        if(q.z<0 || q.z>1)weight=0;
+        if(weight>0)nearLight=filterSun(closeTex,q,nl,0.55);
+        if(weight>=1)return nearLight;
+    }
+    float4 h=mul(sunCamera,float4(p,1));
+    return lerp(filterSun(sunTex,h.xyz/h.w,nl,1),nearLight,weight);
+}
+float3 worldAt(int2 coord){
+    float2 uv=(float2(coord)+0.5)*size.xy;
+    float4 h=mul(inverseCamera,float4(uv*float2(2,-2)+float2(-1,1),depthTex.Load(int3(coord,0)),1));
+    return h.xyz/h.w;
+}
+// Store contact visibility and view distance together for edge-aware upscale.
+float2 ContactPS(Quad q):SV_Target{
+    uint w,h;
+    depthTex.GetDimensions(w,h);
+    int2 last=int2(w,h)-1;
+    int2 c=min(int2(q.p.xy)*2,last);
+    if(depthTex.Load(int3(c,0))>=1 || baseTex.Load(int3(c,0)).a>0.95)return float2(1,0);
+    float3 p=worldAt(c);
+    float3 n=normalize(normalTex.Load(int3(c,0)).xyz*2-1);
+    float dist=length(eye.xyz-p);
+    float radius=clamp(quality.x/(max(dist,0.1)*size.y),3,34);
+    const float2 taps[8]={float2(0.19,0.04),float2(-0.04,0.19),float2(-0.19,-0.04),float2(0.04,-0.19),
+        float2(0.58,0.45),float2(-0.45,0.58),float2(-0.58,-0.45),float2(0.45,-0.58)};
+    float occ=0;
+    [unroll]for(int i=0;i<8;i++){
+        int2 coord=clamp(c+int2(round(taps[i]*radius)),int2(0,0),last);
+        float3 v=worldAt(coord)-p;
+        float d2=max(dot(v,v),0.00001);
+        float horizon=saturate(dot(n,v)*rsqrt(d2)-0.075);
+        occ+=horizon*saturate(1-d2/(quality.x*quality.x));
+    }
+    return float2(max(0.32,1-occ*(quality.y/8)),min(dist,65000));
+}
+float ambientVisibility(float2 screen,float dist){
+    if(quality.x<=0)return 1;
+    uint w,h;
+    aoTex.GetDimensions(w,h);
+    float2 pos=(screen-0.5)*0.5;
+    int2 origin=int2(floor(pos));
+    float2 f=frac(pos);
+    float sum=0,weights=0;
+    [unroll]for(int i=0;i<4;i++){
+        int2 k=int2(i&1,i>>1);
+        float2 a=aoTex.Load(int3(min(origin+k,int2(w,h)-1),0));
+        float2 bil=lerp(1-f,f,float2(k));
+        float weight=bil.x*bil.y*saturate(1-abs(a.y-dist)/max(0.08,0.04*dist));
+        sum+=a.x*weight;
+        weights+=weight;
+    }
+    return weights>0.0001?sum/weights:1;
 }
 float4 LightPS(Quad q):SV_Target {
     int3 tex=int3(q.p.xy,0);
@@ -82,6 +145,9 @@ float4 LightPS(Quad q):SV_Target {
     float band=pow(saturate(1-abs(env.y-0.21)),9);
     float3 refl=lerp(float3(0.1,0.14,0.23),float3(0.52,0.74,0.9),saturate(env.y))+band*float3(0.88,0.55,0.28);
     float3 f0=lerp(float3(0.045,0.045,0.045),base.rgb,metal);
+    float contact=ambientVisibility(q.p.xy,length(eye.xyz-p));
+    sky*=contact;
+    refl*=contact;
     float3 rgb=base.rgb*(sky+key*nl)*(1-0.34*metal)+f0*(spec*key*2.4+refl*0.76);
     float3 delta=lamp.xyz-p;
     float d2=max(dot(delta,delta),0.01);
