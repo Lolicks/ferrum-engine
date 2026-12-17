@@ -50,7 +50,7 @@ Texture2D normalTex:register(t1);
 Texture2D<float> depthTex:register(t2);
 Texture2D<float> sunTex:register(t3);
 Texture2D<float> closeTex:register(t4);
-Texture2D<float2> aoTex:register(t5);
+Texture2D<float4> aoTex:register(t5);
 SamplerState bilinear:register(s0);
 SamplerComparisonState compareDepth:register(s1);
 float filterSun(Texture2D<float> sm,float3 s,float nl,float biasScale){
@@ -83,13 +83,45 @@ float3 worldAt(int2 coord){
     float4 h=mul(inverseCamera,float4(uv*float2(2,-2)+float2(-1,1),depthTex.Load(int3(coord,0)),1));
     return h.xyz/h.w;
 }
-// Store contact visibility and view distance together for edge-aware upscale.
-float2 ContactPS(Quad q):SV_Target{
+// One local diffuse bounce from visible surfaces. Use the broad cascade
+// for a single comparison per contributing tap, independent of receiver.
+float3 gatherBounce(int2 coord,float3 source,float3 toReceiver){
+    float4 albedo=baseTex.Load(int3(coord,0));
+    if(albedo.a>0.95)return 0;
+    float3 normal=normalTex.Load(int3(coord,0)).xyz*2-1;
+    float facing=saturate(dot(normal,toReceiver));
+    float nl=saturate(dot(normal,sun.xyz));
+    float direct=nl;
+    if(size.w>=2.5 && nl>0 && facing>0){
+        float4 h=mul(sunCamera,float4(source,1));
+        float3 s=h.xyz/h.w;
+        if(all(abs(s.xy)<1)&&s.z>0&&s.z<1){
+            float2 uv=s.xy*float2(0.5,-0.5)+0.5;
+            direct*=sunTex.SampleCmpLevelZero(compareDepth,uv,s.z-size.z*(1.6-1.15*nl));
+        }
+    }
+    float3 ray=lamp.xyz-source;
+    float d2=max(dot(ray,ray),0.01);
+    float pointLight=lamp.w*saturate(dot(normal,ray)*rsqrt(d2))/(1+d2);
+    float3 irradiance=float3(1.15,0.91,0.62)*direct+float3(1,0.53,0.22)*pointLight;
+    return irradiance*albedo.rgb*facing*saturate(1-albedo.a*1.25);
+}
+// RGB777 in two exact half-float integers. Decode before spatial filtering.
+float2 packBounce(float3 rgb){
+    uint3 v=(uint3)round(saturate(rgb*4)*127);
+    return float2(v.x+((v.y&15u)<<7),v.z+((v.y>>4)<<7));
+}
+float3 unpackBounce(float2 packedRGB){
+    uint2 v=(uint2)packedRGB;
+    return float3(v.x&127u,(v.x>>7)+((v.y>>7)<<4),v.y&127u)/508.0;
+}
+// RGBA16F = contact visibility, view distance, packed indirect RGB.
+float4 ContactPS(Quad q):SV_Target{
     uint w,h;
     depthTex.GetDimensions(w,h);
     int2 last=int2(w,h)-1;
     int2 c=min(int2(q.p.xy)*2,last);
-    if(depthTex.Load(int3(c,0))>=1 || baseTex.Load(int3(c,0)).a>0.95)return float2(1,0);
+    if(depthTex.Load(int3(c,0))>=1 || baseTex.Load(int3(c,0)).a>0.95)return float4(1,0,0,0);
     float3 p=worldAt(c);
     float3 n=normalize(normalTex.Load(int3(c,0)).xyz*2-1);
     float dist=length(eye.xyz-p);
@@ -97,16 +129,24 @@ float2 ContactPS(Quad q):SV_Target{
     const float2 taps[8]={float2(0.19,0.04),float2(-0.04,0.19),float2(-0.19,-0.04),float2(0.04,-0.19),
         float2(0.58,0.45),float2(-0.45,0.58),float2(-0.58,-0.45),float2(0.45,-0.58)};
     float occ=0;
+    float3 bounce=0;
     [unroll]for(int i=0;i<8;i++){
         int2 coord=clamp(c+int2(round(taps[i]*radius)),int2(0,0),last);
-        float3 v=worldAt(coord)-p;
+        float3 source=worldAt(coord);
+        float3 v=source-p;
         float d2=max(dot(v,v),0.00001);
         float horizon=saturate(dot(n,v)*rsqrt(d2)-0.075);
-        occ+=horizon*saturate(1-d2/(quality.x*quality.x));
+        float weight=horizon*saturate(1-d2/(quality.x*quality.x));
+        occ+=weight;
+        // Reuse four of the eight AO samples, two from each radius.
+        if((i==0 || i==2 || i==5 || i==7) && weight>0.001){
+            bounce+=weight*gatherBounce(coord,source,-v*rsqrt(d2));
+        }
     }
-    return float2(max(0.32,1-occ*(quality.y/8)),min(dist,65000));
+    return float4(max(0.32,1-occ*(quality.y/8)),min(dist,65000),packBounce(bounce*0.18));
 }
-float ambientVisibility(float2 screen,float dist){
+float ambientVisibility(float2 screen,float dist,out float3 bounce){
+    bounce=0;
     if(quality.x<=0)return 1;
     uint w,h;
     aoTex.GetDimensions(w,h);
@@ -116,12 +156,14 @@ float ambientVisibility(float2 screen,float dist){
     float sum=0,weights=0;
     [unroll]for(int i=0;i<4;i++){
         int2 k=int2(i&1,i>>1);
-        float2 a=aoTex.Load(int3(min(origin+k,int2(w,h)-1),0));
+        float4 a=aoTex.Load(int3(min(origin+k,int2(w,h)-1),0));
         float2 bil=lerp(1-f,f,float2(k));
         float weight=bil.x*bil.y*saturate(1-abs(a.y-dist)/max(0.08,0.04*dist));
         sum+=a.x*weight;
+        bounce+=unpackBounce(a.zw)*weight;
         weights+=weight;
     }
+    bounce=weights>0.0001?bounce/weights:0;
     return weights>0.0001?sum/weights:1;
 }
 float4 LightPS(Quad q):SV_Target {
@@ -145,8 +187,9 @@ float4 LightPS(Quad q):SV_Target {
     float band=pow(saturate(1-abs(env.y-0.21)),9);
     float3 refl=lerp(float3(0.1,0.14,0.23),float3(0.52,0.74,0.9),saturate(env.y))+band*float3(0.88,0.55,0.28);
     float3 f0=lerp(float3(0.045,0.045,0.045),base.rgb,metal);
-    float contact=ambientVisibility(q.p.xy,length(eye.xyz-p));
-    sky*=contact;
+    float3 bounce;
+    float contact=ambientVisibility(q.p.xy,length(eye.xyz-p),bounce);
+    sky=sky*contact+bounce;
     refl*=contact;
     float3 rgb=base.rgb*(sky+key*nl)*(1-0.34*metal)+f0*(spec*key*2.4+refl*0.76);
     float3 delta=lamp.xyz-p;
