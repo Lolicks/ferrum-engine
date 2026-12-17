@@ -2713,6 +2713,20 @@ impl ShadowMap {
     /// Render the scene meshes into the depth map from the light.
     pub fn render(&mut self, meshes: &[(&Mesh, Mat4)]) {
         self.depth.fill(1.0);
+        self.render_casters(meshes);
+    }
+
+    /// Restore static depth and add only moving casters. Rebuild the static
+    /// map when its light projection or static geometry changes. The scratch
+    /// map adopts the projection and reuses its storage at equal resolution.
+    pub fn render_dynamic_from(&mut self, background: &Self, moving: &[(&Mesh, Mat4)]) {
+        self.size = background.size;
+        self.light_view_projection = background.light_view_projection;
+        self.depth.clone_from(&background.depth);
+        self.render_casters(moving);
+    }
+
+    fn render_casters(&mut self, meshes: &[(&Mesh, Mat4)]) {
         let vp = self.light_view_projection;
         for (mesh, model) in meshes {
             let mvp = vp * *model;
@@ -2742,15 +2756,18 @@ impl ShadowMap {
         }
         // Clip against the near plane (w = epsilon) to keep the math 2D.
         let eps = 1e-4;
-        let mut poly: Vec<[f32; 4]> = vec![a, b, c];
-        let mut clipped = Vec::with_capacity(4);
+        // Clipping one triangle against one plane yields at most four points.
+        let poly = [a, b, c];
+        let mut clipped = [[0.0; 4]; 4];
+        let mut count = 0;
         for i in 0..poly.len() {
             let p = poly[i];
             let q = poly[(i + 1) % poly.len()];
             let dp = p[3] - eps;
             let dq = q[3] - eps;
             if dp >= 0.0 {
-                clipped.push(p);
+                clipped[count] = p;
+                count += 1;
             }
             if (dp >= 0.0) != (dq >= 0.0) {
                 let t = dp / (dp - dq);
@@ -2758,10 +2775,11 @@ impl ShadowMap {
                 for k in 0..4 {
                     r[k] = p[k] + (q[k] - p[k]) * t;
                 }
-                clipped.push(r);
+                clipped[count] = r;
+                count += 1;
             }
         }
-        poly = clipped;
+        let poly = &clipped[..count];
         if poly.len() < 3 {
             return;
         }
@@ -2908,6 +2926,25 @@ impl ShadowMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_shadow_matches_full_render_and_leaves_no_trail() {
+        let left = Mesh::quad([-0.9, -0.8], [-0.2, 0.8], [0.0; 2], [1.0; 2]);
+        let right = Mesh::quad([0.2, -0.8], [0.9, 0.8], [0.0; 2], [1.0; 2]);
+        let mut background = ShadowMap::new(64, Mat4::IDENTITY);
+        background.render(&[(&left, Mat4::IDENTITY)]);
+        let mut full = ShadowMap::new(64, Mat4::IDENTITY);
+        full.render(&[(&left, Mat4::IDENTITY), (&right, Mat4::IDENTITY)]);
+        let mut frame = ShadowMap::new(8, Mat4::IDENTITY);
+        frame.render_dynamic_from(&background, &[(&right, Mat4::IDENTITY)]);
+        assert_eq!(frame.depth, full.depth);
+        assert!(frame.visibility([0.5, 0.0, 0.8]) < 0.01);
+        let storage = frame.depth.as_ptr();
+        frame.render_dynamic_from(&background, &[]);
+        assert_eq!(storage, frame.depth.as_ptr());
+        assert_eq!(frame.depth, background.depth);
+        assert_eq!(frame.visibility([0.5, 0.0, 0.8]), 1.0);
+    }
 
     // Frozen full-frame implementation for byte-for-byte regression checks.
     fn reference_post(color: &mut [u8], w: usize, h: usize, fx: &PostFx) {

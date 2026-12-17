@@ -470,6 +470,13 @@ mod imp {
         assert!(compile_hlsl(src, b"PSMain\0", b"ps_4_0\0").is_ok());
     }
 
+    #[test]
+    fn dynamic_compiles_on_shader_model_four() {
+        let src = include_str!("../../../crates/ferrum-render/src/dynamic.hlsl");
+        assert!(compile_hlsl(src, b"VSMain\0", b"vs_4_0\0").is_ok());
+        assert!(compile_hlsl(src, b"PSMain\0", b"ps_4_0\0").is_ok());
+    }
+
     fn compile_hlsl(
         src: &str,
         entry: &'static [u8],

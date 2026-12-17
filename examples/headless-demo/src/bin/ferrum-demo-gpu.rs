@@ -32,7 +32,27 @@ fn bytemuck_cast(values: &[f32]) -> &[u8] {
     }
 }
 
+fn dynamic_enabled() -> bool {
+    std::env::var("FERRUM_GPU_DYNAMIC").as_deref() == Ok("1")
+}
+
+fn moving_scene(t: f32) -> [f32; 24] {
+    let (s, c) = t.sin_cos();
+    ferrum_render::dynamic::Scene {
+        lamp: [1.53 * c, 0.74 * s, 1.18, 1.78],
+        objects: [
+            [-0.38, 0.12 * c, 0.38, 0.33],
+            [0.36 + 0.14 * s, -0.08, 0.54, 0.25],
+        ],
+    }
+    .vertices()
+    .expect("demo coordinates stay within the light volume")
+}
+
 fn relief_enabled() -> bool {
+    if dynamic_enabled() {
+        return true;
+    }
     std::env::var("FERRUM_GPU_RELIEF").as_deref() == Ok("1")
 }
 
@@ -83,6 +103,7 @@ struct App {
     window: Option<Window>,
     backend: Option<LoadedBackend>,
     surface: u64,
+    motion: Option<(u64, [f32; 24])>,
     target_frames: u32,
     frames_done: u32,
     started: Instant,
@@ -160,7 +181,11 @@ impl App {
             -1.0, -3.0,  0.0, 8.0, 0.52, 0.22, 0.11, 0.65,
         ];
         let relief = relief_enabled();
-        let bytes = if relief {
+        let initial = moving_scene(0.0);
+        let bytes = if dynamic_enabled() {
+            self.motion = Some((buffer, initial));
+            bytemuck_cast(&initial)
+        } else if relief {
             bytemuck_cast(&wall)
         } else {
             bytemuck_cast(&triangle)
@@ -187,7 +212,11 @@ impl App {
                 self.fail(event_loop, format!("relief texture failed: {e:?}"));
                 return;
             }
-            ferrum_render::relief::pipeline()
+            if self.motion.is_some() {
+                ferrum_render::dynamic::pipeline()
+            } else {
+                ferrum_render::relief::pipeline()
+            }
         } else {
             PipelineDesc::default()
         };
@@ -219,6 +248,21 @@ impl App {
         let Some(backend) = &self.backend else { return };
         if self.surface == 0 {
             return;
+        }
+        if let Some((buffer, last)) = &mut self.motion {
+            let next = moving_scene(self.started.elapsed().as_secs_f32() * 1.4);
+            if next != *last {
+                let bytes = bytemuck_cast(&next);
+                // SAFETY: next owns a full triangle until the synchronous upload returns.
+                let rc = unsafe {
+                    (backend.vtable().buffer_upload)(*buffer, bytes.as_ptr(), 0, bytes.len() as u64)
+                };
+                if rc != ERR_OK {
+                    self.fail(event_loop, format!("dynamic upload failed: {rc}"));
+                    return;
+                }
+                *last = next;
+            }
         }
         let frame = (|| -> Result<(), FacadeError> {
             backend.begin_frame(self.surface)?;
@@ -265,7 +309,11 @@ impl ApplicationHandler for App {
         }
         let attrs = WindowAttributes::default()
             .with_title("ferrum-demo-gpu")
-            .with_inner_size(PhysicalSize::new(640, 480));
+            .with_inner_size(if dynamic_enabled() {
+                PhysicalSize::new(1366, 768)
+            } else {
+                PhysicalSize::new(640, 480)
+            });
         match event_loop.create_window(attrs) {
             Ok(window) => self.setup(event_loop, window),
             Err(e) => self.fail(event_loop, format!("create_window failed: {e}")),
@@ -319,6 +367,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         window: None,
         backend: None,
         surface: 0,
+        motion: None,
         target_frames,
         frames_done: 0,
         started: Instant::now(),
