@@ -25,14 +25,50 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowAttributes, WindowId};
 
-fn bytemuck_cast(values: &[f32; 6]) -> &[u8] {
-    // SAFETY: [f32;6] в памяти — валидные байты той же длины, жизнь входа — на время вызова.
+fn bytemuck_cast(values: &[f32]) -> &[u8] {
+    // SAFETY: [f32] в памяти — валидные байты той же длины, жизнь входа — на время вызова.
     unsafe {
         std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
     }
 }
 
+fn relief_enabled() -> bool {
+    std::env::var("FERRUM_GPU_RELIEF").as_deref() == Ok("1")
+}
+
+fn bind_relief(backend: &LoadedBackend) -> Result<(), FacadeError> {
+    let mut heights = Vec::with_capacity(128 * 128);
+    for y in 0..128u32 {
+        for x in 0..128u32 {
+            let col = (x + 32 * ((y / 32) % 2)) % 64;
+            let row = y % 32;
+            let edge = col.min(63 - col).min(row.min(31 - row));
+            let grain = (x * 31 + y * 19 + x * y) % 13;
+            heights.push((edge.min(4) * 60 + grain) as u8);
+        }
+    }
+    let map = ferrum_render::relief::bake(128, 128, &heights, 5.0).unwrap();
+    let texture = backend.create_texture_2d(
+        &TextureDesc {
+            width: 128,
+            height: 128,
+            format: TEXFMT_RGBA8_UNORM,
+            mip_levels: 1,
+        },
+        &map,
+    )?;
+    let sampler = backend.create_sampler(&SamplerDesc {
+        filter: FILTER_LINEAR,
+        address: ADDR_WRAP,
+        reserved: [0; 2],
+    })?;
+    backend.bind_texture(texture, sampler)
+}
+
 fn preferred_kinds() -> Vec<u32> {
+    if relief_enabled() {
+        return vec![KIND_DX11];
+    }
     match std::env::var("FERRUM_GPU_BACKEND").as_deref() {
         Ok("vulkan") => vec![KIND_VULKAN],
         Ok("opengl") => vec![KIND_OPENGL],
@@ -116,7 +152,19 @@ impl App {
             }
         };
         let triangle: [f32; 6] = [-0.5, -0.5, 0.5, -0.5, 0.0, 0.5];
-        let bytes: &[u8] = bytemuck_cast(&triangle);
+        // Oversized triangle covers the viewport without a diagonal seam.
+        #[rustfmt::skip]
+        let wall: [f32; 24] = [
+            -1.0,  1.0,  0.0, 0.0, 0.52, 0.22, 0.11, 0.65,
+             3.0,  1.0, 12.0, 0.0, 0.52, 0.22, 0.11, 0.65,
+            -1.0, -3.0,  0.0, 8.0, 0.52, 0.22, 0.11, 0.65,
+        ];
+        let relief = relief_enabled();
+        let bytes = if relief {
+            bytemuck_cast(&wall)
+        } else {
+            bytemuck_cast(&triangle)
+        };
         // SAFETY: bytes живёт дольше вызова, буфер создан выше через runtime.
         let upload_code = unsafe {
             (backend.vtable().buffer_upload)(buffer, bytes.as_ptr(), 0, bytes.len() as u64)
@@ -130,10 +178,22 @@ impl App {
             );
             return;
         }
+        let pipeline_desc = if relief {
+            if backend.info().kind != KIND_DX11 {
+                self.fail(event_loop, "relief requires DX11".into());
+                return;
+            }
+            if let Err(e) = bind_relief(&backend) {
+                self.fail(event_loop, format!("relief texture failed: {e:?}"));
+                return;
+            }
+            ferrum_render::relief::pipeline()
+        } else {
+            PipelineDesc::default()
+        };
         let mut pipeline = 0u64;
         // SAFETY: desc живёт дольше вызова, out указывает на инициализированный слот.
-        let code =
-            unsafe { (backend.vtable().create_pipeline)(&PipelineDesc::default(), &mut pipeline) };
+        let code = unsafe { (backend.vtable().create_pipeline)(&pipeline_desc, &mut pipeline) };
         if code != ERR_OK {
             self.backend = Some(backend);
             self.window = Some(window);
