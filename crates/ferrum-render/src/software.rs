@@ -2610,8 +2610,7 @@ impl SoftwareRenderer {
                         }
                         for (c, sum) in avg.iter().enumerate() {
                             let o = i * 4 + c;
-                            self.fb.color[o] =
-                                ((cur_row[x * 4 + c] as u32 * 2 + sum / 4) / 3) as u8;
+                            self.fb.color[o] = ((cur_row[x * 4 + c] as u32 * 2 + sum / 4) / 3) as u8;
                         }
                     }
                 }
