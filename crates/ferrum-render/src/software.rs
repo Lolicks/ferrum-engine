@@ -205,10 +205,35 @@ impl Texture {
         let y0 = y.floor() as i32;
         let fx = x - x0 as f32;
         let fy = y - y0 as f32;
-        let c00 = self.texel(x0, y0, address);
-        let c10 = self.texel(x0 + 1, y0, address);
-        let c01 = self.texel(x0, y0 + 1, address);
-        let c11 = self.texel(x0 + 1, y0 + 1, address);
+        // Resolve each axis once for both rows and columns.
+        #[inline]
+        fn pair(base: i32, size: u32, address: u32) -> (usize, usize) {
+            let last = size as usize - 1;
+            if (base as usize) < last {
+                return (base as usize, base as usize + 1);
+            }
+            if address != TEXADDR_WRAP {
+                let edge = if base < 0 { 0 } else { last };
+                return (edge, edge);
+            }
+            if size.is_power_of_two() {
+                let first = base as usize & last;
+                return (first, (first + 1) & last);
+            }
+            let first = base.rem_euclid(size as i32) as usize;
+            (first, if first == last { 0 } else { first + 1 })
+        }
+
+        let (left, right) = pair(x0, self.width, address);
+        let (row0, row1) = pair(y0, self.height, address);
+        let read = |x: usize, y: usize| -> Rgba {
+            let i = (y * self.width as usize + x) * 4;
+            self.rgba[i..i + 4].try_into().unwrap()
+        };
+        let c00 = read(left, row0);
+        let c10 = read(right, row0);
+        let c01 = read(left, row1);
+        let c11 = read(right, row1);
         let mut out = [0u8; 4];
         for i in 0..4 {
             let top = c00[i] as f32 * (1.0 - fx) + c10[i] as f32 * fx;
@@ -2475,6 +2500,13 @@ fn tonemap(c: f32, curve: ToneMap) -> f32 {
 impl SoftwareRenderer {
     /// Apply post-processing to the framebuffer in place.
     pub fn apply_post(&mut self, fx: &PostFx) {
+        self.apply_post_graded(fx, None);
+    }
+
+    /// Optional per-channel color curves after gamma. Index each curve by the
+    /// display byte (0..=255). Reuse the same curves across frames. The grade
+    /// shares the gamma pass and never touches alpha or depth.
+    pub fn apply_post_graded(&mut self, fx: &PostFx, curves: Option<&[[u8; 256]; 3]>) {
         let w = self.fb.width as usize;
         let h = self.fb.height as usize;
         // Tone map + exposure. Channels are 8-bit, so the whole curve is
@@ -2491,44 +2523,44 @@ impl SoftwareRenderer {
                 px[2] = lut[px[2] as usize];
             }
         }
-        // Bloom: bright pass, separable box blur (horizontal + vertical),
-        // add back.
-        if fx.bloom > 0.0 {
-            let mut bright = vec![0f32; w * h * 3];
-            for (i, px) in self.fb.color.chunks_exact(4).enumerate() {
-                for c in 0..3 {
-                    bright[i * 3 + c] = (px[c] as f32 / 255.0 - fx.bloom_threshold).max(0.0);
-                }
+        // Keep only the three horizontally blurred rows needed by the vertical pass.
+        if fx.bloom > 0.0 && w > 0 && h > 0 {
+            let mut bright = [0.0f32; 256];
+            for (v, out) in bright.iter_mut().enumerate() {
+                *out = (v as f32 / 255.0 - fx.bloom_threshold).max(0.0);
             }
-            // Horizontal 3-tap pass.
-            let mut blur_h = vec![0f32; w * h * 3];
-            for y in 0..h {
-                let row = y * w;
-                for x in 0..w {
-                    let l = row + x.saturating_sub(1);
-                    let r = row + (x + 1).min(w - 1);
-                    for c in 0..3 {
-                        blur_h[(row + x) * 3 + c] =
-                            (bright[l * 3 + c] + bright[(row + x) * 3 + c] + bright[r * 3 + c])
-                                / 3.0;
+            let stride = w * 3;
+            let mut rows = vec![0.0f32; stride * 3];
+            let horizontal = |src: &[u8], dst: &mut [f32]| {
+                for (x, pixel) in dst.chunks_exact_mut(3).enumerate() {
+                    let l = x.saturating_sub(1) * 4;
+                    let r = (x + 1).min(w - 1) * 4;
+                    for (c, out) in pixel.iter_mut().enumerate() {
+                        let left = bright[src[l + c] as usize];
+                        let mid = bright[src[x * 4 + c] as usize];
+                        let right = bright[src[r + c] as usize];
+                        *out = (left + mid + right) / 3.0;
                     }
                 }
-            }
-            // Vertical 3-tap pass, add to the frame.
+            };
+            horizontal(&self.fb.color, &mut rows[..stride]);
             for y in 0..h {
-                let up = y.saturating_sub(1) * w;
-                let down = (y + 1).min(h - 1) * w;
-                let row = y * w;
-                for x in 0..w {
-                    let i = row + x;
-                    let px = &mut self.fb.color[i * 4..i * 4 + 3];
-                    for c in 0..3 {
-                        let blurred = (blur_h[(up + x) * 3 + c]
-                            + blur_h[i * 3 + c]
-                            + blur_h[(down + x) * 3 + c])
-                            / 3.0;
-                        let v = px[c] as f32 / 255.0 + blurred * fx.bloom;
-                        px[c] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                let up = y.saturating_sub(1) % 3 * stride;
+                let mid = y % 3 * stride;
+                let down = (y + 1).min(h - 1) % 3 * stride;
+                if y + 1 < h {
+                    let src = &self.fb.color[(y + 1) * w * 4..];
+                    horizontal(src, &mut rows[down..down + stride]);
+                }
+                let row = &mut self.fb.color[y * w * 4..(y + 1) * w * 4];
+                for (x, px) in row.chunks_exact_mut(4).enumerate() {
+                    for (c, out) in px[..3].iter_mut().enumerate() {
+                        let t = x * 3 + c;
+                        let blurred = (rows[up + t] + rows[mid + t] + rows[down + t]) / 3.0;
+                        let v = *out as f32 / 255.0 + blurred * fx.bloom;
+                        // Widen before adding half so values just below a tie
+                        // cannot round up to it. The u8 cast saturates.
+                        *out = (f64::from(v * 255.0) + 0.5) as u8;
                     }
                 }
             }
@@ -2538,11 +2570,13 @@ impl SoftwareRenderer {
         if fx.fxaa && w > 2 && h > 2 {
             // Source row buffer instead of cloning the whole frame: row y-1
             // is kept, row y is read, row y+1 is read once for luma.
-            let mut luma = vec![0f32; w * h];
-            for (i, l) in luma.iter_mut().enumerate() {
-                let c = &self.fb.color[i * 4..i * 4 + 3];
-                *l = 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32;
-            }
+            let mut luma = vec![0f32; w * 3];
+            let fill = |src: &[u8], dst: &mut [f32]| {
+                for (c, l) in src.chunks_exact(4).zip(dst) {
+                    *l = 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32;
+                }
+            };
+            fill(&self.fb.color, &mut luma[..2 * w]);
             let mut prev_row = vec![0u8; w * 4];
             prev_row.copy_from_slice(&self.fb.color[0..w * 4]);
             let mut cur_row = vec![0u8; w * 4];
@@ -2550,13 +2584,17 @@ impl SoftwareRenderer {
                 let row = y * w;
                 cur_row.copy_from_slice(&self.fb.color[row * 4..(row + w) * 4]);
                 let next_start = (row + w) * 4;
+                let up = (y - 1) % 3 * w;
+                let mid = y % 3 * w;
+                let down = (y + 1) % 3 * w;
+                fill(&self.fb.color[next_start..], &mut luma[down..down + w]);
                 for x in 1..w - 1 {
                     let i = row + x;
-                    let l = luma[i];
-                    let contrast = (l - luma[i - w]).abs()
-                        + (l - luma[i + w]).abs()
-                        + (l - luma[i + 1]).abs()
-                        + (l - luma[i - 1]).abs();
+                    let l = luma[mid + x];
+                    let contrast = (l - luma[up + x]).abs()
+                        + (l - luma[down + x]).abs()
+                        + (l - luma[mid + x + 1]).abs()
+                        + (l - luma[mid + x - 1]).abs();
                     if contrast > 40.0 {
                         let mut avg = [0u32; 3];
                         for ni in [i - w, i + w, i + 1, i - 1] {
@@ -2579,7 +2617,25 @@ impl SoftwareRenderer {
                         }
                     }
                 }
-                prev_row.copy_from_slice(&cur_row);
+                std::mem::swap(&mut prev_row, &mut cur_row);
+            }
+        }
+        // Gamma, also as a 256-entry table.
+        let gamma = (fx.gamma - 1.0).abs() > f32::EPSILON;
+        let grade = gamma || curves.is_some();
+        let mut lut = [[0u8; 256]; 3];
+        if grade {
+            let inv = 1.0 / fx.gamma.max(1e-4);
+            for v in 0..256 {
+                let index = if gamma {
+                    let x = (v as f32 / 255.0).powf(inv);
+                    (x * 255.0).round().clamp(0.0, 255.0) as u8
+                } else {
+                    v as u8
+                };
+                for (c, channel) in lut.iter_mut().enumerate() {
+                    channel[v] = curves.map_or(index, |rgb| rgb[c][index as usize]);
+                }
             }
         }
         // Vignette.
@@ -2598,24 +2654,18 @@ impl SoftwareRenderer {
                     let r2 = (dx_sq + dy2) * inv_max_r2;
                     let darken = (1.0 - fx.vignette * r2).max(0.0);
                     let i = (row + x) * 4;
-                    for px in &mut self.fb.color[i..i + 3] {
-                        *px = (*px as f32 * darken) as u8;
+                    let rgb = &mut self.fb.color[i..i + 3];
+                    for (c, px) in rgb.iter_mut().enumerate() {
+                        let v = (*px as f32 * darken) as u8;
+                        *px = if grade { lut[c][v as usize] } else { v };
                     }
                 }
             }
-        }
-        // Gamma, also as a 256-entry table.
-        if (fx.gamma - 1.0).abs() > f32::EPSILON {
-            let inv = 1.0 / fx.gamma.max(1e-4);
-            let mut lut = [0u8; 256];
-            for (v, out) in lut.iter_mut().enumerate() {
-                let x = (v as f32 / 255.0).powf(inv);
-                *out = (x * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
+        } else if grade {
             for px in self.fb.color.chunks_exact_mut(4) {
-                px[0] = lut[px[0] as usize];
-                px[1] = lut[px[1] as usize];
-                px[2] = lut[px[2] as usize];
+                px[0] = lut[0][px[0] as usize];
+                px[1] = lut[1][px[1] as usize];
+                px[2] = lut[2][px[2] as usize];
             }
         }
         self.mark_dirty(0, 0, self.fb.width, self.fb.height);
@@ -2858,6 +2908,200 @@ impl ShadowMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Frozen full-frame implementation for byte-for-byte regression checks.
+    fn reference_post(color: &mut [u8], w: usize, h: usize, fx: &PostFx) {
+        // Bloom: bright pass, separable box blur (horizontal + vertical),
+        // add back.
+        if fx.bloom > 0.0 {
+            let mut bright = vec![0f32; w * h * 3];
+            for (i, px) in color.chunks_exact(4).enumerate() {
+                for c in 0..3 {
+                    bright[i * 3 + c] = (px[c] as f32 / 255.0 - fx.bloom_threshold).max(0.0);
+                }
+            }
+            // Horizontal 3-tap pass.
+            let mut blur_h = vec![0f32; w * h * 3];
+            for y in 0..h {
+                let row = y * w;
+                for x in 0..w {
+                    let l = row + x.saturating_sub(1);
+                    let r = row + (x + 1).min(w - 1);
+                    for c in 0..3 {
+                        blur_h[(row + x) * 3 + c] =
+                            (bright[l * 3 + c] + bright[(row + x) * 3 + c] + bright[r * 3 + c])
+                                / 3.0;
+                    }
+                }
+            }
+            // Vertical 3-tap pass, add to the frame.
+            for y in 0..h {
+                let up = y.saturating_sub(1) * w;
+                let down = (y + 1).min(h - 1) * w;
+                let row = y * w;
+                for x in 0..w {
+                    let i = row + x;
+                    let px = &mut color[i * 4..i * 4 + 3];
+                    for c in 0..3 {
+                        let blurred = (blur_h[(up + x) * 3 + c]
+                            + blur_h[i * 3 + c]
+                            + blur_h[(down + x) * 3 + c])
+                            / 3.0;
+                        let v = px[c] as f32 / 255.0 + blurred * fx.bloom;
+                        px[c] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+        // FXAA-lite: blend each pixel toward the average of its neighbors
+        // when the local luma contrast is high.
+        if fx.fxaa && w > 2 && h > 2 {
+            // Source row buffer instead of cloning the whole frame: row y-1
+            // is kept, row y is read, row y+1 is read once for luma.
+            let mut luma = vec![0f32; w * h];
+            for (i, l) in luma.iter_mut().enumerate() {
+                let c = &color[i * 4..i * 4 + 3];
+                *l = 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32;
+            }
+            let mut prev_row = vec![0u8; w * 4];
+            prev_row.copy_from_slice(&color[0..w * 4]);
+            let mut cur_row = vec![0u8; w * 4];
+            for y in 1..h - 1 {
+                let row = y * w;
+                cur_row.copy_from_slice(&color[row * 4..(row + w) * 4]);
+                let next_start = (row + w) * 4;
+                for x in 1..w - 1 {
+                    let i = row + x;
+                    let l = luma[i];
+                    let contrast = (l - luma[i - w]).abs()
+                        + (l - luma[i + w]).abs()
+                        + (l - luma[i + 1]).abs()
+                        + (l - luma[i - 1]).abs();
+                    if contrast > 40.0 {
+                        let mut avg = [0u32; 3];
+                        for ni in [i - w, i + w, i + 1, i - 1] {
+                            // neighbour color from the row buffers
+                            let px = if ni < row {
+                                &prev_row[(ni - (row - w)) * 4..]
+                            } else if ni >= row + w {
+                                &color[next_start + (ni - (row + w)) * 4..]
+                            } else {
+                                &cur_row[(ni - row) * 4..]
+                            };
+                            for (c, sum) in avg.iter_mut().enumerate() {
+                                *sum += px[c] as u32;
+                            }
+                        }
+                        for (c, sum) in avg.iter().enumerate() {
+                            let o = i * 4 + c;
+                            color[o] = ((cur_row[x * 4 + c] as u32 * 2 + sum / 4) / 3) as u8;
+                        }
+                    }
+                }
+                prev_row.copy_from_slice(&cur_row);
+            }
+        }
+    }
+
+    #[test]
+    fn row_filters_match_full_frame() {
+        for (w, h) in [(1, 1), (1, 9), (7, 1), (2, 2), (3, 3), (13, 11), (1366, 9)] {
+            let mut renderer = SoftwareRenderer::new(w, h);
+            for (i, v) in renderer.fb.color.iter_mut().enumerate() {
+                *v = (i * 73 + i / 7) as u8;
+            }
+            for (bloom, fxaa) in [(0.0, true), (0.75, false), (1.2, true)] {
+                let fx = PostFx {
+                    bloom,
+                    bloom_threshold: 0.43,
+                    fxaa,
+                    ..PostFx::default()
+                };
+                let mut expected = renderer.fb.color.clone();
+                reference_post(&mut expected, w as usize, h as usize, &fx);
+                renderer.apply_post(&fx);
+                assert_eq!(renderer.pixels(), expected.as_slice());
+            }
+        }
+    }
+
+    #[test]
+    fn fused_vignette_matches_separate_gamma() {
+        let mut renderer = SoftwareRenderer::new(17, 13);
+        for (i, v) in renderer.fb.color.iter_mut().enumerate() {
+            *v = (i * 37) as u8;
+        }
+        let mut expected = SoftwareRenderer::new(17, 13);
+        expected.fb.color.copy_from_slice(renderer.pixels());
+        let mut fx = PostFx {
+            vignette: 0.35,
+            ..PostFx::default()
+        };
+        expected.apply_post(&fx);
+        fx.vignette = 0.0;
+        fx.gamma = 2.2;
+        expected.apply_post(&fx);
+        fx.vignette = 0.35;
+        renderer.apply_post(&fx);
+        assert_eq!(renderer.pixels(), expected.pixels());
+    }
+
+    #[test]
+    fn grade_uses_gamma_output_and_preserves_alpha() {
+        let mut renderer = SoftwareRenderer::new(1, 1);
+        let fx = PostFx {
+            gamma: 2.2,
+            ..PostFx::default()
+        };
+        let input = [32, 64, 128, 77];
+        renderer.fb.color.copy_from_slice(&input);
+        renderer.apply_post(&fx);
+        let g = renderer.pixels().to_vec();
+        let curves = std::array::from_fn(|c| std::array::from_fn(|i| (i + c + 1) as u8));
+        renderer.fb.color.copy_from_slice(&input);
+        renderer.apply_post_graded(&fx, Some(&curves));
+        assert_eq!(renderer.pixels(), &[g[0] + 1, g[1] + 2, g[2] + 3, 77]);
+    }
+
+    #[test]
+    fn linear_matches_four_independent_samples() {
+        fn reference(tex: &Texture, u: f32, v: f32, address: u32) -> Rgba {
+            let x = u * tex.width as f32 - 0.5;
+            let y = v * tex.height as f32 - 0.5;
+            let x0 = x.floor() as i32;
+            let y0 = y.floor() as i32;
+            let fx = x - x0 as f32;
+            let fy = y - y0 as f32;
+            let c00 = tex.texel(x0, y0, address);
+            let c10 = tex.texel(x0 + 1, y0, address);
+            let c01 = tex.texel(x0, y0 + 1, address);
+            let c11 = tex.texel(x0 + 1, y0 + 1, address);
+            let mut out = [0u8; 4];
+            for i in 0..4 {
+                let top = c00[i] as f32 * (1.0 - fx) + c10[i] as f32 * fx;
+                let bot = c01[i] as f32 * (1.0 - fx) + c11[i] as f32 * fx;
+                out[i] = (top * (1.0 - fy) + bot * fy).round().clamp(0.0, 255.0) as u8;
+            }
+            out
+        }
+
+        for (w, h) in [(1, 1), (1, 5), (8, 1), (4, 8), (7, 3), (16, 9)] {
+            let data = (0..w * h * 4).map(|i| (i * 73 + i / 5) as u8).collect();
+            let tex = Texture::new(w, h, data);
+            for mode in [TEXADDR_WRAP, TEXADDR_CLAMP] {
+                for y in -32..=32 {
+                    for x in -32..=32 {
+                        let (u, v) = (x as f32 / 16.0, y as f32 / 16.0);
+                        assert_eq!(
+                            tex.sample_linear(u, v, mode),
+                            reference(&tex, u, v, mode),
+                            "{w}x{h} mode={mode} uv=({u},{v})"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     fn tri_ndc(a: [f32; 2], b: [f32; 2], c: [f32; 2], z: f32) -> [ClipVertex; 3] {
         let v = |p: [f32; 2]| ClipVertex::new([p[0], p[1], z, 1.0]);
