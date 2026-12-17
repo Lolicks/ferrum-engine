@@ -108,6 +108,7 @@ impl Mesh {
 }
 
 struct CachedDepth {
+    previous: std::cell::Cell<Option<D3D11_VIEWPORT>>,
     map: Depth,
     vp: Matrix,
     // Holding the immutable vertex buffer prevents identity reuse after mesh deletion.
@@ -145,6 +146,7 @@ pub struct Scene {
     mesh_vs: ID3D11VertexShader,
     depth_vs: ID3D11VertexShader,
     restore_ps: ID3D11PixelShader,
+    overwrite: ID3D11DepthStencilState,
     screen_vs: ID3D11VertexShader,
     mesh_ps: ID3D11PixelShader,
     light_ps: ID3D11PixelShader,
@@ -439,6 +441,16 @@ impl Scene {
                 ..Default::default()
             });
             dev.CreateInputLayout(&elements, &code, Some(&mut layout))?;
+            let mut overwrite = None;
+            dev.CreateDepthStencilState(
+                &D3D11_DEPTH_STENCIL_DESC {
+                    DepthEnable: BOOL(1),
+                    DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ALL,
+                    DepthFunc: D3D11_COMPARISON_ALWAYS,
+                    ..Default::default()
+                },
+                Some(&mut overwrite),
+            )?;
             let mut raster = None;
             dev.CreateRasterizerState(
                 &D3D11_RASTERIZER_DESC {
@@ -495,6 +507,7 @@ impl Scene {
                 front_to_back: false,
                 opaque_order: Vec::new(),
                 raster: raster.unwrap(),
+                overwrite: overwrite.unwrap(),
                 layout: layout.unwrap(),
                 linear: sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR)?,
                 compare: sampler(D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT)?,
@@ -591,6 +604,7 @@ impl Scene {
         }
         if self.cached[slot].is_none() {
             self.cached[slot] = Some(CachedDepth {
+                previous: std::cell::Cell::new(None),
                 map: depth(&self.dev, self.res, self.res)?,
                 vp,
                 keys: Vec::new(),
@@ -602,6 +616,52 @@ impl Scene {
         let keys = stationary().map(|d| (d.mesh.vb.clone(), d.object.model));
         cache.keys.extend(keys);
         Ok(true)
+    }
+
+    // Bound the region that moving casters can overwrite. Near the projection
+    // singularity the only conservative answer is the entire surface.
+    fn damage(&self, draws: &[Draw<'_>], vp: &Matrix) -> Option<D3D11_VIEWPORT> {
+        let r = self.res as f32;
+        let (mut left, mut top, mut right, mut bottom) = (r, r, 0.0_f32, 0.0_f32);
+        for d in draws.iter().filter(|d| d.casts_shadow && !d.mesh.cacheable) {
+            for i in 0..8 {
+                let mut p = [1.; 4];
+                for (k, v) in p[..3].iter_mut().enumerate() {
+                    *v = if i & (1 << k) == 0 {
+                        d.mesh.min[k]
+                    } else {
+                        d.mesh.max[k]
+                    };
+                }
+                let [x, y, _, w] = project(vp, project(&d.object.model, p));
+                if w <= 0.0001 || !w.is_finite() || !x.is_finite() || !y.is_finite() {
+                    return Some(self.full_shadow());
+                }
+                let x = (1. + x / w) * (0.5 * r);
+                let y = (1. - y / w) * (0.5 * r);
+                left = left.min(x.floor() - 2.).max(0.);
+                top = top.min(y.floor() - 2.).max(0.);
+                right = right.max(x.ceil() + 2.).min(r);
+                bottom = bottom.max(y.ceil() + 2.).min(r);
+            }
+        }
+        (right > left && bottom > top).then_some(D3D11_VIEWPORT {
+            TopLeftX: left,
+            TopLeftY: top,
+            Width: right - left,
+            Height: bottom - top,
+            MaxDepth: 1.,
+            ..Default::default()
+        })
+    }
+
+    fn full_shadow(&self) -> D3D11_VIEWPORT {
+        D3D11_VIEWPORT {
+            Width: self.res as f32,
+            Height: self.res as f32,
+            MaxDepth: 1.,
+            ..Default::default()
+        }
     }
 
     fn sun_pass(
@@ -628,16 +688,27 @@ impl Scene {
                 }
                 // Feature level 10 cannot use a depth-stencil surface as a copy destination.
                 c.OMSetRenderTargets(None, &target.view);
-                c.ClearDepthStencilView(&target.view, D3D11_CLEAR_DEPTH.0 as u32, 1., 0);
-                c.IASetInputLayout(None);
-                c.VSSetShader(&self.screen_vs, None);
-                c.PSSetShader(&self.restore_ps, None);
-                c.PSSetShaderResources(0, Some(&[Some(cache.map.srv.clone())]));
-                c.Draw(3, 0);
-                c.PSSetShaderResources(0, Some(&[None]));
-                c.PSSetShader(None, None);
-                c.VSSetShader(&self.depth_vs, None);
-                c.IASetInputLayout(&self.layout);
+                let previous = cache.previous.replace(self.damage(draws, vp));
+                let region = if dirty {
+                    Some(self.full_shadow())
+                } else {
+                    previous
+                };
+                if let Some(rect) = region {
+                    c.RSSetViewports(Some(&[rect]));
+                    c.OMSetDepthStencilState(&self.overwrite, 0);
+                    c.IASetInputLayout(None);
+                    c.VSSetShader(&self.screen_vs, None);
+                    c.PSSetShader(&self.restore_ps, None);
+                    c.PSSetShaderResources(0, Some(&[Some(cache.map.srv.clone())]));
+                    c.Draw(3, 0);
+                    c.PSSetShaderResources(0, Some(&[None]));
+                    c.PSSetShader(None, None);
+                    c.VSSetShader(&self.depth_vs, None);
+                    c.IASetInputLayout(&self.layout);
+                    c.OMSetDepthStencilState(None, 0);
+                    self.viewport(self.res, self.res);
+                }
                 self.geometry(draws, vp, Pass::Moving, stats);
             } else {
                 c.OMSetRenderTargets(None, &target.view);
