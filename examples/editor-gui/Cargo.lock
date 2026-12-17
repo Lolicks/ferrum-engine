@@ -1061,11 +1061,11 @@ dependencies = [
 
 [[package]]
 name = "ferrum-alloc"
-version = "2.2.2"
+version = "2.3.0"
 
 [[package]]
 name = "ferrum-core"
-version = "2.2.2"
+version = "2.3.0"
 dependencies = [
  "ferrum-alloc",
  "ferrum-ecs",
@@ -1075,7 +1075,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-ecs"
-version = "2.2.2"
+version = "2.3.0"
 dependencies = [
  "ferrum-ecs-macros",
  "ferrum-jobs",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-ecs-macros"
-version = "2.2.2"
+version = "2.3.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1103,14 +1103,14 @@ dependencies = [
 
 [[package]]
 name = "ferrum-jobs"
-version = "2.2.2"
+version = "2.3.0"
 dependencies = [
  "crossbeam-deque",
 ]
 
 [[package]]
 name = "ferrum-math"
-version = "2.2.2"
+version = "2.3.0"
 dependencies = [
  "glam",
  "wide",
