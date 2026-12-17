@@ -818,7 +818,9 @@ impl<'a> Rasterizer<'a> {
     }
 
     pub fn set_state(&mut self, state: DrawState) {
-        self.fog_enabled = state.fog_density > 0.0 || state.fog_end > state.fog_start;
+        // MAX is the default far sentinel, not a finite fog interval.
+        let linear = state.fog_end > state.fog_start && state.fog_end != f32::MAX;
+        self.fog_enabled = state.fog_density > 0.0 || linear;
         self.state = state;
     }
 
@@ -841,6 +843,14 @@ impl<'a> Rasterizer<'a> {
             self.raster_triangle(&a, &b, &c);
             return;
         }
+        // Avoid allocating a polygon for geometry wholly beyond one plane.
+        if (0..6).any(|plane| {
+            a.plane_distance(plane) < 0.0
+                && b.plane_distance(plane) < 0.0
+                && c.plane_distance(plane) < 0.0
+        }) {
+            return;
+        }
         let polygon = clip_polygon(&[a, b, c]);
         if polygon.len() < 3 {
             return;
@@ -850,7 +860,24 @@ impl<'a> Rasterizer<'a> {
         }
     }
 
+    fn can_pack_flat(&self) -> bool {
+        self.state.shading == Shading::Flat
+            && self.state.blend == Blend::Opaque
+            && self.texture.is_none()
+            && !self.fog_enabled
+    }
+
     fn raster_triangle(&mut self, a: &ClipVertex, b: &ClipVertex, c: &ClipVertex) {
+        // Select once per triangle. The generic path retains texture,
+        // fog, interpolation, blending and alpha-test semantics.
+        if self.can_pack_flat() {
+            self.raster_inner::<true>(a, b, c);
+        } else {
+            self.raster_inner::<false>(a, b, c);
+        }
+    }
+
+    fn raster_inner<const FLAT: bool>(&mut self, a: &ClipVertex, b: &ClipVertex, c: &ClipVertex) {
         let va = ScreenVertex::from_clip(a, &self.viewport);
         let vb = ScreenVertex::from_clip(b, &self.viewport);
         let vc = ScreenVertex::from_clip(c, &self.viewport);
@@ -901,12 +928,13 @@ impl<'a> Rasterizer<'a> {
         let iw = [va.inv_w, vb.inv_w, vc.inv_w];
         let depth = [va.depth, vb.depth, vc.depth];
         let flat_color = va.color;
+        let packed = if FLAT { flat_color.map(to_u8) } else { [0; 4] };
 
         // Per-pixel UV step (d uv / d x) for mip level selection: the
         // perspective-correct uv changes by this much per pixel column.
         // d(p_i)/dx = (dw_i/dx * inv_area * iw_i - b_i * iw_i * d(sum)/dx) / sum^2,
         // approximated here at the triangle centroid (b_i = 1/3).
-        let lod_step = if self.mips.is_some() {
+        let lod_step = if !FLAT && self.mips.is_some() {
             let sum = (iw[0] + iw[1] + iw[2]) / 3.0;
             let dsum = (dw0_dx * iw[0] + dw1_dx * iw[1] + dw2_dx * iw[2]) * inv_area;
             if sum > 1e-8 {
@@ -943,20 +971,28 @@ impl<'a> Rasterizer<'a> {
                         if z < self.depth[idx] {
                             let sum = b0 * iw[0] + b1 * iw[1] + b2 * iw[2];
                             if sum > 1e-8 {
-                                let p0 = b0 * iw[0] / sum;
-                                let p1 = b1 * iw[1] / sum;
-                                let p2 = b2 * iw[2] / sum;
                                 self.fragments += 1;
-                                self.shade_and_write(
-                                    idx,
-                                    z,
-                                    [p0, p1, p2],
-                                    &va,
-                                    &vb,
-                                    &vc,
-                                    flat_color,
-                                    lod_step,
-                                );
+                                if FLAT {
+                                    let start = idx * 4;
+                                    self.color[start..start + 4].copy_from_slice(&packed);
+                                    if self.state.write_depth {
+                                        self.depth[idx] = z;
+                                    }
+                                } else {
+                                    let p0 = b0 * iw[0] / sum;
+                                    let p1 = b1 * iw[1] / sum;
+                                    let p2 = b2 * iw[2] / sum;
+                                    self.shade_and_write(
+                                        idx,
+                                        z,
+                                        [p0, p1, p2],
+                                        &va,
+                                        &vb,
+                                        &vc,
+                                        flat_color,
+                                        lod_step,
+                                    );
+                                }
                             }
                         } else {
                             self.depth_rejected += 1;
@@ -1065,7 +1101,8 @@ impl<'a> Rasterizer<'a> {
             let factor = ((dist - self.state.fog_start)
                 / (self.state.fog_end - self.state.fog_start))
                 .clamp(0.0, 1.0);
-            let factor = if self.state.fog_end > self.state.fog_start {
+            let linear = self.state.fog_end > self.state.fog_start;
+            let factor = if linear && self.state.fog_end != f32::MAX {
                 factor
             } else {
                 (1.0 - (-self.state.fog_density * dist).exp()).clamp(0.0, 1.0)
@@ -3143,6 +3180,74 @@ mod tests {
     fn tri_ndc(a: [f32; 2], b: [f32; 2], c: [f32; 2], z: f32) -> [ClipVertex; 3] {
         let v = |p: [f32; 2]| ClipVertex::new([p[0], p[1], z, 1.0]);
         [v(a), v(b), v(c)]
+    }
+
+    #[test]
+    fn default_fog_does_not_disable_flat_path() {
+        let mut fb = Framebuffer::new(8, 8);
+        let mut r = Rasterizer::new(&mut fb);
+        let flat = DrawState {
+            shading: Shading::Flat,
+            ..DrawState::default()
+        };
+        r.set_state(flat);
+        assert!(r.can_pack_flat());
+        r.set_state(DrawState {
+            fog_density: 1.0,
+            ..flat
+        });
+        assert!(!r.can_pack_flat());
+        r.set_state(DrawState {
+            fog_end: 0.9,
+            ..flat
+        });
+        assert!(!r.can_pack_flat());
+        r.set_state(DrawState {
+            blend: Blend::Alpha,
+            ..flat
+        });
+        assert!(!r.can_pack_flat());
+    }
+
+    #[test]
+    fn opaque_flat_matches_general_path() {
+        fn render(fast: bool, write_depth: bool) -> (Framebuffer, (u64, u64)) {
+            let mut fb = Framebuffer::new(67, 51);
+            fb.clear([23, 57, 86, 11]);
+            let mut r = Rasterizer::new(&mut fb);
+            r.set_state(DrawState {
+                shading: Shading::Flat,
+                cull: false,
+                write_depth,
+                ..DrawState::default()
+            });
+            for z in [0.45, 0.85, 0.23] {
+                let mut tri = tri_ndc([-1.4, -0.6], [0.9, -0.7], [0.1, 1.1], z);
+                tri[0].color = [1.3, 0.25, -0.1, 0.42];
+                tri[1].position[3] = 1.2;
+                tri[2].color = [0.2, 0.7, 0.1, 0.9];
+                for [a, b, c] in [tri, [tri[2], tri[1], tri[0]]] {
+                    if fast {
+                        r.draw_triangle(a, b, c);
+                    } else {
+                        let poly = clip_polygon(&[a, b, c]);
+                        for pair in poly.windows(2).skip(1) {
+                            r.raster_inner::<false>(&poly[0], &pair[0], &pair[1]);
+                        }
+                    }
+                }
+            }
+            let stats = r.fragment_stats();
+            (fb, stats)
+        }
+        for write in [false, true] {
+            let (fast, stats) = render(true, write);
+            let (reference, expected) = render(false, write);
+            assert!(stats.0 > 0);
+            assert_eq!(stats, expected);
+            assert_eq!(fast.color(), reference.color());
+            assert_eq!(fast.depth(), reference.depth());
+        }
     }
 
     #[test]
