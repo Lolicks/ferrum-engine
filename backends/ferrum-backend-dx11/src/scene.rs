@@ -64,6 +64,7 @@ pub struct Environment {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct Uniforms {
     frame: Frame,
     near: Matrix,
@@ -852,16 +853,30 @@ impl Scene {
         }
         Ok(stats)
     }
-    /// Diagnostic readback; stalls the GPU. Never called during interactive rendering.
-    pub fn pixels(&self) -> Result<Vec<u8>> {
-        let mut d = desc(self.width, self.height, DXGI_FORMAT_R8G8B8A8_UNORM, 0);
+    /// Read back the far shadow depth for diagnostics, never on the frame path.
+    pub fn shadow_pixels(&self) -> Result<Vec<u8>> {
+        self.read_pixels(
+            &self.shadow.texture,
+            self.res,
+            self.res,
+            DXGI_FORMAT_R32_TYPELESS,
+        )
+    }
+    fn read_pixels(
+        &self,
+        texture: &ID3D11Texture2D,
+        w: u32,
+        h: u32,
+        format: DXGI_FORMAT,
+    ) -> Result<Vec<u8>> {
+        let mut d = desc(w, h, format, 0);
         d.Usage = D3D11_USAGE_STAGING;
         d.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
         let stage = tex(&self.dev, d)?;
-        let row = self.width as usize * 4;
-        let mut out = vec![0; row * self.height as usize];
+        let row = w as usize * 4;
+        let mut out = vec![0; row * h as usize];
         unsafe {
-            self.ctx.CopyResource(&stage, &self.target);
+            self.ctx.CopyResource(&stage, texture);
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             self.ctx.Map(&stage, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
             for (y, dst) in out.chunks_exact_mut(row).enumerate() {
@@ -871,6 +886,15 @@ impl Scene {
             self.ctx.Unmap(&stage, 0);
         }
         Ok(out)
+    }
+    /// Diagnostic readback; stalls the GPU. Never called during interactive rendering.
+    pub fn pixels(&self) -> Result<Vec<u8>> {
+        self.read_pixels(
+            &self.target,
+            self.width,
+            self.height,
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+        )
     }
 }
 #[test]
