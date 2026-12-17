@@ -570,7 +570,7 @@ impl<'a> ExtensionContext<'a> {
 pub trait Extension: Send + Sync {
     fn info(&self) -> ExtensionInfo;
     fn register(&self, ctx: &mut ExtensionContext) -> Result<(), ExtensionError>;
-    /// Cleanup hook invoked by the host on unregister (owned registrations only).
+    /// Called on owned removal and on managed host teardown in reverse order.
     fn shutdown(&self) {}
 }
 

@@ -3,6 +3,47 @@ use super::*;
 /// Assemble an isolated host from owned extensions in any input order.
 /// Required dependencies take precedence. Optional providers start first
 /// when possible. Ties and optional cycles use insertion order.
+///
+/// A game can wire systems through a shared event type and a world resource.
+/// Registration order is independent of the order of calls to `with` for
+/// required providers. Frame execution still follows scheduler stages and
+/// priorities. Draining an event queue consumes its messages.
+///
+/// ```
+/// use ferrum_extension_api::*;
+///
+/// struct Hit(u32);
+/// struct Combat;
+/// struct Score;
+///
+/// impl Extension for Combat {
+///     fn info(&self) -> ExtensionInfo {
+///         ExtensionInfo::new("combat", "1.0.0")
+///     }
+///     fn register(&self, ctx: &mut ExtensionContext) -> Result<(), ExtensionError> {
+///         ctx.register_system("hit", |ctx, _| ctx.emit(Hit(3)));
+///         Ok(())
+///     }
+/// }
+///
+/// impl Extension for Score {
+///     fn info(&self) -> ExtensionInfo {
+///         ExtensionInfo::new("score", "1.0.0").with_dependencies(&["combat"])
+///     }
+///     fn register(&self, ctx: &mut ExtensionContext) -> Result<(), ExtensionError> {
+///         ctx.insert_resource(0u32);
+///         ctx.register_system("score", |ctx, _| {
+///             let points: u32 = ctx.events_mut::<Hit>().drain().map(|h| h.0).sum();
+///             *ctx.resource_mut::<u32>().unwrap() += points;
+///         });
+///         Ok(())
+///     }
+/// }
+///
+/// let mut host = ExtensionBuilder::default().with(Score).with(Combat).build().unwrap();
+/// host.run_systems(1.0 / 60.0);
+/// assert_eq!(host.world().resource::<u32>(), Some(&3));
+/// ```
 #[derive(Default)]
 pub struct ExtensionBuilder {
     pending: Vec<(ExtensionInfo, Box<dyn Extension>)>,
@@ -128,6 +169,20 @@ mod tests {
             assert!(result.is_err());
         }
         assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn optional_cycle_uses_input_order_and_allows_unload() {
+        let log = Log::default();
+        let mut a = probe("a", &[], &log);
+        let mut b = probe("b", &[], &log);
+        a.0.optional_dependencies = &["b"];
+        b.0.optional_dependencies = &["a"];
+        let mut host = ExtensionBuilder::default().with(b).with(a).build().unwrap();
+        assert!(host.register_extension_owned(probe("a", &[], &log)).is_err());
+        host.unregister_extension("b").unwrap();
+        drop(host);
+        assert_eq!(*log.lock().unwrap(), ["b", "a", "-b", "-a"]);
     }
 
     #[test]
