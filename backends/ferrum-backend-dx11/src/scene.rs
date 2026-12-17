@@ -72,6 +72,7 @@ struct Uniforms {
 }
 
 pub struct Mesh {
+    cacheable: bool,
     vb: ID3D11Buffer,
     ib: ID3D11Buffer,
     count: u32,
@@ -95,10 +96,35 @@ struct Color {
     srv: ID3D11ShaderResourceView,
 }
 struct Depth {
+    texture: ID3D11Texture2D,
     view: ID3D11DepthStencilView,
     srv: ID3D11ShaderResourceView,
 }
+impl Mesh {
+    /// Mark a normally stationary caster. Transform changes still invalidate the map.
+    pub fn set_static_caster(&mut self, enabled: bool) {
+        self.cacheable = enabled;
+    }
+}
+
+struct CachedDepth {
+    map: Depth,
+    vp: Matrix,
+    // Holding the immutable vertex buffer prevents identity reuse after mesh deletion.
+    keys: Vec<(ID3D11Buffer, Matrix)>,
+}
+
+#[derive(Clone, Copy)]
+enum Pass {
+    Geometry,
+    All,
+    Stationary,
+    Moving,
+}
+
 pub struct Scene {
+    cache_enabled: bool,
+    cached: [Option<CachedDepth>; 2],
     dev: ID3D11Device,
     ctx: ID3D11DeviceContext,
     chain: Option<IDXGISwapChain>,
@@ -118,6 +144,7 @@ pub struct Scene {
     layout: ID3D11InputLayout,
     mesh_vs: ID3D11VertexShader,
     depth_vs: ID3D11VertexShader,
+    restore_ps: ID3D11PixelShader,
     screen_vs: ID3D11VertexShader,
     mesh_ps: ID3D11PixelShader,
     light_ps: ID3D11PixelShader,
@@ -210,6 +237,7 @@ fn depth(dev: &ID3D11Device, w: u32, h: u32) -> Result<Depth> {
         dev.CreateShaderResourceView(&t, Some(&sd), Some(&mut srv))?;
     }
     Ok(Depth {
+        texture: t,
         view: view.unwrap(),
         srv: srv.unwrap(),
     })
@@ -451,12 +479,15 @@ impl Scene {
                 depth: depth(&dev, w, h)?,
                 shadow: depth(&dev, res, res)?,
                 near: None,
+                cache_enabled: false,
+                cached: [None, None],
                 contact: None,
                 contact_ps: ps(b"ContactPS\0")?,
                 frame: buffer::<Uniforms>(&dev, D3D11_BIND_CONSTANT_BUFFER, None)?,
                 object: buffer::<Object>(&dev, D3D11_BIND_CONSTANT_BUFFER, None)?,
                 mesh_vs,
                 depth_vs,
+                restore_ps: ps(b"RestoreDepthPS\0")?,
                 screen_vs,
                 mesh_ps,
                 light_ps,
@@ -489,6 +520,7 @@ impl Scene {
             }
         }
         Ok(Mesh {
+            cacheable: false,
             vb: buffer(&self.dev, D3D11_BIND_VERTEX_BUFFER, Some(v))?,
             ib: buffer(&self.dev, D3D11_BIND_INDEX_BUFFER, Some(i))?,
             count: i.len() as u32,
@@ -536,7 +568,87 @@ impl Scene {
             }]));
         }
     }
-    fn geometry(&self, draws: &[Draw<'_>], vp: &Matrix, shadow: bool, stats: &mut Stats) {
+    /// Opt in to one extra D32 surface per active cascade. Disable to release them.
+    pub fn set_shadow_cache(&mut self, enabled: bool) {
+        self.cache_enabled = enabled;
+        if !enabled {
+            self.cached = [None, None];
+        }
+    }
+
+    fn prepare_depth(&mut self, slot: usize, vp: Matrix, draws: &[Draw<'_>]) -> Result<bool> {
+        let stationary = || draws.iter().filter(|d| d.casts_shadow && d.mesh.cacheable);
+        if !self.cache_enabled || stationary().next().is_none() {
+            self.cached[slot] = None;
+            return Ok(false);
+        }
+        if let Some(cache) = &self.cached[slot] {
+            let current = stationary().map(|d| (&d.mesh.vb, d.object.model));
+            let saved = cache.keys.iter().map(|(vb, m)| (vb, *m));
+            if cache.vp == vp && current.eq(saved) {
+                return Ok(false);
+            }
+        }
+        if self.cached[slot].is_none() {
+            self.cached[slot] = Some(CachedDepth {
+                map: depth(&self.dev, self.res, self.res)?,
+                vp,
+                keys: Vec::new(),
+            });
+        }
+        let cache = self.cached[slot].as_mut().unwrap();
+        cache.vp = vp;
+        cache.keys.clear();
+        let keys = stationary().map(|d| (d.mesh.vb.clone(), d.object.model));
+        cache.keys.extend(keys);
+        Ok(true)
+    }
+
+    fn sun_pass(
+        &self,
+        slot: usize,
+        dirty: bool,
+        draws: &[Draw<'_>],
+        vp: &Matrix,
+        stats: &mut Stats,
+    ) {
+        let c = &self.ctx;
+        let target = if slot == 0 {
+            &self.shadow
+        } else {
+            self.near.as_ref().unwrap()
+        };
+        unsafe {
+            if let Some(cache) = &self.cached[slot] {
+                if dirty {
+                    let view = &cache.map.view;
+                    c.OMSetRenderTargets(None, view);
+                    c.ClearDepthStencilView(view, D3D11_CLEAR_DEPTH.0 as u32, 1., 0);
+                    self.geometry(draws, vp, Pass::Stationary, stats);
+                }
+                // Feature level 10 cannot use a depth-stencil surface as a copy destination.
+                c.OMSetRenderTargets(None, &target.view);
+                c.ClearDepthStencilView(&target.view, D3D11_CLEAR_DEPTH.0 as u32, 1., 0);
+                c.IASetInputLayout(None);
+                c.VSSetShader(&self.screen_vs, None);
+                c.PSSetShader(&self.restore_ps, None);
+                c.PSSetShaderResources(0, Some(&[Some(cache.map.srv.clone())]));
+                c.Draw(3, 0);
+                c.PSSetShaderResources(0, Some(&[None]));
+                c.PSSetShader(None, None);
+                c.VSSetShader(&self.depth_vs, None);
+                c.IASetInputLayout(&self.layout);
+                self.geometry(draws, vp, Pass::Moving, stats);
+            } else {
+                c.OMSetRenderTargets(None, &target.view);
+                c.ClearDepthStencilView(&target.view, D3D11_CLEAR_DEPTH.0 as u32, 1., 0);
+                self.geometry(draws, vp, Pass::All, stats);
+            }
+        }
+    }
+
+    fn geometry(&self, draws: &[Draw<'_>], vp: &Matrix, pass: Pass, stats: &mut Stats) {
+        let shadow = !matches!(pass, Pass::Geometry);
         let c = &self.ctx;
         let sorted = !shadow && self.front_to_back;
         let count = if sorted {
@@ -547,6 +659,12 @@ impl Scene {
         for i in 0..count {
             let index = if sorted { self.opaque_order[i].1 } else { i };
             let d = &draws[index];
+            if matches!(pass, Pass::Moving) && d.mesh.cacheable {
+                continue;
+            }
+            if matches!(pass, Pass::Stationary) && !d.mesh.cacheable {
+                continue;
+            }
             if shadow && !d.casts_shadow {
                 continue;
             }
@@ -622,6 +740,12 @@ impl Scene {
         if ao && self.contact.is_none() {
             self.contact = Some(color(&self.dev, aw, ah, DXGI_FORMAT_R16G16B16A16_FLOAT)?);
         }
+        let far_dirty = mode >= 3 && self.prepare_depth(0, f.sun_camera, draws)?;
+        let near_dirty = if let Some(split) = cascade {
+            self.prepare_depth(1, split.camera, draws)?
+        } else {
+            false
+        };
         let mut stats = Stats::default();
         if self.front_to_back {
             self.prepare_opaque(draws, &f.camera, &mut stats);
@@ -663,18 +787,13 @@ impl Scene {
             c.RSSetState(&self.raster);
             if mode >= 3 {
                 self.viewport(self.res, self.res);
-                c.OMSetRenderTargets(None, &self.shadow.view);
-                c.ClearDepthStencilView(&self.shadow.view, D3D11_CLEAR_DEPTH.0 as u32, 1., 0);
                 c.VSSetShader(&self.depth_vs, None);
                 c.PSSetShader(None, None);
-                self.geometry(draws, &f.sun_camera, true, &mut stats);
+                self.sun_pass(0, far_dirty, draws, &f.sun_camera, &mut stats);
                 if let Some(split) = cascade {
-                    let view = &self.near.as_ref().unwrap().view;
-                    c.OMSetRenderTargets(None, view);
-                    c.ClearDepthStencilView(view, D3D11_CLEAR_DEPTH.0 as u32, 1., 0);
                     uniforms.frame.sun_camera = split.camera;
                     update(&uniforms);
-                    self.geometry(draws, &split.camera, true, &mut stats);
+                    self.sun_pass(1, near_dirty, draws, &split.camera, &mut stats);
                     uniforms.frame.sun_camera = f.sun_camera;
                     update(&uniforms);
                 }
@@ -692,7 +811,7 @@ impl Scene {
             c.ClearRenderTargetView(&self.normal.view, &[0.5, 0.5, 1., 1.]);
             c.VSSetShader(&self.mesh_vs, None);
             c.PSSetShader(&self.mesh_ps, None);
-            self.geometry(draws, &f.camera, false, &mut stats);
+            self.geometry(draws, &f.camera, Pass::Geometry, &mut stats);
             c.IASetInputLayout(None);
             c.VSSetShader(&self.screen_vs, None);
             c.PSSetSamplers(
@@ -741,16 +860,30 @@ impl Scene {
         }
         Ok(stats)
     }
-    /// Diagnostic readback; stalls the GPU. Never called during interactive rendering.
-    pub fn pixels(&self) -> Result<Vec<u8>> {
-        let mut d = desc(self.width, self.height, DXGI_FORMAT_R8G8B8A8_UNORM, 0);
+    /// Read back the far shadow depth for diagnostics, never on the frame path.
+    pub fn shadow_pixels(&self) -> Result<Vec<u8>> {
+        self.read_pixels(
+            &self.shadow.texture,
+            self.res,
+            self.res,
+            DXGI_FORMAT_R32_TYPELESS,
+        )
+    }
+    fn read_pixels(
+        &self,
+        texture: &ID3D11Texture2D,
+        w: u32,
+        h: u32,
+        format: DXGI_FORMAT,
+    ) -> Result<Vec<u8>> {
+        let mut d = desc(w, h, format, 0);
         d.Usage = D3D11_USAGE_STAGING;
         d.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
         let stage = tex(&self.dev, d)?;
-        let row = self.width as usize * 4;
-        let mut out = vec![0; row * self.height as usize];
+        let row = w as usize * 4;
+        let mut out = vec![0; row * h as usize];
         unsafe {
-            self.ctx.CopyResource(&stage, &self.target);
+            self.ctx.CopyResource(&stage, texture);
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             self.ctx.Map(&stage, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
             for (y, dst) in out.chunks_exact_mut(row).enumerate() {
@@ -760,6 +893,15 @@ impl Scene {
             self.ctx.Unmap(&stage, 0);
         }
         Ok(out)
+    }
+    /// Diagnostic readback; stalls the GPU. Never called during interactive rendering.
+    pub fn pixels(&self) -> Result<Vec<u8>> {
+        self.read_pixels(
+            &self.target,
+            self.width,
+            self.height,
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+        )
     }
 }
 #[test]
@@ -776,7 +918,8 @@ fn warp_indexed_and_culled() {
         normal: [0., 0., 1.],
         color: [1., 0., 0., 1.],
     });
-    let mesh = s.upload(&vertices, &[0, 1, 2]).unwrap();
+    let mut mesh = s.upload(&vertices, &[0, 1, 2]).unwrap();
+    mesh.set_static_caster(true);
     let frame = Frame {
         camera: identity,
         inverse_camera: identity,
@@ -819,6 +962,19 @@ fn warp_indexed_and_culled() {
     assert!(s.near.is_some() && s.contact.is_some());
     assert_eq!(s.render(frame, list, 4).unwrap().shadow_triangles, 1);
     assert_eq!(s.pixels().unwrap(), reference);
+    s.set_shadow_cache(true);
+    let cold = s.render_with(frame, list, 4, quality).unwrap();
+    let warm = s.render_with(frame, list, 4, quality).unwrap();
+    assert_eq!((cold.shadow_triangles, warm.shadow_triangles), (2, 0));
+    let mut changed = frame;
+    changed.sun_camera[3][0] = 0.05;
+    let refreshed = s.render_with(changed, list, 4, quality).unwrap();
+    assert_eq!(refreshed.shadow_triangles, 1);
+    draw.object.model[3][0] = 0.1;
+    let moved = s.render(changed, std::slice::from_ref(&draw), 4).unwrap();
+    assert_eq!(moved.shadow_triangles, 1);
+    s.set_shadow_cache(false);
+    assert!(s.cached.iter().all(Option::is_none));
     draw.object.model[3][0] = 4.;
     assert_eq!(s.render(frame, &[draw], 4).unwrap().culled, 1);
 }

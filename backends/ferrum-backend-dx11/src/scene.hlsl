@@ -47,6 +47,9 @@ Quad ScreenVS(uint id:SV_VertexID){
     return o;
 }
 Texture2D baseTex:register(t0);
+float RestoreDepthPS(Quad q):SV_Depth {
+    return baseTex.Load(int3(int2(q.p.xy),0)).r;
+}
 Texture2D normalTex:register(t1);
 Texture2D<float> depthTex:register(t2);
 Texture2D<float> sunTex:register(t3);
