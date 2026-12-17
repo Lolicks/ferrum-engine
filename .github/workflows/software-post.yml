@@ -36,6 +36,9 @@ jobs:
           grep -q 'new(1366, 768)' "$RUNNER_TEMP/workload.rs"
           for tree in base candidate; do
             cp "$RUNNER_TEMP/workload.rs" "$tree/$bench"
+            # The checkouts predate the first build. Force Cargo to rebuild
+            # the library too, even if it reuses workspace fingerprints.
+            touch "$tree/crates/ferrum-render/src/software.rs"
             echo "Measuring $tree"
             (cd "$tree" && cargo bench --locked -p ferrum-render --bench software_render -- software_post_full_1366x768 --noplot --sample-size 30 --warm-up-time 2 --measurement-time 6) | tee "$RUNNER_TEMP/$tree.log"
             echo "### $tree (1366×768, CPU, GitHub runner)" >> "$GITHUB_STEP_SUMMARY"
