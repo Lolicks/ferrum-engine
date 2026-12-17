@@ -2558,7 +2558,9 @@ impl SoftwareRenderer {
                         let t = x * 3 + c;
                         let blurred = (rows[up + t] + rows[mid + t] + rows[down + t]) / 3.0;
                         let v = *out as f32 / 255.0 + blurred * fx.bloom;
-                        *out = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                        // Widen before adding half so values just below a tie
+                        // cannot round up to it. The u8 cast saturates.
+                        *out = (f64::from(v * 255.0) + 0.5) as u8;
                     }
                 }
             }
@@ -2618,6 +2620,24 @@ impl SoftwareRenderer {
                 std::mem::swap(&mut prev_row, &mut cur_row);
             }
         }
+        // Gamma, also as a 256-entry table.
+        let gamma = (fx.gamma - 1.0).abs() > f32::EPSILON;
+        let grade = gamma || curves.is_some();
+        let mut lut = [[0u8; 256]; 3];
+        if grade {
+            let inv = 1.0 / fx.gamma.max(1e-4);
+            for v in 0..256 {
+                let index = if gamma {
+                    let x = (v as f32 / 255.0).powf(inv);
+                    (x * 255.0).round().clamp(0.0, 255.0) as u8
+                } else {
+                    v as u8
+                };
+                for (c, channel) in lut.iter_mut().enumerate() {
+                    channel[v] = curves.map_or(index, |rgb| rgb[c][index as usize]);
+                }
+            }
+        }
         // Vignette.
         if fx.vignette > 0.0 {
             let cx = w as f32 * 0.5;
@@ -2634,28 +2654,14 @@ impl SoftwareRenderer {
                     let r2 = (dx_sq + dy2) * inv_max_r2;
                     let darken = (1.0 - fx.vignette * r2).max(0.0);
                     let i = (row + x) * 4;
-                    for px in &mut self.fb.color[i..i + 3] {
-                        *px = (*px as f32 * darken) as u8;
+                    let rgb = &mut self.fb.color[i..i + 3];
+                    for (c, px) in rgb.iter_mut().enumerate() {
+                        let v = (*px as f32 * darken) as u8;
+                        *px = if grade { lut[c][v as usize] } else { v };
                     }
                 }
             }
-        }
-        // Gamma, also as a 256-entry table.
-        let gamma = (fx.gamma - 1.0).abs() > f32::EPSILON;
-        if gamma || curves.is_some() {
-            let inv = 1.0 / fx.gamma.max(1e-4);
-            let mut lut = [[0u8; 256]; 3];
-            for v in 0..256 {
-                let index = if gamma {
-                    let x = (v as f32 / 255.0).powf(inv);
-                    (x * 255.0).round().clamp(0.0, 255.0) as u8
-                } else {
-                    v as u8
-                };
-                for (c, channel) in lut.iter_mut().enumerate() {
-                    channel[v] = curves.map_or(index, |rgb| rgb[c][index as usize]);
-                }
-            }
+        } else if grade {
             for px in self.fb.color.chunks_exact_mut(4) {
                 px[0] = lut[0][px[0] as usize];
                 px[1] = lut[1][px[1] as usize];
@@ -3017,6 +3023,27 @@ mod tests {
                 assert_eq!(renderer.pixels(), expected.as_slice());
             }
         }
+    }
+
+    #[test]
+    fn fused_vignette_matches_separate_gamma() {
+        let mut renderer = SoftwareRenderer::new(17, 13);
+        for (i, v) in renderer.fb.color.iter_mut().enumerate() {
+            *v = (i * 37) as u8;
+        }
+        let mut expected = SoftwareRenderer::new(17, 13);
+        expected.fb.color.copy_from_slice(renderer.pixels());
+        let mut fx = PostFx {
+            vignette: 0.35,
+            ..PostFx::default()
+        };
+        expected.apply_post(&fx);
+        fx.vignette = 0.0;
+        fx.gamma = 2.2;
+        expected.apply_post(&fx);
+        fx.vignette = 0.35;
+        renderer.apply_post(&fx);
+        assert_eq!(renderer.pixels(), expected.pixels());
     }
 
     #[test]
