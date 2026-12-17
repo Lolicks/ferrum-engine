@@ -21,6 +21,7 @@ use ferrum_core::ecs::Entity;
 use ferrum_core::math::{Aabb, Frustum, Vec3};
 use ferrum_facade::FacadeError;
 
+pub mod relief;
 pub mod software;
 
 pub use software::{
