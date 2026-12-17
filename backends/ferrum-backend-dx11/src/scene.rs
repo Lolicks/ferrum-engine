@@ -76,6 +76,7 @@ pub struct Mesh {
     vb: ID3D11Buffer,
     ib: ID3D11Buffer,
     count: u32,
+    camera_start: u32,
     min: [f32; 3],
     max: [f32; 3],
 }
@@ -101,6 +102,16 @@ struct Depth {
     srv: ID3D11ShaderResourceView,
 }
 impl Mesh {
+    /// Skip a permanently occluded triangle prefix only in camera draws.
+    /// All indices remain available to shadow casters. Zero restores full rendering.
+    pub fn set_hidden_prefix(&mut self, triangles: u32) -> Result<()> {
+        if triangles > self.count / 3 {
+            return Err(invalid());
+        }
+        self.camera_start = triangles * 3;
+        Ok(())
+    }
+
     /// Mark a normally stationary caster. Transform changes still invalidate the map.
     pub fn set_static_caster(&mut self, enabled: bool) {
         self.cacheable = enabled;
@@ -537,6 +548,7 @@ impl Scene {
             vb: buffer(&self.dev, D3D11_BIND_VERTEX_BUFFER, Some(v))?,
             ib: buffer(&self.dev, D3D11_BIND_INDEX_BUFFER, Some(i))?,
             count: i.len() as u32,
+            camera_start: 0,
             min,
             max,
         })
@@ -745,6 +757,11 @@ impl Scene {
                 }
                 continue;
             }
+            let start = if shadow { 0 } else { d.mesh.camera_start };
+            if start == d.mesh.count {
+                stats.culled += 1;
+                continue;
+            }
             unsafe {
                 c.UpdateSubresource(
                     &self.object,
@@ -762,12 +779,12 @@ impl Scene {
                     Some([0].as_ptr()),
                 );
                 c.IASetIndexBuffer(&d.mesh.ib, DXGI_FORMAT_R32_UINT, 0);
-                c.DrawIndexed(d.mesh.count, 0, 0);
+                c.DrawIndexed(d.mesh.count - start, start, 0);
             }
             if shadow {
                 stats.shadow_triangles += u64::from(d.mesh.count / 3)
             } else {
-                stats.triangles += u64::from(d.mesh.count / 3);
+                stats.triangles += u64::from((d.mesh.count - start) / 3);
                 stats.visible += 1;
             }
         }
