@@ -745,7 +745,7 @@ impl Scene {
             1. / self.res as f32,
             mode.clamp(1, 4) as f32,
         ];
-        let mut uniforms = Uniforms {
+        let uniforms = Uniforms {
             frame: f,
             near: cascade.map_or(f.sun_camera, |s| s.camera),
             environment: [
@@ -768,7 +768,6 @@ impl Scene {
                 let ptr = std::ptr::from_ref(data).cast();
                 c.UpdateSubresource(&self.frame, 0, None, ptr, 0, 0);
             };
-            update(&uniforms);
             c.VSSetConstantBuffers(0, Some(&buffers));
             c.PSSetConstantBuffers(0, Some(&buffers));
             c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -778,15 +777,19 @@ impl Scene {
                 self.viewport(self.res, self.res);
                 c.VSSetShader(&self.depth_vs, None);
                 c.PSSetShader(None, None);
+                // Only the light projection is an input to the shadow pass.
+                let mut light = uniforms;
+                light.frame.camera = f.sun_camera;
+                update(&light);
                 self.sun_pass(0, far_dirty, draws, &f.sun_camera, &mut stats);
                 if let Some(split) = cascade {
-                    uniforms.frame.sun_camera = split.camera;
-                    update(&uniforms);
+                    light.frame.camera = split.camera;
+                    light.frame.sun_camera = split.camera;
+                    update(&light);
                     self.sun_pass(1, near_dirty, draws, &split.camera, &mut stats);
-                    uniforms.frame.sun_camera = f.sun_camera;
-                    update(&uniforms);
                 }
             }
+            update(&uniforms);
             self.viewport(self.width, self.height);
             c.OMSetRenderTargets(
                 Some(&[
