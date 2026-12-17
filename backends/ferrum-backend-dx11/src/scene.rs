@@ -75,6 +75,8 @@ pub struct Mesh {
     cacheable: bool,
     vb: ID3D11Buffer,
     ib: ID3D11Buffer,
+    index_format: DXGI_FORMAT,
+    closed_ccw: bool,
     count: u32,
     min: [f32; 3],
     max: [f32; 3],
@@ -101,6 +103,11 @@ struct Depth {
     srv: ID3D11ShaderResourceView,
 }
 impl Mesh {
+    /// Only for watertight, outward CCW meshes without mirrored transforms.
+    pub fn set_closed_ccw(&mut self, enabled: bool) {
+        self.closed_ccw = enabled;
+    }
+
     /// Mark a normally stationary caster. Transform changes still invalidate the map.
     pub fn set_static_caster(&mut self, enabled: bool) {
         self.cacheable = enabled;
@@ -154,6 +161,7 @@ pub struct Scene {
     front_to_back: bool,
     opaque_order: Vec<(f32, usize)>,
     raster: ID3D11RasterizerState,
+    backface: ID3D11RasterizerState,
     linear: ID3D11SamplerState,
     compare: ID3D11SamplerState,
 }
@@ -449,6 +457,17 @@ impl Scene {
                 },
                 Some(&mut raster),
             )?;
+            let mut backface = None;
+            dev.CreateRasterizerState(
+                &D3D11_RASTERIZER_DESC {
+                    FillMode: D3D11_FILL_SOLID,
+                    CullMode: D3D11_CULL_BACK,
+                    FrontCounterClockwise: BOOL(1),
+                    DepthClipEnable: BOOL(1),
+                    ..Default::default()
+                },
+                Some(&mut backface),
+            )?;
             let sampler = |filter| -> Result<_> {
                 let mut out = None;
                 dev.CreateSamplerState(
@@ -495,6 +514,7 @@ impl Scene {
                 front_to_back: false,
                 opaque_order: Vec::new(),
                 raster: raster.unwrap(),
+                backface: backface.unwrap(),
                 layout: layout.unwrap(),
                 linear: sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR)?,
                 compare: sampler(D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT)?,
@@ -519,10 +539,20 @@ impl Scene {
                 max[k] = max[k].max(p.position[k]);
             }
         }
+        let (ib, index_format) = if i.iter().all(|&x| x < u32::from(u16::MAX)) {
+            let small: Vec<u16> = i.iter().map(|&x| x as u16).collect();
+            let ib = buffer(&self.dev, D3D11_BIND_INDEX_BUFFER, Some(&small))?;
+            (ib, DXGI_FORMAT_R16_UINT)
+        } else {
+            let ib = buffer(&self.dev, D3D11_BIND_INDEX_BUFFER, Some(i))?;
+            (ib, DXGI_FORMAT_R32_UINT)
+        };
         Ok(Mesh {
             cacheable: false,
             vb: buffer(&self.dev, D3D11_BIND_VERTEX_BUFFER, Some(v))?,
-            ib: buffer(&self.dev, D3D11_BIND_INDEX_BUFFER, Some(i))?,
+            ib,
+            index_format,
+            closed_ccw: false,
             count: i.len() as u32,
             min,
             max,
@@ -656,6 +686,7 @@ impl Scene {
         } else {
             draws.len()
         };
+        let mut culling = false;
         for i in 0..count {
             let index = if sorted { self.opaque_order[i].1 } else { i };
             let d = &draws[index];
@@ -690,7 +721,12 @@ impl Scene {
                     Some([size_of::<Vertex>() as u32].as_ptr()),
                     Some([0].as_ptr()),
                 );
-                c.IASetIndexBuffer(&d.mesh.ib, DXGI_FORMAT_R32_UINT, 0);
+                let closed = !shadow && d.mesh.closed_ccw;
+                if closed != culling {
+                    c.RSSetState(if closed { &self.backface } else { &self.raster });
+                    culling = closed;
+                }
+                c.IASetIndexBuffer(&d.mesh.ib, d.mesh.index_format, 0);
                 c.DrawIndexed(d.mesh.count, 0, 0);
             }
             if shadow {
@@ -699,6 +735,9 @@ impl Scene {
                 stats.triangles += u64::from(d.mesh.count / 3);
                 stats.visible += 1;
             }
+        }
+        if culling {
+            unsafe { c.RSSetState(&self.raster) };
         }
     }
     /// 1: albedo, 2: lighting, 3: shadowed, 4: post. No CPU readback.
