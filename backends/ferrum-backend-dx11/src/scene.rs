@@ -37,6 +37,29 @@ pub struct Object {
     pub normal: Matrix,
     pub material: [f32; 4],
 }
+/// A tighter orthographic sun projection with the same light direction as Frame.
+#[derive(Clone, Copy)]
+pub struct Cascade {
+    pub camera: Matrix,
+    pub distance: f32,
+    pub fade: f32,
+}
+
+/// Both passes are opt-in. World units are shared with the camera.
+#[derive(Clone, Copy, Default)]
+pub struct Effects {
+    pub cascade: Option<Cascade>,
+    pub ao_radius: f32,
+    pub ao_strength: f32,
+}
+
+#[repr(C)]
+struct Uniforms {
+    frame: Frame,
+    near: Matrix,
+    quality: [f32; 4],
+}
+
 pub struct Mesh {
     vb: ID3D11Buffer,
     ib: ID3D11Buffer,
@@ -78,6 +101,9 @@ pub struct Scene {
     lit: Color,
     depth: Depth,
     shadow: Depth,
+    near: Option<Depth>,
+    contact: Option<Color>,
+    contact_ps: ID3D11PixelShader,
     layout: ID3D11InputLayout,
     mesh_vs: ID3D11VertexShader,
     depth_vs: ID3D11VertexShader,
@@ -365,7 +391,10 @@ impl Scene {
                 lit: color(&dev, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT)?,
                 depth: depth(&dev, w, h)?,
                 shadow: depth(&dev, res, res)?,
-                frame: buffer::<Frame>(&dev, D3D11_BIND_CONSTANT_BUFFER, None)?,
+                near: None,
+                contact: None,
+                contact_ps: ps(b"ContactPS\0")?,
+                frame: buffer::<Uniforms>(&dev, D3D11_BIND_CONSTANT_BUFFER, None)?,
                 object: buffer::<Object>(&dev, D3D11_BIND_CONSTANT_BUFFER, None)?,
                 mesh_vs,
                 depth_vs,
@@ -486,7 +515,33 @@ impl Scene {
         }
     }
     /// 1: albedo, 2: lighting, 3: shadowed, 4: post. No CPU readback.
-    pub fn render(&mut self, mut f: Frame, draws: &[Draw<'_>], mode: u8) -> Result<Stats> {
+    pub fn render(&mut self, f: Frame, draws: &[Draw<'_>], mode: u8) -> Result<Stats> {
+        self.render_with(f, draws, mode, Effects::default())
+    }
+
+    /// Allocate optional targets on first use only. A plain render skips both passes.
+    pub fn render_with(
+        &mut self,
+        mut f: Frame,
+        draws: &[Draw<'_>],
+        mode: u8,
+        effects: Effects,
+    ) -> Result<Stats> {
+        let mut cascade = effects.cascade.filter(|_| mode >= 3);
+        if let Some(split) = &mut cascade {
+            if !split.distance.is_finite() || split.distance <= 0. || !split.fade.is_finite() {
+                return Err(invalid());
+            }
+            split.fade = split.fade.clamp(split.distance * 0.001, split.distance);
+            if self.near.is_none() {
+                self.near = Some(depth(&self.dev, self.res, self.res)?);
+            }
+        }
+        let ao = mode >= 2 && effects.ao_radius > 0. && effects.ao_strength > 0.;
+        let (aw, ah) = (self.width.div_ceil(2), self.height.div_ceil(2));
+        if ao && self.contact.is_none() {
+            self.contact = Some(color(&self.dev, aw, ah, DXGI_FORMAT_R16G16_FLOAT)?);
+        }
         let mut stats = Stats::default();
         f.size = [
             1. / self.width as f32,
@@ -494,10 +549,24 @@ impl Scene {
             1. / self.res as f32,
             mode.clamp(1, 4) as f32,
         ];
+        let mut uniforms = Uniforms {
+            frame: f,
+            near: cascade.map_or(f.sun_camera, |s| s.camera),
+            quality: [
+                if ao { effects.ao_radius } else { 0. },
+                effects.ao_strength,
+                cascade.map_or(0., |s| s.distance),
+                cascade.map_or(0., |s| s.fade),
+            ],
+        };
         let c = &self.ctx;
         unsafe {
             let buffers = [Some(self.frame.clone()), Some(self.object.clone())];
-            c.UpdateSubresource(&self.frame, 0, None, std::ptr::from_ref(&f).cast(), 0, 0);
+            let update = |data: &Uniforms| {
+                let ptr = std::ptr::from_ref(data).cast();
+                c.UpdateSubresource(&self.frame, 0, None, ptr, 0, 0);
+            };
+            update(&uniforms);
             c.VSSetConstantBuffers(0, Some(&buffers));
             c.PSSetConstantBuffers(0, Some(&buffers));
             c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -510,6 +579,16 @@ impl Scene {
                 c.VSSetShader(&self.depth_vs, None);
                 c.PSSetShader(None, None);
                 self.geometry(draws, &f.sun_camera, true, &mut stats);
+                if let Some(split) = cascade {
+                    let view = &self.near.as_ref().unwrap().view;
+                    c.OMSetRenderTargets(None, view);
+                    c.ClearDepthStencilView(view, D3D11_CLEAR_DEPTH.0 as u32, 1., 0);
+                    uniforms.frame.sun_camera = split.camera;
+                    update(&uniforms);
+                    self.geometry(draws, &split.camera, true, &mut stats);
+                    uniforms.frame.sun_camera = f.sun_camera;
+                    update(&uniforms);
+                }
             }
             self.viewport(self.width, self.height);
             c.OMSetRenderTargets(
@@ -531,6 +610,20 @@ impl Scene {
                 0,
                 Some(&[Some(self.linear.clone()), Some(self.compare.clone())]),
             );
+            let contact = self.contact.as_ref().filter(|_| ao);
+            if let Some(target) = contact {
+                self.viewport(aw, ah);
+                c.OMSetRenderTargets(Some(&[Some(target.view.clone())]), None);
+                let sources = [
+                    Some(self.albedo.srv.clone()),
+                    Some(self.normal.srv.clone()),
+                    Some(self.depth.srv.clone()),
+                ];
+                c.PSSetShaderResources(0, Some(&sources));
+                c.PSSetShader(&self.contact_ps, None);
+                c.Draw(3, 0);
+                self.viewport(self.width, self.height);
+            }
             c.OMSetRenderTargets(Some(&[Some(self.lit.view.clone())]), None);
             c.PSSetShaderResources(
                 0,
@@ -539,12 +632,15 @@ impl Scene {
                     Some(self.normal.srv.clone()),
                     Some(self.depth.srv.clone()),
                     Some(self.shadow.srv.clone()),
+                    cascade.map(|_| self.near.as_ref().unwrap().srv.clone()),
+                    contact.map(|t| t.srv.clone()),
                 ]),
             );
             c.PSSetShader(&self.light_ps, None);
             c.Draw(3, 0);
             c.OMSetRenderTargets(Some(&[Some(self.output.clone())]), None);
-            c.PSSetShaderResources(0, Some(&[Some(self.lit.srv.clone()), None, None, None]));
+            let display = [Some(self.lit.srv.clone()), None, None, None, None, None];
+            c.PSSetShaderResources(0, Some(&display));
             c.PSSetShader(&self.display_ps, None);
             c.Draw(3, 0);
             c.PSSetShaderResources(0, Some(&[None]));
@@ -616,6 +712,22 @@ fn warp_indexed_and_culled() {
         let p = s.pixels().unwrap();
         assert!(p[(32 * 64 + 32) * 4] > 150);
     }
+    let quality = Effects {
+        cascade: Some(Cascade {
+            camera: identity,
+            distance: 3.,
+            fade: 0.4,
+        }),
+        ao_radius: 0.5,
+        ao_strength: 2.,
+    };
+    let list = std::slice::from_ref(&draw);
+    let reference = s.pixels().unwrap();
+    let enhanced = s.render_with(frame, list, 4, quality).unwrap();
+    assert_eq!(enhanced.shadow_triangles, 2);
+    assert!(s.near.is_some() && s.contact.is_some());
+    assert_eq!(s.render(frame, list, 4).unwrap().shadow_triangles, 1);
+    assert_eq!(s.pixels().unwrap(), reference);
     draw.object.model[3][0] = 4.;
     assert_eq!(s.render(frame, &[draw], 4).unwrap().culled, 1);
 }
