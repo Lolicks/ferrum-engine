@@ -602,7 +602,14 @@ impl Scene {
         Ok(true)
     }
 
-    fn sun_pass(&self, slot: usize, dirty: bool, draws: &[Draw<'_>], vp: &Matrix, stats: &mut Stats) {
+    fn sun_pass(
+        &self,
+        slot: usize,
+        dirty: bool,
+        draws: &[Draw<'_>],
+        vp: &Matrix,
+        stats: &mut Stats,
+    ) {
         let c = &self.ctx;
         let target = if slot == 0 {
             &self.shadow
@@ -930,7 +937,7 @@ fn warp_indexed_and_culled() {
     let refreshed = s.render_with(changed, list, 4, quality).unwrap();
     assert_eq!(refreshed.shadow_triangles, 1);
     draw.object.model[3][0] = 0.1;
-    let moved = s.render(frame, std::slice::from_ref(&draw), 4).unwrap();
+    let moved = s.render(changed, std::slice::from_ref(&draw), 4).unwrap();
     assert_eq!(moved.shadow_triangles, 1);
     s.set_shadow_cache(false);
     assert!(s.cached.iter().all(Option::is_none));
