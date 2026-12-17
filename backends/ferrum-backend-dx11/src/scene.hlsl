@@ -76,8 +76,8 @@ float visibility(float3 p,float nl){
         float edge=1-max(abs(q.x),abs(q.y));
         weight=smoothstep(0.005,0.105,edge)*(1-smoothstep(quality.z-quality.w,quality.z,length(eye.xyz-p)));
         if(q.z<0 || q.z>1)weight=0;
-        if(weight>0)nearLight=filterSun(closeTex,q,nl,0.55);
-        if(weight>=1)return nearLight;
+        [branch] if(weight>0)nearLight=filterSun(closeTex,q,nl,0.55);
+        [branch] if(weight>=1)return nearLight;
     }
     float4 h=mul(sunCamera,float4(p,1));
     return lerp(filterSun(sunTex,h.xyz/h.w,nl,1),nearLight,weight);
@@ -143,7 +143,7 @@ float4 ContactPS(Quad q):SV_Target{
         float weight=horizon*saturate(1-d2/(quality.x*quality.x));
         occ+=weight;
         // Reuse four of the eight AO samples, two from each radius.
-        if(environment.y>0 && (i==0 || i==2 || i==5 || i==7) && weight>0.001){
+        [branch] if(environment.y>0 && (i==0 || i==2 || i==5 || i==7) && weight>0.001){
             bounce+=weight*gatherBounce(coord,source,-v*rsqrt(d2));
         }
     }
@@ -174,7 +174,7 @@ float ambientVisibility(float2 screen,float dist,out float3 bounce){
 float4 LightPS(Quad q):SV_Target {
     int3 tex=int3(q.p.xy,0);
     float4 base=baseTex.Load(tex);
-    if(base.a>0.95 || size.w<1.5) return float4(base.rgb,1);
+    [branch] if(base.a>0.95 || size.w<1.5) return float4(base.rgb,1);
     float4 data=normalTex.Load(tex);
     float3 n=normalize(data.rgb*2-1);
     float4 hp=mul(inverseCamera,float4(q.uv*float2(2,-2)+float2(-1,1),depthTex.Load(tex),1));
@@ -183,30 +183,29 @@ float4 LightPS(Quad q):SV_Target {
     float nl=saturate(dot(n,sun.xyz));
     float shade=1;
     if(size.w>=2.5 && nl>0) shade=visibility(p,nl);
-    if(base.a>0.85){
-        float3 water=waterShade(p,v,sun.xyz,environment.x)*(0.55+0.45*shade);
-        if(environment.w>0)water=airShade(water,p,eye.xyz,sun.xyz,environment.w);
-        return float4(water,1);
-    }
-    float metal=base.a*1.25;
-    float3 sky=lerp(float3(0.21,0.15,0.18),float3(0.38,0.54,0.75),n.y*0.5+0.5);
-    float3 key=float3(1.15,0.91,0.62)*shade;
-    float nh=saturate(dot(n,normalize(v+sun.xyz)));
-    float spec=pow(nh,lerp(110,9,data.a));
-    float3 env=reflect(-v,n);
-    float band=pow(saturate(1-abs(env.y-0.21)),9);
-    float3 refl=lerp(float3(0.1,0.14,0.23),float3(0.52,0.74,0.9),saturate(env.y))+band*float3(0.88,0.55,0.28);
-    float3 f0=lerp(float3(0.045,0.045,0.045),base.rgb,metal);
-    float3 bounce;
-    float contact=ambientVisibility(q.p.xy,length(eye.xyz-p),bounce);
-    sky=sky*contact+bounce*environment.y;
-    refl*=contact;
     float3 rgb;
-    if(environment.z>0)rgb=pbrShade(base.rgb,metal,data.a,n,v,sun.xyz,key,sky,refl);
-    else rgb=base.rgb*(sky+key*nl)*(1-0.34*metal)+f0*(spec*key*2.4+refl*0.76);
-    float3 delta=lamp.xyz-p;
-    float d2=max(dot(delta,delta),0.01);
-    rgb+=base.rgb*float3(1,0.53,0.22)*saturate(dot(n,delta*rsqrt(d2)))*lamp.w/(1+d2);
+    [branch] if(base.a>0.85){
+        rgb=waterShade(p,v,sun.xyz,environment.x)*(0.55+0.45*shade);
+    } else {
+        float metal=base.a*1.25;
+        float3 sky=lerp(float3(0.21,0.15,0.18),float3(0.38,0.54,0.75),n.y*0.5+0.5);
+        float3 key=float3(1.15,0.91,0.62)*shade;
+        float nh=saturate(dot(n,normalize(v+sun.xyz)));
+        float spec=pow(nh,lerp(110,9,data.a));
+        float3 env=reflect(-v,n);
+        float band=pow(saturate(1-abs(env.y-0.21)),9);
+        float3 refl=lerp(float3(0.1,0.14,0.23),float3(0.52,0.74,0.9),saturate(env.y))+band*float3(0.88,0.55,0.28);
+        float3 f0=lerp(float3(0.045,0.045,0.045),base.rgb,metal);
+        float3 bounce;
+        float contact=ambientVisibility(q.p.xy,length(eye.xyz-p),bounce);
+        sky=sky*contact+bounce*environment.y;
+        refl*=contact;
+        [branch] if(environment.z>0)rgb=pbrShade(base.rgb,metal,data.a,n,v,sun.xyz,key,sky,refl);
+        else rgb=base.rgb*(sky+key*nl)*(1-0.34*metal)+f0*(spec*key*2.4+refl*0.76);
+        float3 delta=lamp.xyz-p;
+        float d2=max(dot(delta,delta),0.01);
+        rgb+=base.rgb*float3(1,0.53,0.22)*saturate(dot(n,delta*rsqrt(d2)))*lamp.w/(1+d2);
+    }
     if(environment.w>0)rgb=airShade(rgb,p,eye.xyz,sun.xyz,environment.w);
     return float4(rgb,1);
 }
@@ -220,7 +219,7 @@ float4 DisplayPS(Quad q):SV_Target {
     float4 l=float4(lum(a),lum(b),lum(d),lum(e));
     float lo=min(lum(c),min(min(l.x,l.y),min(l.z,l.w)));
     float hi=max(lum(c),max(max(l.x,l.y),max(l.z,l.w)));
-    if(hi-lo>max(0.045,hi*0.13)){
+    [branch] if(hi-lo>max(0.045,hi*0.13)){
         float2 dir=float2(l.z+l.w-l.x-l.y,l.x+l.z-l.y-l.w);
         dir=clamp(dir/(min(abs(dir.x),abs(dir.y))+max(0.0078,dot(l,float4(.03125,.03125,.03125,.03125)))),-6,6)*px;
         float3 aa=(tap(uv-dir/6)+tap(uv+dir/6))*0.5;
