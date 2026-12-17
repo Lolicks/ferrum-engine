@@ -7,6 +7,8 @@
 //! a staging-copy optimization is a later, benchmark-gated step.
 
 mod platform;
+#[cfg(windows)]
+pub mod scene;
 
 use ferrum_facade::*;
 
