@@ -570,7 +570,7 @@ impl<'a> ExtensionContext<'a> {
 pub trait Extension: Send + Sync {
     fn info(&self) -> ExtensionInfo;
     fn register(&self, ctx: &mut ExtensionContext) -> Result<(), ExtensionError>;
-    /// Cleanup hook invoked by the host on unregister (owned registrations only).
+    /// Called on owned removal and on managed host teardown in reverse order.
     fn shutdown(&self) {}
 }
 
@@ -585,10 +585,26 @@ pub struct PlannedBatch {
 // ExtensionHost + scheduler
 // ---------------------------------------------------------------------------
 
+mod builder;
+pub use builder::ExtensionBuilder;
+
+fn check_core(info: &ExtensionInfo) -> Result<(), ExtensionError> {
+    let found = linked_core_major();
+    if info.core_major != REQUIRED_CORE_MAJOR || found != REQUIRED_CORE_MAJOR {
+        return Err(ExtensionError::IncompatibleCore {
+            extension: info.name,
+            required: REQUIRED_CORE_MAJOR,
+            found,
+        });
+    }
+    Ok(())
+}
+
 /// Owns the world, the ordered system list and the event stores;
 /// extensions register into it, the game drives it per frame.
 #[derive(Default)]
 pub struct ExtensionHost {
+    managed: bool,
     world: World,
     systems: Vec<NamedSystem>,
     profiles: Vec<SystemProfile>,
@@ -603,10 +619,9 @@ pub struct ExtensionHost {
 
 impl ExtensionHost {
     pub fn new() -> Self {
-        Self {
-            profiling: true,
-            ..Default::default()
-        }
+        let mut host = Self::default();
+        host.set_profiling_enabled(true);
+        host
     }
 
     pub fn world(&self) -> &World {
@@ -697,13 +712,9 @@ impl ExtensionHost {
     where
         F: FnOnce(&mut ExtensionContext) -> Result<(), ExtensionError>,
     {
-        let found = linked_core_major();
-        if info.core_major != REQUIRED_CORE_MAJOR || found != REQUIRED_CORE_MAJOR {
-            return Err(ExtensionError::IncompatibleCore {
-                extension: info.name,
-                required: REQUIRED_CORE_MAJOR,
-                found,
-            });
+        check_core(&info)?;
+        if self.managed && self.extensions.iter().any(|e| e.name == info.name) {
+            return Err(builder::duplicate(info.name));
         }
         for dep in info.dependencies {
             if !self.extensions.iter().any(|i| i.name == *dep) {
@@ -778,6 +789,16 @@ impl ExtensionHost {
             return Err(ExtensionError::Registration(format!(
                 "unknown extension '{name}'"
             )));
+        }
+        if self.managed {
+            for info in &self.extensions {
+                if info.dependencies.contains(&name) {
+                    return Err(ExtensionError::Registration(format!(
+                        "'{}' still requires '{name}'",
+                        info.name
+                    )));
+                }
+            }
         }
         if let Some(pos) = self.owned_extensions.iter().position(|(n, _)| *n == name) {
             let (_, boxed) = self.owned_extensions.remove(pos);
