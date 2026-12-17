@@ -1,0 +1,42 @@
+name: SDK only
+on:
+  push:
+    branches: [release/sdk-231]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sdk:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6a0ebce5e124fd94cec38a94cc8a414d95b0cd8e
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 50152379701
+          github-token: ${{ github.token }}
+          path: artifacts
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory SDK
+          git archive --format=tar -o source.tar HEAD Cargo.toml Cargo.lock rust-toolchain.toml crates extensions backends docs scripts platforms README.md CHANGELOG.md
+          if ($LASTEXITCODE) {throw 'archive'}
+          tar -xf source.tar -C SDK
+          Set-Location SDK
+          (Get-Content Cargo.toml) | Where-Object { $_ -notmatch 'examples/headless-demo' } | Set-Content Cargo.toml
+          cargo build --release -p ferrum-build --target-dir ../out
+          if ($LASTEXITCODE) {throw 'build'}
+          Copy-Item ../out/release/ferrum-build.exe .
+          Get-ChildItem ../artifacts -Recurse -File -Include ferrum-editor-gui.exe,ferrum_backend_*.dll | Copy-Item -Destination .
+          foreach ($file in 'ferrum-editor-gui.exe','ferrum_backend_dx11.dll','ferrum_backend_dx12.dll','ferrum_backend_null.dll') {if (!(Test-Path $file)) {throw $file}}
+          ./ferrum-build.exe new ../probe --name Probe --template 3d --engine-path .
+          if ($LASTEXITCODE) {throw 'generator'}
+          cargo check --manifest-path ../probe/Cargo.toml --target-dir ../out
+          if ($LASTEXITCODE) {throw 'SDK smoke'}
+          'Ferrum SDK Windows x64. Extract fully. Run ferrum-editor-gui.exe for the scene editor. From this directory run .\ferrum-build.exe new ..\MyGame --template 3d --engine-path . to create a separate Rust project. Keep SDK in place. See docs/USER_GUIDE.md.' | Set-Content START.txt
+          Get-ChildItem -Recurse -Filter *.exe | Select-Object FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ferrum-SDK-Windows-x64
+          path: SDK/
