@@ -1,0 +1,43 @@
+name: Software post comparison
+on:
+  pull_request:
+    paths:
+      - crates/ferrum-render/src/software.rs
+      - .github/workflows/software-post.yml
+permissions:
+  contents: read
+concurrency:
+  group: software-post-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_BENCH_LTO: "false"
+      CARGO_PROFILE_BENCH_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+      - name: Compare identical Criterion workloads at 1366x768
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/post-target"
+          bench=crates/ferrum-render/benches/software_render.rs
+          sed -e 's/new(1280, 720)/new(1366, 768)/g' -e 's/post_full_720p/post_full_1366x768/g' "base/$bench" > "$RUNNER_TEMP/workload.rs"
+          grep -q 'new(1366, 768)' "$RUNNER_TEMP/workload.rs"
+          for tree in base candidate; do
+            cp "$RUNNER_TEMP/workload.rs" "$tree/$bench"
+            echo "Measuring $tree"
+            (cd "$tree" && cargo bench --locked -p ferrum-render --bench software_render -- software_post_full_1366x768 --noplot --sample-size 30 --warm-up-time 2 --measurement-time 6) | tee "$RUNNER_TEMP/$tree.log"
+            echo "### $tree (1366×768, CPU, GitHub runner)" >> "$GITHUB_STEP_SUMMARY"
+            grep 'time:' "$RUNNER_TEMP/$tree.log" >> "$GITHUB_STEP_SUMMARY"
+          done
