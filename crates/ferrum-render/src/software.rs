@@ -818,7 +818,9 @@ impl<'a> Rasterizer<'a> {
     }
 
     pub fn set_state(&mut self, state: DrawState) {
-        self.fog_enabled = state.fog_density > 0.0 || state.fog_end > state.fog_start;
+        // MAX is the default far sentinel, not a finite fog interval.
+        let linear = state.fog_end > state.fog_start && state.fog_end != f32::MAX;
+        self.fog_enabled = state.fog_density > 0.0 || linear;
         self.state = state;
     }
 
@@ -858,14 +860,17 @@ impl<'a> Rasterizer<'a> {
         }
     }
 
-    fn raster_triangle(&mut self, a: &ClipVertex, b: &ClipVertex, c: &ClipVertex) {
-        // Select once per triangle. The generic path retains texture,
-        // fog, interpolation, blending and alpha-test semantics.
-        if self.state.shading == Shading::Flat
+    fn can_pack_flat(&self) -> bool {
+        self.state.shading == Shading::Flat
             && self.state.blend == Blend::Opaque
             && self.texture.is_none()
             && !self.fog_enabled
-        {
+    }
+
+    fn raster_triangle(&mut self, a: &ClipVertex, b: &ClipVertex, c: &ClipVertex) {
+        // Select once per triangle. The generic path retains texture,
+        // fog, interpolation, blending and alpha-test semantics.
+        if self.can_pack_flat() {
             self.raster_inner::<true>(a, b, c);
         } else {
             self.raster_inner::<false>(a, b, c);
@@ -1096,7 +1101,8 @@ impl<'a> Rasterizer<'a> {
             let factor = ((dist - self.state.fog_start)
                 / (self.state.fog_end - self.state.fog_start))
                 .clamp(0.0, 1.0);
-            let factor = if self.state.fog_end > self.state.fog_start {
+            let linear = self.state.fog_end > self.state.fog_start;
+            let factor = if linear && self.state.fog_end != f32::MAX {
                 factor
             } else {
                 (1.0 - (-self.state.fog_density * dist).exp()).clamp(0.0, 1.0)
@@ -3174,6 +3180,33 @@ mod tests {
     fn tri_ndc(a: [f32; 2], b: [f32; 2], c: [f32; 2], z: f32) -> [ClipVertex; 3] {
         let v = |p: [f32; 2]| ClipVertex::new([p[0], p[1], z, 1.0]);
         [v(a), v(b), v(c)]
+    }
+
+    #[test]
+    fn default_fog_does_not_disable_flat_path() {
+        let mut fb = Framebuffer::new(8, 8);
+        let mut r = Rasterizer::new(&mut fb);
+        let flat = DrawState {
+            shading: Shading::Flat,
+            ..DrawState::default()
+        };
+        r.set_state(flat);
+        assert!(r.can_pack_flat());
+        r.set_state(DrawState {
+            fog_density: 1.0,
+            ..flat
+        });
+        assert!(!r.can_pack_flat());
+        r.set_state(DrawState {
+            fog_end: 0.9,
+            ..flat
+        });
+        assert!(!r.can_pack_flat());
+        r.set_state(DrawState {
+            blend: Blend::Alpha,
+            ..flat
+        });
+        assert!(!r.can_pack_flat());
     }
 
     #[test]
