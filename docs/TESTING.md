@@ -1,46 +1,21 @@
 # Тестирование
 
-## Уровни
+[GitHub Actions](../.github/workflows/build.yml) запускает следующие задания на pull request и при обновлении main.
 
-1. **Unit** — каждый крейт тестирует свои инварианты и граничные случаи
-   (парсеры на каждом усечении файла, ECS на churn-сущностях, физика на
-   касательных/нулевых входах и т.д.). Детерминированные fuzz-lite тесты
-   (LCG-байты) живут прямо в юнит-тестах ассетов и сериализации — без nightly.
-2. **Integration** — `crates/*/tests/` (стресс ECS, сериализация+миграции,
-   derive-регистрация), `ferrum-runtime/tests/load_null_backend.rs`
-   (герметичная загрузка cdylib из temp-каталога — не зависит от того,
-   какие ещё backend-dll лежат в `target/debug`).
-3. **Демо-гейты** — assertion-gated бинари в CI job `build`:
-   `ferrum-demo-2d`, `ferrum-demo-3d`, `ferrum-demo-net`,
-   `ferrum-demo-2d-particles` (спрайт-батчинг + частицы),
-   `ferrum-demo-software-render` (CPU-растеризатор: кадр 320×240 с z-буфером,
-   освещением, мипами и постобработкой → PPM),
-   `ferrum-example-headless` (null-backend + debug-протокол),
-   smoke-сборка проекта, сгенерированного `ferrum-build new`.
-4. **Runtime-GPU** — локально (в CI нет GPU): `ferrum-demo-gpu`
-   (DX11/DX12) и `ferrum-demo-software-window` (CPU-рендер в окне).
-5. **Fuzz** — cargo-fuzz таргеты в `fuzz/` (еженедельный CI job,
-   nightly): `parse_tga`, `decode_cooked`, `load_scene`, `parse_obj_text`.
-6. **Sanitizers** — CI job на nightly+ASan (Linux) для ECS/assets;
-   локально: см. GUIDE §18.
+| Задание | Что проверяется |
+|---|---|
+| lint | rustfmt и Clippy с запретом предупреждений |
+| linux | Тесты workspace, scripts/check_tiers.py, совместимость с Rust 1.85 |
+| windows | Release DLL DX11, DX12, Null, тесты workspace, классический шаблон, демо и импорт моделей |
+| sdk | После windows распаковывает архив, генерирует проекты 2D и 3D и запускает каждый на четыре кадра без окна. Проверяет привязку переносимого проекта к Git |
 
-## Команды (все гейты — как в CI)
+Для регрессий игровой логики используйте [тест Session](USER_GUIDE.md#game-loop). Он не требует DLL. Для проверки загрузки библиотек запускайте приложение с Null и FERRUM_BACKEND_DIR. Видимый кадр, звук и производительность проверяйте на целевом устройстве.
 
-```sh
-cargo fmt --all -- --check
-cargo check --workspace
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-python scripts/check_tiers.py
-cargo +1.85 check --workspace          # MSRV (CI job msrv)
-cargo test -p ferrum-audio --features device   # если есть аудиоустройство
-```
+## Дополнительные задания
 
-Standalone-пакеты вне корневого workspace (`examples/editor-gui`, проекты,
-сгенерированные `ferrum-build new`)
-CI собирает отдельными шагами job `build` там, где это применимо;
-`examples/editor-gui` в CI не собирается (тяжёлый egui-стек; собирается
-локально — см. BUILDING.md).
+- include_platform_jobs включает [другие платформы](PLATFORM_SUPPORT.md).
+- include_soak_jobs запускает fuzz, sanitizers и bench. Еженедельное расписание включает fuzz и sanitizers. Nightly применяется в специальных проверках.
+- Результаты тестов движка и сборки конкретной игры смотрите в соответствующих репозиториях. [Workflow игры](../crates/ferrum-build/src/modular.yml.in) запускает cargo test перед упаковкой.
 
 ## Стресс
 

@@ -1,46 +1,13 @@
-# My Ferrum Game
+# Standalone game template
 
-A standalone game project (Level 3) built on Ferrum Engine.
+This directory contains an older example pinned to v2.0.0 in Cargo.toml. Its FixedLoop, HUD and save modules are separate from the current generator.
 
-## Layout
+For a new project use the [Windows SDK](../../docs/SDK.md) from main.
 
-```
-my-game/
-  Cargo.toml          # engine dependency pinned to a tag/commit
-  ferrum.toml         # project + graphics backend configuration
-  src/main.rs         # entry point and game loop
-  src/game.rs         # ECS components, systems and game logic
-  src/ui.rs           # HUD model
-  src/save.rs         # versioned, atomic save games
-  assets/             # textures, models (GLB), audio
-  shaders/            # HLSL (DX11/DX12) and MSL (Metal)
-  fonts/              # TTF/OTF files
-  scenes/             # scene files
-  config/             # runtime configuration
-  .github/workflows/  # cloud build (Windows DX12/DX11, iOS Metal)
+```powershell
+.\ferrum-build.exe new ..\Arena --modules --template 3d
 ```
 
-## Develop locally
+Choose 2d for sprites. The generated project uses Game and a software renderer. Push the generated directory including its workflow to a separate repository. Download game-windows-x64 from Actions.
 
-```bash
-cargo run
-```
-
-## Build for each backend
-
-```bash
-ferrum build --target windows --backend dx12
-ferrum build --target windows --backend dx11
-ferrum build --target ios --backend metal
-```
-
-## Cloud builds
-
-Push to GitHub: `.github/workflows/build.yml` calls the engine's reusable
-workflow, which builds Windows DX12/DX11 and iOS Metal and uploads the
-artifacts (EXE/ZIP/IPA) to the Actions tab.
-
-## Choosing a backend
-
-Edit `[graphics] backend` in `ferrum.toml` (`dx12`, `dx11`, `metal` or
-`auto`). Only a backend valid for the target platform is accepted.
+When maintaining this older template, check the pinned engine dependencies and reusable workflow together. Backend settings alone do not provide a working iOS app. See the [platform matrix](../../docs/PLATFORM_SUPPORT.md).

@@ -1,28 +1,12 @@
 # Поддержка платформ
 
-Статусы: **verified** — реально прогнан на железе/ОС; **CI-verified** —
-сборка и тесты в CI на этой платформе (headless); **compile-only** —
-компилируется/проверяется типы, runtime нет; **unsupported** — не заявляется.
+| Цель | Проверка в [build.yml](../.github/workflows/build.yml) | Граница проверки |
+|---|---|---|
+| Windows x64 | windows и sdk, тесты workspace и запуск 2D/3D через Null | Поставка SDK. Для DX11/DX12 проверяйте кадры отдельно |
+| Linux x86_64 | linux, тесты, уровни зависимостей и MSRV | Без проверки оконного вывода |
+| macOS | macos, Null и тесты | Без готовой игровой оболочки |
+| [iOS](../platforms/ios/README.md) | ios, упаковка FerrumVulkan.xcframework | Без подписанного приложения и проверки Metal |
+| [Android](../platforms/android/README.md) | android, cargo check Vulkan для aarch64 | Без установки APK |
+| [WebAssembly](../platforms/wasm/README.md) | wasm, подмножество библиотек | Без браузерного окна и игрового цикла |
 
-| Платформа | Сборка | Тесты | Окно/рендер | Аудио | Ввод | Статус |
-|---|---|---|---|---|---|---|
-| Windows x64 | ✓ локально + CI | ✓ локально (187+) + CI | DX11/DX12 — **verified** (кадры демо и игры); Vulkan/OpenGL — compile/probe | cpal device — **verified** (живое устройство) | winit/Gamepad API — частично (снапшоты) | **Основной таргет** |
-| Linux x86_64 | ✓ CI | ✓ CI (headless) | не верифицирован локально (нет дисплея/GPU в среде) | не верифицирован | не верифицирован | CI-verified (сборка+тесты) |
-| macOS (arm64/x64) | ✓ CI job | ✓ CI job (headless) | не верифицирован | не верифицирован | не верифицирован | CI-verified (сборка) |
-| Android | ✓ CI job (`android`: cargo check/build скрипты) | unit на хосте | **unsupported** до устройства | **unsupported** | **unsupported** | compile-only |
-| iOS | ✓ CI job (`ios`: скрипты xcframework, staticlib) | unit на хосте | **unsupported** до устройства/Xcode | **unsupported** | **unsupported** | compile-only |
-| WASM (`wasm32-unknown-unknown`) | ✓ CI job `wasm` (core-крейты) | host-тесты логики | web-оболочка — слой игры | — | — | compile-only (core) |
-
-Пояснения:
-
-- Мобильные платформы **не** называются поддерживаемыми по runtime:
-  наличие Swift/Gradle-скелетов и успешный `cargo check` под target —
-  не доказательство запуска. Lifecycle-бриджей (activity/view-controller
-  колбэки в движок) пока нет; это запланированная работа, а не скрытая заглушка.
-- Windows — единственная платформа с полной локальной верификацией
-  (GPU-кадры DX11/DX12, аудиоустройство, оконная игра). Даже там
-  Vulkan-кадры не прогнаны (нет системного Vulkan loader/ICD на dev-машине).
-- CI `.github/workflows/build.yml`: jobs `windows`, `linux` (там же
-  tier-проверка и MSRV), `macos`, `ios`, `android`, `wasm`, `lint`
-  (fmt + clippy), `fuzz` (еженедельно), `sanitizers`, `bench`
-  (self-hosted baseline), `release` (по тегу).
+Последние четыре задания включаются вручную через Run workflow → include_platform_jobs. Проверяйте результаты конкретного запуска. Успешная сборка Windows ничего не говорит о работе на телефоне.

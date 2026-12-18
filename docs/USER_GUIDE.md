@@ -896,7 +896,7 @@ cargo run -p ferrum-example-headless --bin ferrum-demo-model -- path/to/model.gl
 Пакетная обработка каталога `assets/` проекта — командой CLI:
 
 ```powershell
-cargo run -p ferrum-build -- cook     # assets/ -> build/cooked/*.fer1
+ferrum-build.exe cook     # assets/ -> build/cooked/*.fer1
 ```
 
 Повреждённые и враждебные входные файлы парсерам не страшны:
@@ -989,20 +989,19 @@ cargo run                    # debug
 cargo build --release        # релизный exe в target/release
 ```
 
-CLI `ferrum-build` умеет больше (амбиент — каталог проекта с
-`ferrum.toml`):
+Для следующих команд добавьте каталог SDK в PATH и перейдите в каталог игры с `ferrum.toml`. Пакет CLI находится в SDK, поэтому запуск через `cargo run -p ferrum-build` из workspace игры не подходит.
 
 ```powershell
-cargo run -p ferrum-build -- build     # cook ассетов + cargo build по плану из ferrum.toml
-cargo run -p ferrum-build -- cook      # только приготовление ассетов
-cargo run -p ferrum-build -- plan      # напечатать план команд, ничего не выполняя
-cargo run -p ferrum-build -- doctor    # проверить конфиг, backend и окружение
-cargo run -p ferrum-build -- ci validate   # готовность к облачной сборке
+ferrum-build.exe build     # cook ассетов + cargo build по плану из ferrum.toml
+ferrum-build.exe cook      # только приготовление ассетов
+ferrum-build.exe plan      # напечатать план команд, ничего не выполняя
+ferrum-build.exe doctor    # проверить конфиг, backend и окружение
+ferrum-build.exe ci validate   # готовность к облачной сборке
 ```
 
 Что нужно рядом с релизным exe:
 
-- **Software-режим**: ничего. Один exe, окно через GDI.
+- **Software-режим**. Окно через GDI не требует DLL движка. Файлы ресурсов игры всё равно нужно поставить вместе с EXE.
 - **GPU-режимы dx11/dx12**: соответствующая backend-DLL рядом с exe
   (`ferrum_backend_dx11.dll` / `ferrum_backend_dx12.dll`), либо
   каталог с ними через `FERRUM_BACKEND_DIR`. Не найденная DLL —
@@ -1137,10 +1136,10 @@ cargo run -- --frames=120                      # автопрогон на 120 �
 
 
 # --- ferrum-build по проекту ---
-cargo run -p ferrum-build -- build
-cargo run -p ferrum-build -- cook
-cargo run -p ferrum-build -- plan
-cargo run -p ferrum-build -- doctor
+ferrum-build.exe build
+ferrum-build.exe cook
+ferrum-build.exe plan
+ferrum-build.exe doctor
 
 # --- уборка ---
 cargo clean

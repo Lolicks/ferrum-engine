@@ -1,5 +1,7 @@
 # Ferrum Engine 2.0 — ход реализации спецификации
 
+Историческая запись. Статусы и результаты относятся к описанному циклу. Для текущей версии см. [статус](../DEVELOPMENT_STATUS.md), [проверки](TESTING.md) и [выпуск SDK](RELEASE_CHECKLIST.md).
+
 Статусы: NOT STARTED / IN PROGRESS / IMPLEMENTED / TESTED /
 VERIFIED ON HARDWARE / BLOCKED.
 
