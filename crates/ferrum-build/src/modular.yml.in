@@ -1,0 +1,20 @@
+name: Modular game
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test
+      - run: cargo build --release
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path package
+          Copy-Item target/release/*.exe package
+          Copy-Item assets,config,fonts,scenes,shaders,ferrum.toml package -Recurse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: game-windows-x64
+          path: package/

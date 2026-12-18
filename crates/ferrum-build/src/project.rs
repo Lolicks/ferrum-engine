@@ -537,23 +537,39 @@ impl Game {
         write(&format!("{dir_name}/.gitkeep"), String::new())?;
     }
     write("scenes/main.json", "{\"entities\":[]}\n".to_string())?;
-    write(
-        ".github/workflows/build.yml",
-        "name: Ferrum Game Build\n\non:\n  push:\n    branches: [main]\n    tags: [\"v*\"]\n  pull_request:\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\njobs:\n  build:\n    uses: Lolicks/ferrum-engine/.github/workflows/ferrum-build.yml@v2\n    with:\n      build_windows: true\n      build_ios: true\n      run_tests: true\n      validate_assets: true\n      compile_shaders: true\n      ios_ipa: true\n".to_string(),
-    )?;
-    write(
-        "README.md",
-        format!(
-            "# {name}\n\nA Ferrum Engine game project (Windows-first).\n\n\
-             The starter draws with the CPU software renderer, so `cargo run` opens a\n\
-             window with no graphics backend DLLs at all — no Vulkan/OpenGL needed.\n\
-             To render through DX11/DX12 instead, set `FERRUM_GAME_BACKEND=dx11`\n\
-             (or `dx12`) and build the backend from your engine checkout first:\n\n\
-             ```bash\ncargo run\n```\n\n\
-             Hold **Space** to spin the cube faster. Close the window to quit.\n\
-             Cloud builds run on push via `.github/workflows/build.yml`.\n"
-        ),
-    )?;
+    if modules {
+        write(
+            ".github/workflows/build.yml",
+            include_str!("modular.yml.in").to_owned(),
+        )?;
+        write(
+            "README.md",
+            format!(
+                "# {name}\n\nWASD moves the player. Space accelerates rotation.\n\n\
+                 Edit src/main.rs for input and simulation and src/game.rs for drawing.\n\
+                 Run cargo run or download the Windows artifact from GitHub Actions.\n\
+                 Cloud builds require portable dependencies. Use a Git revision instead of a local engine path.\n"
+            ),
+        )?;
+    } else {
+        write(
+            ".github/workflows/build.yml",
+            "name: Ferrum Game Build\n\non:\n  push:\n    branches: [main]\n    tags: [\"v*\"]\n  pull_request:\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\njobs:\n  build:\n    uses: Lolicks/ferrum-engine/.github/workflows/ferrum-build.yml@v2\n    with:\n      build_windows: true\n      build_ios: true\n      run_tests: true\n      validate_assets: true\n      compile_shaders: true\n      ios_ipa: true\n".to_string(),
+        )?;
+        write(
+            "README.md",
+            format!(
+                "# {name}\n\nA Ferrum Engine game project (Windows-first).\n\n\
+                 The starter draws with the CPU software renderer, so `cargo run` opens a\n\
+                 window with no graphics backend DLLs at all — no Vulkan/OpenGL needed.\n\
+                 To render through DX11/DX12 instead, set `FERRUM_GAME_BACKEND=dx11`\n\
+                 (or `dx12`) and build the backend from your engine checkout first:\n\n\
+                 ```bash\ncargo run\n```\n\n\
+                 Hold **Space** to spin the cube faster. Close the window to quit.\n\
+                 Cloud builds run on push via `.github/workflows/build.yml`.\n"
+            ),
+        )?;
+    }
     Ok(written)
 }
 

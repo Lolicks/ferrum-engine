@@ -19,8 +19,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ferrum_build::{
-    BuildProfile, Platform, ProjectConfig, ProjectFile, Template, cook_assets,
-    init_ci, plan_build, plan_platform_build, run_build, run_local_ci, validate_ci_project,
+    BuildProfile, Platform, ProjectConfig, ProjectFile, Template, cook_assets, init_ci, plan_build,
+    plan_platform_build, run_build, run_local_ci, validate_ci_project,
 };
 
 fn project_command(command: &str, args: &[String]) -> ExitCode {
@@ -29,6 +29,7 @@ fn project_command(command: &str, args: &[String]) -> ExitCode {
     let mut template = Template::CrossPlatform;
     let mut name: Option<String> = None;
     let mut modules = false;
+    let mut explicit_ref = false;
     let mut engine_ref = option_env!("FERRUM_SDK_REV")
         .unwrap_or("v2.3.1")
         .to_string();
@@ -65,6 +66,7 @@ fn project_command(command: &str, args: &[String]) -> ExitCode {
             "--engine" => {
                 i += 1;
                 if let Some(v) = args.get(i) {
+                    explicit_ref = true;
                     engine_ref = v.clone();
                 }
             }
@@ -92,6 +94,16 @@ fn project_command(command: &str, args: &[String]) -> ExitCode {
 
     let result: Result<(), String> = match command {
         "new" => {
+            if modules && !explicit_ref && option_env!("FERRUM_SDK_REV").is_none() {
+                let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+                if engine_path.is_none() && root.join("crates/ferrum-game/Cargo.toml").is_file() {
+                    engine_path = Some(root);
+                }
+                if engine_path.is_none() {
+                    eprintln!("choose --engine SHA or --engine-path for a modular project");
+                    return ExitCode::from(2);
+                }
+            }
             let project_name = name.unwrap_or_else(|| {
                 dir.file_name()
                     .and_then(|n| n.to_str())
