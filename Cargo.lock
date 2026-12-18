@@ -943,6 +943,16 @@ name = "ferrum-facade"
 version = "2.3.0"
 
 [[package]]
+name = "ferrum-game"
+version = "2.3.0"
+dependencies = [
+ "ferrum-app",
+ "ferrum-core",
+ "ferrum-extension-api",
+ "ferrum-input",
+]
+
+[[package]]
 name = "ferrum-input"
 version = "2.3.0"
 dependencies = [
