@@ -360,4 +360,3 @@ fn resp_clicked_empty(rect: egui::Rect, ui: &egui::Ui) -> bool {
     )
     .clicked()
 }
-

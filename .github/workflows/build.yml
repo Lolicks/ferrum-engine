@@ -287,6 +287,7 @@ jobs:
         with:
           workspaces: tools/editor-dx11
           cache-on-failure: true
+      - run: cargo fmt --manifest-path tools/editor-dx11/Cargo.toml --check
       - run: ./tools/editor-dx11/build.ps1
       - name: Present two frames using SM4 and WARP
         shell: pwsh
@@ -319,6 +320,7 @@ jobs:
           tar -xf source.tar -C SDK
           Set-Location SDK
           (Get-Content Cargo.toml) | Where-Object { $_ -notmatch 'examples/headless-demo' } | Set-Content Cargo.toml
+          $env:FERRUM_SDK_REV = (git rev-parse HEAD).Trim()
           cargo build --release -p ferrum-build --target-dir ../out
           if ($LASTEXITCODE) {throw 'build'}
           Copy-Item ../out/release/ferrum-build.exe .
@@ -334,6 +336,10 @@ jobs:
           if ($LASTEXITCODE) {throw 'generator'}
           cargo check --manifest-path ../probe/Cargo.toml --target-dir ../out
           if ($LASTEXITCODE) {throw 'SDK smoke'}
+          ./ferrum-build.exe new ../portable --name Portable --template 3d
+          if ($LASTEXITCODE) {throw 'portable generator'}
+          $manifest = Get-Content ../portable/Cargo.toml -Raw
+          if (!$manifest.Contains('rev = "' + $env:FERRUM_SDK_REV + '"') -or $manifest.Contains('path = ')) {throw 'invalid engine revision'}
       - uses: actions/upload-artifact@v4
         with:
           name: sdk-archive

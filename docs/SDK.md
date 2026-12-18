@@ -7,10 +7,10 @@
 В PowerShell из корня SDK выполните
 
 ```powershell
-.\ferrum-build.exe new ..\MyGame --name MyGame --template 3d --engine-path .
+.\ferrum-build.exe new ..\MyGame --name MyGame --template 3d
 ```
 
-Игра создаётся отдельно от SDK. Основной код находится в `MyGame/src/main.rs`. Сгенерированный Cargo.toml ссылается на этот каталог SDK. Сохраните его расположение или обновите пути при переносе. Для компиляции требуются Rust и инструменты MSVC.
+Игра создаётся отдельно от SDK. Основной код находится в `MyGame/src/main.rs`. Cargo.toml закрепляет коммит движка этой сборки. При первой сборке Cargo загрузит исходники с GitHub. Для локальной зависимости добавьте `--engine-path .` при создании проекта и сохраните расположение SDK. Для компиляции требуются Rust и инструменты MSVC.
 
 ## Модули
 

@@ -296,6 +296,11 @@ pub fn create_project_with_engine(
     };
 
     let dep_crates = ["ferrum-app", "ferrum-core", "ferrum-input", "ferrum-render"];
+    let selector = if engine_ref.len() == 40 && engine_ref.bytes().all(|b| b.is_ascii_hexdigit()) {
+        "rev"
+    } else {
+        "tag"
+    };
     let dep_lines: Vec<String> = match &engine_root {
         Some(root) => {
             let root = root.display().to_string().replace('\\', "/");
@@ -307,7 +312,7 @@ pub fn create_project_with_engine(
         None => dep_crates
             .iter()
             .map(|c| {
-                format!("{c} = {{ git = \"https://github.com/Lolicks/ferrum-engine\", tag = \"{engine_ref}\" }}")
+                format!("{c} = {{ git = \"https://github.com/Lolicks/ferrum-engine\", {selector} = \"{engine_ref}\" }}")
             })
             .collect(),
     };
