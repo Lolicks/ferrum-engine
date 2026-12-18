@@ -1,0 +1,20 @@
+name: DX11 editor
+on:
+  push:
+    branches: [compat/editor-dx11-sm4]
+permissions:
+  contents: read
+jobs:
+  editor:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: examples/editor-gui
+          cache-on-failure: true
+      - run: ./examples/editor-gui/build-sm4.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EditorDX11
+          path: examples/editor-gui/target/debug/ferrum-editor-gui.exe

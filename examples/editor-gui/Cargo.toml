@@ -12,5 +12,8 @@ description = "Ferrum scene editor GUI shell (egui) over ferrum-core::editor —
 
 [dependencies]
 ferrum-core = { path = "../../crates/ferrum-core" }
-eframe = { version = "0.31", features = ["wgpu"] }
+egui-directx11 = "=0.8.0"
+egui-winit = "0.31.1"
+winit = "0.30"
+windows = { version = "0.61.1", features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D", "Win32_Graphics_Dxgi_Common", "Win32_Foundation"] }
 egui = "0.31"
