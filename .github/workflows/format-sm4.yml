@@ -1,0 +1,22 @@
+name: Prepare editor sources
+on:
+  push:
+    branches: [ci/format-sm4]
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cargo generate-lockfile --manifest-path tools/editor-dx11/Cargo.toml
+          cargo fmt --manifest-path tools/editor-dx11/Cargo.toml
+          cargo fmt --manifest-path examples/editor-gui/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: formatted
+          path: |
+            tools/editor-dx11/Cargo.lock
+            tools/editor-dx11/src/main.rs
+            examples/editor-gui/src/editor.rs
