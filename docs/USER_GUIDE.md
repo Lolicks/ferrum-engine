@@ -1,14 +1,11 @@
 # Ferrum Engine — вики для разработчиков
 
-Подробное руководство по Ferrum Engine: от установки инструментов
-до своей игры, сборки релиза и отладки. Документ рассчитан на
-разработчика, который впервые открывает этот репозиторий.
+Ferrum — игровой фреймворк на Rust. Игра живёт в отдельном репозитории. Точка входа — `src/main.rs`. Для создания проекта, написания логики и сборки не нужен графический редактор.
 
-**Главное, что нужно знать сразу:**
+**Начните с [SDK для Windows](SDK.md)** и [создания проекта](#new-game). Если уже работаете с `App`, его API сохранён. Для подключения отдельных модулей и тестов без окна используйте [игровой цикл Game](#game-loop).
 
-- Ferrum — модульный игровой движок на Rust: ECS-ядро, рендер с
-  отдельными графическими backend'ами, ассет-пайплайн, ввод, звук,
-  физика, анимация, сеть, редактор сцен.
+Руководство описывает ветку `main` с [первой интеграцией ferrum-game](https://github.com/Lolicks/ferrum-engine/commit/4512aabd6ca32250352f5f5bdc7db77b64fe4dc2). В старых SDK серии 2.x этот API может отсутствовать.
+
 - Опорная платформа — **Windows**. Графика: backend'ы **DirectX 11**
   и **DirectX 12**, плюс CPU software-рендер (окно без GPU и без
   backend-DLL) и Null-backend для headless/CI.
@@ -30,9 +27,9 @@
 3. Сборка движка
 4. Запуск демо из репозитория
 5. Пути рендера: какой выбрать
-6. Создание своей игры (шаблон `ferrum-build new`)
+6. [Создание своей игры](#new-game)
 7. Подключение движка вручную
-8. Главный цикл: `ferrum-app` (`App`, `AppConfig`, `Frame`)
+8. [Игровой цикл Game и низкоуровневый App](#game-loop)
 9. Ввод: клавиши, мышь, экшены, геймпад
 10. Рендер программным способом (`frame.software`)
 11. Рендер через GPU-backend (`frame.backend`)
@@ -112,7 +109,7 @@ cd ferrum-engine
 
 | Каталог | Что внутри |
 |---|---|
-| `crates/*` | Ядро движка (Level 1): ECS, математика, рендер-модель, ввод, звук, ассеты, сериализация, сеть, редактор-модель, `ferrum-app` (главный цикл), `ferrum-build` (CLI сборки), `engine-mcp` |
+| `crates/*` | Ядро движка (Level 1): ECS, математика, рендер-модель, ввод, звук, ассеты, сериализация, сеть, редактор-модель, `ferrum-game` (модули и симуляция), `ferrum-app` (окно и время), `ferrum-build` (CLI сборки), `engine-mcp` |
 | `backends/*` | Графические backend'ы-плагины (cdylib поверх C-ABI фасада): `dx11`, `dx12`, `null` — рабочие; `vulkan`, `opengl` — legacy |
 | `extensions/*` | Расширения Level 2 поверх публичного API: motion/physics/telemetry |
 | `examples/headless-demo` | Демо-бинари движка и smoke-проверки (2D/3D/net/particles/software-window/gpu) — это примеры API, а не игры |
@@ -238,9 +235,7 @@ cargo run --manifest-path examples/editor-gui/Cargo.toml
 
 ## 5. Пути рендера: какой выбрать
 
-У игры есть три пути вывода кадра; переключаются они **одной
-переменной окружения** `FERRUM_GAME_BACKEND`, код игры при этом
-менять не нужно:
+`FERRUM_GAME_BACKEND` переопределяет выбор рендерера в `ferrum-app`. Код рисования должен поддерживать выбранный режим. Команды `frame.software` из модульных шаблонов не преобразуются автоматически в команды DirectX.
 
 | Значение | Что используется | Когда подходит |
 |---|---|---|
@@ -260,57 +255,42 @@ Vulkan, ни ICD для запуска игр Ferrum не нужны.
 
 ---
 
-## 6. Создание своей игры (шаблон `ferrum-build new`)
+<a id="new-game"></a>
 
-Генератор создаёт **запускаемую оконную игру**: цикл на
-`ferrum-app`, software-рендер по умолчанию (окно открывается без
-backend-DLL), вращающийся куб и чтение клавиш. Из корня чекаута
-движка:
+## 6. Создание своей игры
+
+В [GitHub Actions](https://github.com/Lolicks/ferrum-engine/actions/workflows/build.yml?query=branch%3Amain) откройте успешную сборку `main` с заданием `sdk`. Войдите в GitHub, скачайте `sdk-archive` и распакуйте находящийся внутри `Ferrum-SDK-Windows-x64.zip`. В PowerShell из каталога с `ferrum-build.exe` выберите одну команду.
 
 ```powershell
-cargo run -p ferrum-build -- new my-game --name "My Game" --engine-path .
-cd my-game
-cargo run
+.\ferrum-build.exe new ..\Arena --modules --template 3d
+.\ferrum-build.exe new ..\Arcade --modules --template 2d
 ```
 
-Флаги команды `new`:
+Генерация создаёт исходники. Для получения EXE через GitHub отправьте содержимое созданного каталога в отдельный репозиторий вместе с `.github/workflows/build.yml` (раздел 17). В 3D появится куб, в 2D — спрайт. WASD меняет положение объекта, удержание пробела ускоряет вращение.
 
-| Флаг | Что значит |
+| Параметр | Когда использовать |
 |---|---|
-| `<dir>` (позиционный) | Каталог проекта; должен отсутствовать или быть пустым — существующий непустой каталог генератор не перезаписывает |
-| `--name N` | Человеческое имя проекта (по умолчанию — имя каталога) |
-| `--template 2d\|3d\|cross-platform` | Тип шаблона (стартовый код один, отличается подсказка в шапке файла) |
-| `--engine-path PATH` | Зависимости по path на локальный чекаут движка (рекомендуется при разработке) |
-| `--engine REF` | Git-тег движка для зависимостей (по умолчанию `v2.2.2`); без `--engine-path` зависимости берутся с GitHub по этому тегу |
+| `--modules` | Подключает `ferrum-game`. Без флага генератор оставляет классический цикл `ferrum-app`. |
+| `--name "My Game"` | Задаёт имя вместо имени каталога. |
+| `--engine REF` | Явно выбирает тег или SHA с нужным API. По умолчанию упакованный SDK использует свою ревизию. |
+| `--engine-path PATH` | Зависимости из каталога движка. Абсолютные пути с вашего ПК недоступны на GitHub Actions. |
 
-Что генерируется:
+В сгенерированном проекте проверьте `Cargo.toml`. Для облачной сборки зависимости Ferrum должны указывать на доступную CI ревизию Git. При запуске генератора из исходников без встроенной ревизии задайте `--engine 4512aabd6ca32250352f5f5bdc7db77b64fe4dc2`, чтобы избежать привязки к локальному каталогу.
 
-```
-my-game/
-  Cargo.toml          зависимости: ferrum-app, ferrum-core, ferrum-input, ferrum-render
-  ferrum.toml         конфигурация проекта (см. ниже)
-  src/main.rs         точка входа: окно + главный цикл на ferrum-app
-  src/game.rs         ваша игра: состояние, меш куба, обработка ввода, рисование кадра
-  scenes/main.json    сцена-заготовка
-  assets/             сюда класть текстуры, модели, звук
-  shaders/ fonts/ config/
-  .github/workflows/build.yml   облачная сборка при пуше на GitHub
-```
-
-В стартовой игре удерживайте **Space** — куб вращается быстрее:
-это работающий пример чтения ввода через `frame.input`
-(раздел 9). Закрытие окна завершает игру.
+- [src/main.rs](../crates/ferrum-build/src/modular.rs.in) создаёт окно 800×600 и подключает модуль Motion. Ресурс Player хранит состояние, которое изменяет система движения.
+- `src/game.rs` отвечает за изображение. Сравните [2D](../crates/ferrum-build/src/view2d.rs.in) и [3D](../crates/ferrum-build/src/view3d.rs.in).
+- Оба шаблона вызывают `with_software_renderer()`. Смена поля `backend` в конфигурации сама по себе не переключит этот код на DX11. Для GPU потребуется реализовать отрисовку через backend (раздел 11).
 
 ### 6.1. Файл `ferrum.toml`
 
 Конфигурация проекта, которую читает `ferrum-build`. Сгенерированный
-файл выглядит так:
+файл может отличаться от примера ниже. Параметры окна в модульном шаблоне задаёт `AppConfig` в коде.
 
 ```toml
 [project]
 name = "My Game"
 version = "0.1.0"
-engine_version = "local"            # или тег, например "v2.2.2"
+engine_version = "local"            # для зависимости по пути
 bundle_identifier = "com.example.my_game"
 
 [platform]
@@ -361,11 +341,15 @@ ferrum-render = { path = "../ferrum-engine/crates/ferrum-render" }
 ferrum-input = { path = "../ferrum-engine/crates/ferrum-input" }
 ```
 
-**По git-тегу с GitHub:**
+**По ревизии GitHub для модульной игры**
+
+Используйте одну ревизию для всех крейтов Ferrum, чтобы типы из разных копий движка не смешивались.
 
 ```toml
 [dependencies]
-ferrum-app = { git = "https://github.com/Lolicks/ferrum-engine", tag = "v2.2.2" }
+ferrum-game = { git = "https://github.com/Lolicks/ferrum-engine", rev = "4512aabd6ca32250352f5f5bdc7db77b64fe4dc2" }
+ferrum-app = { git = "https://github.com/Lolicks/ferrum-engine", rev = "4512aabd6ca32250352f5f5bdc7db77b64fe4dc2" }
+ferrum-input = { git = "https://github.com/Lolicks/ferrum-engine", rev = "4512aabd6ca32250352f5f5bdc7db77b64fe4dc2" }
 ```
 
 Проект игры — собственный workspace (пустая таблица `[workspace]`
@@ -375,7 +359,7 @@ ferrum-app = { git = "https://github.com/Lolicks/ferrum-engine", tag = "v2.2.2" 
 `ferrum-audio`, `ferrum-ui`, `ferrum-particles`,
 `ferrum-extension-api` и т.д. (полная карта — в `GUIDE.md`).
 
-Минимальная оконная игра целиком:
+Минимальное окно через низкоуровневый `App`
 
 ```rust
 use ferrum_app::{App, AppConfig};
@@ -396,7 +380,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ---
 
-## 8. Главный цикл: `ferrum-app`
+<a id="game-loop"></a>
+
+## 8. Игровой цикл
+
+### Модульный API ferrum-game
+
+[Game](../crates/ferrum-game/src/lib.rs) связывает мир ECS, модули, ввод и отрисовку. В шаблоне `AppConfig::with_fixed_step(1.0 / 60.0)` задаёт 60 шагов симуляции в секунду. Частота вывода кадров может отличаться.
+
+1. Подключите расширения через `with_module`, а отдельные системы через `system`. После разрешения зависимостей модулей `startup` один раз выполняет инициализацию мира.
+2. В `input` один раз за кадр запишите текущее направление движения в ресурс. Для разовых действий, например прыжка, отправляйте событие при нажатии.
+3. Между кадрами может пройти ноль, один или несколько фиксированных шагов. Забирайте события через `drain()` внутри системы. Так нажатие переживёт кадр без шага и не повторится при нескольких шагах.
+4. При включённом `with_transforms()` мировые трансформации обновляются после инициализации и каждого шага. В `draw` прочитайте мир и заполните кадр один раз.
+
+### Проверка логики без окна и DLL
+
+`run()` запускает приложение. Для теста вызовите `build()` и управляйте временем через `Session::tick`. Поместите пример в `tests/score.rs` модульного проекта. Его подхватит шаг `cargo test` в Actions.
+
+```rust
+use ferrum_game::{AppConfig, Game};
+use ferrum_input::{InputMap, InputState};
+use std::time::Duration;
+
+#[test]
+fn manual_ticks_share_startup_resources_and_consume_input_once() {
+    let mut session = Game::new(AppConfig::new("test", 64, 64))
+        .startup(|world| {
+            world.insert_resource(1_u32);
+            Ok(())
+        })
+        .input(|host, _| host.events_mut::<u32>().send(7))
+        .system("score", |ctx, _| {
+            let points: u32 = ctx.events_mut::<u32>().drain().sum();
+            *ctx.resource_mut::<u32>().unwrap() += points;
+        })
+        .build()
+        .unwrap();
+    session.sample_input(&InputState::new(InputMap::new()));
+    session.tick(Duration::from_millis(16));
+    session.tick(Duration::from_millis(16));
+    assert_eq!(session.world().resource::<u32>(), Some(&8));
+}
+```
+
+После двух шагов счёт равен 8. Событие прибавило 7 к начальному значению 1 только один раз. Чтобы проверить ещё и запуск приложения, используйте режим `--headless --frames=4` с Null DLL из SDK.
+
+### Низкоуровневый цикл ferrum-app
 
 `ferrum-app` — высокоуровневый рантайм уровня 1. Он сам создаёт
 окно (winit), выбирает backend по предпочтению, создаёт surface,
@@ -629,7 +658,7 @@ frame.software.draw_mesh(&mesh, &camera, &draw);
 ```
 
 `MeshVertex::new(position, normal, uv)` — вершина; полный
-рабочий пример куба — `src/game.rs` в проекте из шаблона и демо
+рабочий пример куба — `src/game.rs` в проекте из 3D-шаблона и демо
 `ferrum-demo-software-window`. Большие меши (от 2000 треугольников
 на кадре от ~230k пикселей) растеризуются параллельно по полосам
 кадра на доступных ядрах — результат бит-в-точь последовательному
@@ -984,9 +1013,11 @@ cargo run -p ferrum-build -- ci validate   # готовность к облач�
 раз от каталога манифеста, поэтому `ferrum-build build
 --manifest-path sub/Cargo.toml` работает из любого места.
 
-Облачная сборка: сгенерированный `.github/workflows/build.yml`
-при пуше на GitHub собирает проект на Windows-раннерах GitHub
-Actions, артефакты доступны во вкладке Actions.
+### Облачная сборка модульного проекта
+
+[Workflow Modular game](../crates/ferrum-build/src/modular.yml.in) запускается при push, pull request или вручную через Run workflow. На Windows он выполняет `cargo test`, затем `cargo build --release`. В **Actions → Modular game → Artifacts** скачайте `game-windows-x64`. Распакуйте архив целиком и запускайте EXE из корня распакованного каталога.
+
+В архив входят EXE, `ferrum.toml` и каталоги `assets`, `config`, `fonts`, `scenes`, `shaders`. Если вы добавили GPU-бэкенд или используете приготовленные ассеты, добавьте их сборку и копирование в workflow. По умолчанию он не запускает `cook` и не кладёт DLL в пакет.
 
 ---
 
@@ -1099,11 +1130,11 @@ cargo run -p ferrum-example-headless --bin ferrum-demo-2d-particles
 cargo run --manifest-path examples/editor-gui/Cargo.toml
 
 # --- своя игра ---
-cargo run -p ferrum-build -- new my-game --name "My Game" --engine-path .
-cd my-game
+cargo run -p ferrum-build -- new ../my-game --modules --template 3d --name "My Game" --engine-path .
+cd ../my-game
 cargo run
 cargo run -- --frames=120                      # автопрогон на 120 кадров
-$env:FERRUM_GAME_BACKEND = "dx11"; cargo run   # GPU вместо software
+
 
 # --- ferrum-build по проекту ---
 cargo run -p ferrum-build -- build
