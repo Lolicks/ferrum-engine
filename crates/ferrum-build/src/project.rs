@@ -343,10 +343,6 @@ pub fn create_project_configured(
             dep_lines.join("\n")
         ),
     )?;
-    let scene = match template {
-        Template::TwoD => "scenes/main.json",
-        Template::ThreeD | Template::CrossPlatform => "scenes/main.json",
-    };
     write(
         "ferrum.toml",
         format!(
@@ -354,17 +350,10 @@ pub fn create_project_configured(
              bundle_identifier = \"com.example.{crate_name}\"\n\n[platform]\ntarget = \"auto\"\n\n\
              [graphics]\nbackend = \"auto\"\n\n[assets]\ndirectories = [\"assets\"]\n\
              shader_directories = [\"shaders\"]\nfont_directories = [\"fonts\"]\nscene_directories = [\"scenes\"]\n\n\
-             [build]\nprofile = \"release\"\nentry_scene = \"{scene}\"\n\n[app]\ntitle = \"{name}\"\nwidth = 1280\nheight = 720\n"
+             [build]\nprofile = \"release\"\nentry_scene = \"\"\n\n[app]\ntitle = \"{name}\"\nwidth = 1280\nheight = 720\n"
         ),
     )?;
-    let demo = match template {
-        Template::TwoD => "//! 2D demo: sprites, camera and a HUD label.\n",
-        Template::ThreeD => "//! 3D demo: a GLB model, a camera and a directional light.\n",
-        Template::CrossPlatform => {
-            "//! Cross-platform demo: shared 2D/3D logic, keyboard and touch input.\n"
-        }
-    };
-    let mut main_rs = demo.to_string();
+    let mut main_rs = String::new();
     main_rs.push_str(
         r#"mod game;
 
@@ -375,8 +364,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = AppConfig::new(env!("CARGO_PKG_NAME"), 800, 600)
         .with_software_renderer()
         .with_frames(frames);
-    let mut game = game::Game::new();
-    App::new(config, move |frame| game.draw(frame)).run()?;
+    App::new(config, game::draw).run()?;
     Ok(())
 }
 "#,
@@ -386,145 +374,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     write("src/main.rs", main_rs)?;
     let classic = r#"use ferrum_app::Frame;
-use ferrum_core::math::Mat4;
-use ferrum_input::KeyCode;
-use ferrum_render::{
-    Camera3D, DrawState, LightSample, Mesh, MeshDraw, MeshVertex, Shading, Texture,
-};
 
-/// Axis-aligned cube mesh centered at the origin.
-fn cube_mesh(half: f32) -> Mesh {
-    let mut vertices = Vec::with_capacity(24);
-    let mut indices = Vec::with_capacity(36);
-    let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
-        (
-            [0.0, 0.0, -1.0],
-            [
-                [-1.0, -1.0, -1.0],
-                [1.0, -1.0, -1.0],
-                [1.0, 1.0, -1.0],
-                [-1.0, 1.0, -1.0],
-            ],
-        ),
-        (
-            [0.0, 0.0, 1.0],
-            [
-                [-1.0, -1.0, 1.0],
-                [1.0, -1.0, 1.0],
-                [1.0, 1.0, 1.0],
-                [-1.0, 1.0, 1.0],
-            ],
-        ),
-        (
-            [-1.0, 0.0, 0.0],
-            [
-                [-1.0, -1.0, -1.0],
-                [-1.0, -1.0, 1.0],
-                [-1.0, 1.0, 1.0],
-                [-1.0, 1.0, -1.0],
-            ],
-        ),
-        (
-            [1.0, 0.0, 0.0],
-            [
-                [1.0, -1.0, -1.0],
-                [1.0, -1.0, 1.0],
-                [1.0, 1.0, 1.0],
-                [-1.0, 1.0, 1.0],
-            ],
-        ),
-        (
-            [0.0, -1.0, 0.0],
-            [
-                [-1.0, -1.0, -1.0],
-                [1.0, -1.0, -1.0],
-                [1.0, 1.0, -1.0],
-                [-1.0, -1.0, 1.0],
-            ],
-        ),
-        (
-            [0.0, 1.0, 0.0],
-            [
-                [-1.0, 1.0, -1.0],
-                [1.0, 1.0, -1.0],
-                [1.0, 1.0, 1.0],
-                [-1.0, 1.0, 1.0],
-            ],
-        ),
-    ];
-    for (normal, corners) in faces {
-        let base = vertices.len() as u32;
-        for corner in corners {
-            vertices.push(MeshVertex::new(
-                [corner[0] * half, corner[1] * half, corner[2] * half],
-                normal,
-                [0.0, 0.0],
-            ));
-        }
-        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-    Mesh::new(vertices, indices)
-}
-
-pub struct Game {
-    mesh: Mesh,
-    texture: Texture,
-    angle: f32,
-}
-
-impl Game {
-    pub fn new() -> Self {
-        Self {
-            mesh: cube_mesh(1.0),
-            texture: Texture::solid(4, 4, [200, 120, 60, 255]),
-            angle: 0.0,
-        }
-    }
-
-    /// One frame: update from input, then draw into the frame the app owns.
-    pub fn draw(&mut self, frame: &mut Frame<'_>) -> Result<(), String> {
-        // Hold Space to spin faster: input arrives through the frame.
-        let speed = if frame.input.key_down(KeyCode::Space) {
-            2.4
-        } else {
-            0.8
-        };
-        self.angle += frame.dt * speed;
-        self.render(frame, self.angle)
-    }
-
-    pub fn render(&self, frame: &mut Frame<'_>, angle: f32) -> Result<(), String> {
-        let (w, h) = (frame.software.width(), frame.software.height());
-        frame.software.clear([18, 20, 34, 255]);
-        let camera = Camera3D::perspective(
-            [3.2, 2.4, 4.2],
-            [0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            std::f32::consts::FRAC_PI_4,
-            w as f32 / h.max(1) as f32,
-            0.1,
-            100.0,
-        );
-        let draw = MeshDraw {
-            model: Mat4::from_rotation_y(angle) * Mat4::from_rotation_x(angle * 0.7),
-            texture: Some(&self.texture),
-            state: DrawState {
-                shading: Shading::Phong,
-                ..DrawState::default()
-            },
-            light: LightSample {
-                dir_to_light: [0.4, 1.0, 0.3],
-                ambient: [0.25, 0.25, 0.3],
-                dir_color: [0.9, 0.85, 0.8],
-                specular: 0.5,
-                shininess: 24.0,
-                ..LightSample::default()
-            },
-            ..MeshDraw::default()
-        };
-        frame.software.draw_mesh(&self.mesh, &camera, &draw);
-        Ok(())
-    }
+pub fn draw(frame: &mut Frame<'_>) -> Result<(), String> {
+    frame.software.clear([18, 24, 36, 255]);
+    Ok(())
 }
 "#;
     let source = match (modules, template) {
@@ -536,7 +389,7 @@ impl Game {
     for dir_name in ["assets", "shaders", "fonts", "config"] {
         write(&format!("{dir_name}/.gitkeep"), String::new())?;
     }
-    write("scenes/main.json", "{\"entities\":[]}\n".to_string())?;
+    write("scenes/.gitkeep", String::new())?;
     if modules {
         write(
             ".github/workflows/build.yml",
@@ -545,7 +398,7 @@ impl Game {
         write(
             "README.md",
             format!(
-                "# {name}\n\nWASD moves the player. Space accelerates rotation.\n\n\
+                "# {name}\n\nEmpty project. Add your own systems and assets.\n\n\
                  Edit src/main.rs for input and simulation and src/game.rs for drawing.\n\
                  Run cargo run or download the Windows artifact from GitHub Actions.\n\
                  Cloud builds require portable dependencies. Use a Git revision instead of a local engine path.\n"
@@ -565,7 +418,7 @@ impl Game {
                  To render through DX11/DX12 instead, set `FERRUM_GAME_BACKEND=dx11`\n\
                  (or `dx12`) and build the backend from your engine checkout first:\n\n\
                  ```bash\ncargo run\n```\n\n\
-                 Hold **Space** to spin the cube faster. Close the window to quit.\n\
+                 The project starts empty. Close the window to quit.\n\
                  Cloud builds run on push via `.github/workflows/build.yml`.\n"
             ),
         )?;
@@ -597,7 +450,10 @@ pub fn validate_ci_project(root: &Path) -> Vec<String> {
             if cfg.bundle_identifier.is_empty() {
                 problems.push("bundle_identifier is empty (needed for iOS)".to_string());
             }
-            if !cfg.entry_scene.exists() && !root.join(&cfg.entry_scene).exists() {
+            if !cfg.entry_scene.as_os_str().is_empty()
+                && !cfg.entry_scene.exists()
+                && !root.join(&cfg.entry_scene).exists()
+            {
                 problems.push(format!(
                     "entry scene {} does not exist",
                     cfg.entry_scene.display()
@@ -756,8 +612,9 @@ profile = "debug"
             "starter must run without any backend DLL: {main_rs}"
         );
         let game_rs = std::fs::read_to_string(dir.join("src/game.rs")).unwrap();
-        assert!(game_rs.contains("frame.input.key_down"), "{game_rs}");
-        assert!(game_rs.contains("draw_mesh"), "{game_rs}");
+        assert!(!dir.join("scenes/main.json").exists());
+        assert!(game_rs.contains("frame.software.clear"), "{game_rs}");
+        assert!(!game_rs.contains("draw_mesh"), "{game_rs}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

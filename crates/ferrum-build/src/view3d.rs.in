@@ -1,126 +1,15 @@
 use ferrum_app::Frame;
-use ferrum_core::math::Mat4;
-use ferrum_render::{
-    Camera3D, DrawState, LightSample, Mesh, MeshDraw, MeshVertex, Shading, Texture,
-};
+use ferrum_render::{LightSample, MeshDraw};
 
-/// Axis-aligned cube mesh centered at the origin.
-fn cube_mesh(half: f32) -> Mesh {
-    let mut vertices = Vec::with_capacity(24);
-    let mut indices = Vec::with_capacity(36);
-    let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
-        (
-            [0.0, 0.0, -1.0],
-            [
-                [-1.0, -1.0, -1.0],
-                [1.0, -1.0, -1.0],
-                [1.0, 1.0, -1.0],
-                [-1.0, 1.0, -1.0],
-            ],
-        ),
-        (
-            [0.0, 0.0, 1.0],
-            [
-                [-1.0, -1.0, 1.0],
-                [1.0, -1.0, 1.0],
-                [1.0, 1.0, 1.0],
-                [-1.0, 1.0, 1.0],
-            ],
-        ),
-        (
-            [-1.0, 0.0, 0.0],
-            [
-                [-1.0, -1.0, -1.0],
-                [-1.0, -1.0, 1.0],
-                [-1.0, 1.0, 1.0],
-                [-1.0, 1.0, -1.0],
-            ],
-        ),
-        (
-            [1.0, 0.0, 0.0],
-            [
-                [1.0, -1.0, -1.0],
-                [1.0, -1.0, 1.0],
-                [1.0, 1.0, 1.0],
-                [-1.0, 1.0, 1.0],
-            ],
-        ),
-        (
-            [0.0, -1.0, 0.0],
-            [
-                [-1.0, -1.0, -1.0],
-                [1.0, -1.0, -1.0],
-                [1.0, 1.0, -1.0],
-                [-1.0, -1.0, 1.0],
-            ],
-        ),
-        (
-            [0.0, 1.0, 0.0],
-            [
-                [-1.0, 1.0, -1.0],
-                [1.0, 1.0, -1.0],
-                [1.0, 1.0, 1.0],
-                [-1.0, 1.0, 1.0],
-            ],
-        ),
-    ];
-    for (normal, corners) in faces {
-        let base = vertices.len() as u32;
-        for corner in corners {
-            vertices.push(MeshVertex::new(
-                [corner[0] * half, corner[1] * half, corner[2] * half],
-                normal,
-                [0.0, 0.0],
-            ));
-        }
-        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+#[allow(dead_code)]
+pub fn material(eye: [f32; 3]) -> MeshDraw<'static> {
+    MeshDraw {
+        light: LightSample::studio(eye),
+        ..MeshDraw::default()
     }
-    Mesh::new(vertices, indices)
 }
 
-pub struct Game {
-    mesh: Mesh,
-    texture: Texture,
-}
-
-impl Game {
-    pub fn new() -> Self {
-        Self {
-            mesh: cube_mesh(1.0),
-            texture: Texture::solid(4, 4, [200, 120, 60, 255]),
-        }
-    }
-
-    pub fn render(&self, frame: &mut Frame<'_>, x: f32, y: f32, angle: f32) -> Result<(), String> {
-        let (w, h) = (frame.software.width(), frame.software.height());
-        frame.software.clear([18, 20, 34, 255]);
-        let camera = Camera3D::perspective(
-            [3.2, 2.4, 4.2],
-            [0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            std::f32::consts::FRAC_PI_4,
-            w as f32 / h.max(1) as f32,
-            0.1,
-            100.0,
-        );
-        let draw = MeshDraw {
-            model: Mat4::from_translation(ferrum_core::math::Vec3::new(x,0.,y)) * Mat4::from_rotation_y(angle) * Mat4::from_rotation_x(angle * 0.7),
-            texture: Some(&self.texture),
-            state: DrawState {
-                shading: Shading::Phong,
-                ..DrawState::default()
-            },
-            light: LightSample {
-                dir_to_light: [0.4, 1.0, 0.3],
-                ambient: [0.25, 0.25, 0.3],
-                dir_color: [0.9, 0.85, 0.8],
-                specular: 0.5,
-                shininess: 24.0,
-                ..LightSample::default()
-            },
-            ..MeshDraw::default()
-        };
-        frame.software.draw_mesh(&self.mesh, &camera, &draw);
-        Ok(())
-    }
+pub fn draw(frame: &mut Frame<'_>) -> Result<(), String> {
+    frame.software.clear_gradient([15, 22, 43, 255], [88, 116, 148, 255]);
+    Ok(())
 }

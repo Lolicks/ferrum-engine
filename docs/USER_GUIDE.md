@@ -266,7 +266,7 @@ Vulkan, ни ICD для запуска игр Ferrum не нужны.
 .\ferrum-build.exe new ..\Arcade --modules --template 2d
 ```
 
-Генерация создаёт исходники. Для получения EXE через GitHub отправьте содержимое созданного каталога в отдельный репозиторий вместе с `.github/workflows/build.yml` (раздел 17). В 3D появится куб, в 2D — спрайт. WASD меняет положение объекта, удержание пробела ускоряет вращение.
+Генерация создаёт исходники. Для получения EXE через GitHub отправьте содержимое созданного каталога в отдельный репозиторий вместе с `.github/workflows/build.yml` (раздел 17). Оба проекта пустые. Стартовый фон 3D — градиент, 2D — сплошной цвет.
 
 | Параметр | Когда использовать |
 |---|---|
@@ -277,7 +277,7 @@ Vulkan, ни ICD для запуска игр Ferrum не нужны.
 
 В сгенерированном проекте проверьте `Cargo.toml`. Для облачной сборки зависимости Ferrum должны указывать на доступную CI ревизию Git. При запуске генератора из исходников без встроенной ревизии задайте `--engine 4512aabd6ca32250352f5f5bdc7db77b64fe4dc2`, чтобы избежать привязки к локальному каталогу.
 
-- [src/main.rs](../crates/ferrum-build/src/modular.rs.in) создаёт окно 800×600 и подключает модуль Motion. Ресурс Player хранит состояние, которое изменяет система движения.
+- [src/main.rs](../crates/ferrum-build/src/modular.rs.in) создаёт окно 1280×720. Подключайте свои системы перед вызовом `draw`.
 - `src/game.rs` отвечает за изображение. Сравните [2D](../crates/ferrum-build/src/view2d.rs.in) и [3D](../crates/ferrum-build/src/view3d.rs.in).
 - Оба шаблона вызывают `with_software_renderer()`. Смена поля `backend` в конфигурации сама по себе не переключит этот код на DX11. Для GPU потребуется реализовать отрисовку через backend (раздел 11).
 
@@ -301,7 +301,7 @@ backend = "auto"                    # dx12 | dx11 | auto | null (для Windows)
 
 [build]
 profile = "release"                 # debug | development | release
-entry_scene = "scenes/main.json"
+entry_scene = ""
 
 [app]
 title = "My Game"
@@ -658,7 +658,7 @@ frame.software.draw_mesh(&mesh, &camera, &draw);
 ```
 
 `MeshVertex::new(position, normal, uv)` — вершина; полный
-рабочий пример куба — `src/game.rs` в проекте из 3D-шаблона и демо
+пример рисования из полного репозитория — демо
 `ferrum-demo-software-window`. Большие меши (от 2000 треугольников
 на кадре от ~230k пикселей) растеризуются параллельно по полосам
 кадра на доступных ядрах — результат бит-в-точь последовательному
@@ -921,7 +921,7 @@ cargo run --manifest-path examples/editor-gui/Cargo.toml
 кладётся в CI-артефакт `engine-windows`.
 
 Главная сцена игры указывается в `ferrum.toml`
-(`build.entry_scene`, по умолчанию `scenes/main.json`). Рантайм-сохранение
+(`build.entry_scene`, в новом проекте оставлено пустым). Рантайм-сохранение
 и загрузка сцен — бинарный формат `FERSCENE` из `ferrum-serialization`
 (компоненты должны быть `SerializableComponent` и зарегистрированы):
 
