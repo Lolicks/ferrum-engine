@@ -6,7 +6,7 @@
 //!   ferrum-build build [--manifest-path Cargo.toml] [--release|--profile debug|development|release] [--target TRIPLE]
 //!   ferrum-build cook  [--manifest-path Cargo.toml]
 //!   ferrum-build plan  [--platform desktop|wasm|android|ios] [--manifest-path Cargo.toml]
-//!   ferrum-build new <dir> [--name N] [--template 2d|3d|cross-platform] [--engine v2.2.2] [--engine-path PATH]
+//!   ferrum-build new <dir> [--name N] [--template 2d|3d|cross-platform] [--engine TAG_OR_SHA] [--engine-path PATH]
 //!   ferrum-build init  [--dir PATH]
 //!   ferrum-build ci <init|validate|run|status> [--dir PATH]
 //!   ferrum-build engine <status|verify> [--dir PATH]
@@ -29,7 +29,9 @@ fn project_command(command: &str, args: &[String]) -> ExitCode {
     let mut dir = PathBuf::from(".");
     let mut template = Template::CrossPlatform;
     let mut name: Option<String> = None;
-    let mut engine_ref = "v2.2.2".to_string();
+    let mut engine_ref = option_env!("FERRUM_SDK_REV")
+        .unwrap_or("v2.3.1")
+        .to_string();
     let mut engine_path: Option<PathBuf> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut sub = String::new();
