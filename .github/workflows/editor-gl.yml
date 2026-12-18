@@ -1,0 +1,16 @@
+name: Editor GL
+on:
+  push:
+    branches: [compat/editor-gl]
+permissions:
+  contents: read
+jobs:
+  gl:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --locked --manifest-path examples/editor-gui/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EditorGL
+          path: examples/editor-gui/target/debug/ferrum-editor-gui.exe
