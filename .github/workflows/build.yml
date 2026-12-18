@@ -332,11 +332,11 @@ jobs:
           if ($LASTEXITCODE) {throw 'zip'}
           Expand-Archive Ferrum-SDK-Windows-x64.zip checked
           Set-Location checked
-          ./ferrum-build.exe new ../probe --name Probe --template 3d --engine-path .
+          ./ferrum-build.exe new ../probe --modules --name Probe --template 3d --engine-path .
           if ($LASTEXITCODE) {throw 'generator'}
           cargo check --manifest-path ../probe/Cargo.toml --target-dir ../out
           if ($LASTEXITCODE) {throw 'SDK smoke'}
-          ./ferrum-build.exe new ../portable --name Portable --template 3d
+          ./ferrum-build.exe new ../portable --modules --name Portable --template 3d
           if ($LASTEXITCODE) {throw 'portable generator'}
           $manifest = Get-Content ../portable/Cargo.toml -Raw
           if (!$manifest.Contains('rev = "' + $env:FERRUM_SDK_REV + '"') -or $manifest.Contains('path = ')) {throw 'invalid engine revision'}

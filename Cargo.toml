@@ -19,6 +19,7 @@ members = [
     "crates/ferrum-shader",
     "crates/ferrum-particles",
     "crates/ferrum-app",
+    "crates/ferrum-game",
     "crates/ferrum-build",
     "crates/ferrum-core",
     "crates/ferrum-runtime",

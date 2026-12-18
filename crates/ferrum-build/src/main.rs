@@ -6,7 +6,7 @@
 //!   ferrum-build build [--manifest-path Cargo.toml] [--release|--profile debug|development|release] [--target TRIPLE]
 //!   ferrum-build cook  [--manifest-path Cargo.toml]
 //!   ferrum-build plan  [--platform desktop|wasm|android|ios] [--manifest-path Cargo.toml]
-//!   ferrum-build new <dir> [--name N] [--template 2d|3d|cross-platform] [--engine TAG_OR_SHA] [--engine-path PATH]
+//!   ferrum-build new <dir> [--name N] [--template 2d|3d|cross-platform] [--modules] [--engine TAG_OR_SHA] [--engine-path PATH]
 //!   ferrum-build init  [--dir PATH]
 //!   ferrum-build ci <init|validate|run|status> [--dir PATH]
 //!   ferrum-build engine <status|verify> [--dir PATH]
@@ -20,7 +20,7 @@ use std::process::ExitCode;
 
 use ferrum_build::{
     BuildProfile, Platform, ProjectConfig, ProjectFile, Template, cook_assets,
-    create_project_with_engine, init_ci, plan_build, plan_platform_build, run_build, run_local_ci,
+    create_project_configured, init_ci, plan_build, plan_platform_build, run_build, run_local_ci,
     validate_ci_project,
 };
 
@@ -29,6 +29,7 @@ fn project_command(command: &str, args: &[String]) -> ExitCode {
     let mut dir = PathBuf::from(".");
     let mut template = Template::CrossPlatform;
     let mut name: Option<String> = None;
+    let mut modules = false;
     let mut engine_ref = option_env!("FERRUM_SDK_REV")
         .unwrap_or("v2.3.1")
         .to_string();
@@ -38,6 +39,7 @@ fn project_command(command: &str, args: &[String]) -> ExitCode {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--modules" if command == "new" => modules = true,
             "--dir" => {
                 i += 1;
                 if let Some(v) = args.get(i) {
@@ -97,12 +99,13 @@ fn project_command(command: &str, args: &[String]) -> ExitCode {
                     .unwrap_or("game")
                     .to_string()
             });
-            create_project_with_engine(
+            create_project_configured(
                 &dir,
                 &project_name,
                 template,
                 &engine_ref,
                 engine_path.as_deref(),
+                modules,
             )
             .map(|files| {
                 println!("created {} file(s) in {}", files.len(), dir.display());

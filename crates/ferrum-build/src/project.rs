@@ -261,6 +261,18 @@ pub fn create_project_with_engine(
     engine_ref: &str,
     engine_path: Option<&Path>,
 ) -> Result<Vec<PathBuf>, BuildError> {
+    create_project_configured(dir, name, template, engine_ref, engine_path, false)
+}
+
+/// Generate either the classic callback project or the modular game runtime.
+pub fn create_project_configured(
+    dir: &Path,
+    name: &str,
+    template: Template,
+    engine_ref: &str,
+    engine_path: Option<&Path>,
+    modules: bool,
+) -> Result<Vec<PathBuf>, BuildError> {
     let engine_root: Option<PathBuf> = match engine_path {
         Some(p) if p.is_absolute() => Some(p.to_path_buf()),
         Some(p) => Some(
@@ -295,7 +307,10 @@ pub fn create_project_with_engine(
         Ok(())
     };
 
-    let dep_crates = ["ferrum-app", "ferrum-core", "ferrum-input", "ferrum-render"];
+    let mut dep_crates = vec!["ferrum-app", "ferrum-core", "ferrum-input", "ferrum-render"];
+    if modules {
+        dep_crates.push("ferrum-game");
+    }
     let selector = if engine_ref.len() == 40 && engine_ref.bytes().all(|b| b.is_ascii_hexdigit()) {
         "rev"
     } else {
@@ -366,6 +381,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 "#,
     );
+    if modules {
+        main_rs = include_str!("modular.rs.in").to_owned();
+    }
     write("src/main.rs", main_rs)?;
     write(
         "src/game.rs",
@@ -474,6 +492,10 @@ impl Game {
             0.8
         };
         self.angle += frame.dt * speed;
+        self.render(frame, self.angle)
+    }
+
+    pub fn render(&self, frame: &mut Frame<'_>, angle: f32) -> Result<(), String> {
         let (w, h) = (frame.software.width(), frame.software.height());
         frame.software.clear([18, 20, 34, 255]);
         let camera = Camera3D::perspective(
@@ -486,7 +508,7 @@ impl Game {
             100.0,
         );
         let draw = MeshDraw {
-            model: Mat4::from_rotation_y(self.angle) * Mat4::from_rotation_x(self.angle * 0.7),
+            model: Mat4::from_rotation_y(angle) * Mat4::from_rotation_x(angle * 0.7),
             texture: Some(&self.texture),
             state: DrawState {
                 shading: Shading::Phong,

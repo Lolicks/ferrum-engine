@@ -1,0 +1,12 @@
+[package]
+name = "ferrum-game"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Game-level composition of Ferrum App, ECS and managed extensions"
+
+[dependencies]
+ferrum-app = { path = "../ferrum-app" }
+ferrum-core = { path = "../ferrum-core" }
+ferrum-extension-api = { path = "../ferrum-extension-api" }
+ferrum-input = { path = "../ferrum-input" }

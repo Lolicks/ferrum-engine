@@ -1,0 +1,42 @@
+mod game;
+
+use ferrum_game::{AppConfig, Extension, ExtensionContext, ExtensionError, ExtensionInfo, Game, KeyCode};
+
+struct Rotation {
+    angle: f32,
+    speed: f32,
+}
+
+struct Motion;
+
+impl Extension for Motion {
+    fn info(&self) -> ExtensionInfo {
+        ExtensionInfo::new("motion", "1.0.0")
+    }
+
+    fn register(&self, ctx: &mut ExtensionContext) -> Result<(), ExtensionError> {
+        ctx.insert_resource(Rotation { angle: 0.0, speed: 0.8 });
+        ctx.register_system("rotate", |ctx, dt| {
+            let rotation = ctx.resource_mut::<Rotation>().unwrap();
+            rotation.angle += dt * rotation.speed;
+        });
+        Ok(())
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = AppConfig::new(env!("CARGO_PKG_NAME"), 800, 600)
+        .with_software_renderer()
+        .with_fixed_step(1.0 / 60.0)
+        .with_frames(ferrum_app::parse_target_frames());
+    let view = game::Game::new();
+    Game::new(config)
+        .with_module(Motion)
+        .input(|host, input| {
+            let rotation = host.world_mut().resource_mut::<Rotation>().unwrap();
+            rotation.speed = if input.key_down(KeyCode::Space) { 2.4 } else { 0.8 };
+        })
+        .draw(move |world, frame| view.render(frame, world.resource::<Rotation>().unwrap().angle))
+        .run()?;
+    Ok(())
+}
