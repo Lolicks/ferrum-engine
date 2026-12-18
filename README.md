@@ -4,9 +4,9 @@
 
 # Ferrum Engine
 
-**Модульный игровой движок на Rust**
+**Модульный игровой фреймворк на Rust**
 
-ECS · сменные графические backend'ы · физика и анимация · сеть · редактор
+ECS · сменные графические backend'ы · физика и анимация · сеть · игровой API
 
 [![Release](https://img.shields.io/github/v/release/Lolicks/ferrum-engine?style=flat-square&color=1f2937)](https://github.com/Lolicks/ferrum-engine/releases/latest)
 [![CI](https://github.com/Lolicks/ferrum-engine/actions/workflows/build.yml/badge.svg)](https://github.com/Lolicks/ferrum-engine/actions/workflows/build.yml)
@@ -28,6 +28,18 @@ ECS · сменные графические backend'ы · физика и ан�
 
 ## Быстрый старт
 
+[Вики для разработчиков](docs/USER_GUIDE.md#new-game) · [Windows SDK](docs/SDK.md) · [Модули и тестирование логики](docs/USER_GUIDE.md#game-loop)
+
+Из каталога распакованного SDK ветки `main` создайте проект без графического редактора.
+
+```powershell
+.\ferrum-build.exe new ..\Arena --modules --template 3d
+```
+
+Для 2D выберите `--template 2d`. Оба проекта используют программный рендер. В репозитории игры GitHub Actions собирает архив `game-windows-x64`.
+
+### Примеры из исходников
+
 Требуется стабильный Rust (MSRV 1.85). Соберите backend'ы и запустите
 software-демо — окно без GPU и без backend-DLL:
 
@@ -38,11 +50,6 @@ cargo run -p ferrum-example-headless --bin ferrum-demo-software-window
 
 Vulkan/OpenGL для этого не нужны: на Windows опорные пути — DX12/DX11, а без
 backend-DLL работает CPU software-рендер (окно без GPU).
-
-Свою игру с нуля: `cargo run -p ferrum-build -- new my-game --engine-path .`
-создаст проект вне этого репозитория (в `main.rs` — оконный цикл на
-`ferrum-app`, рендер по умолчанию software), который сразу запускается
-`cargo run`. Готовых игр в репозитории движка нет и не должно быть.
 
 ## Для разработчиков
 
