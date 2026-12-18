@@ -92,8 +92,8 @@ GPU-проверка: `FERRUM_GPU_BACKEND=dx11 cargo run -p ferrum-example-headl
 |---|---|
 | ferrum-game | Модули, системы и ручная симуляция |
 | ferrum-app | Окно, часы и вывод кадра. Доступен отдельно без `--modules` |
-| src/main.rs | Настройка Game, Motion, Player и ввод |
-| src/game.rs | Рисование спрайта или меша |
+| src/main.rs | Настройка Game и игрового цикла |
+| src/game.rs | Очистка кадра и точка подключения своего рендера |
 
 [Переход с App](ARCHITECTURE.md) · [Тестирование логики](USER_GUIDE.md#game-loop)
 

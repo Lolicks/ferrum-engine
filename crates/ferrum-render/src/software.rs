@@ -526,6 +526,20 @@ pub struct LightSample {
     pub shininess: f32,
 }
 
+impl LightSample {
+    /// Warm key, cool fill and a soft highlight. Pass the camera's world position.
+    pub fn studio(eye: [f32; 3]) -> Self {
+        Self {
+            eye,
+            ambient: [0.29, 0.34, 0.44],
+            dir_to_light: [-0.48, 0.8, 0.36],
+            dir_color: [0.96, 0.81, 0.68],
+            specular: 0.32,
+            shininess: 36.0,
+        }
+    }
+}
+
 impl Default for LightSample {
     fn default() -> Self {
         Self {
@@ -1881,6 +1895,27 @@ impl SoftwareRenderer {
     pub fn clear(&mut self, color: Rgba) {
         self.fb.clear(color);
         self.mark_dirty(0, 0, self.fb.width, self.fb.height);
+    }
+
+    /// Clear color and depth with a vertical gradient, without an extra texture.
+    pub fn clear_gradient(&mut self, top: Rgba, bottom: Rgba) {
+        let (w, h) = (self.fb.width, self.fb.height);
+        if w == 0 || h == 0 {
+            return;
+        }
+        let last = h.saturating_sub(1).max(1) as f32;
+        for (y, row) in self.fb.color.chunks_exact_mut(w as usize * 4).enumerate() {
+            let t = y as f32 / last;
+            let mut color = top;
+            for i in 0..4 {
+                color[i] = (top[i] as f32 * (1.0 - t) + bottom[i] as f32 * t).round() as u8;
+            }
+            for pixel in row.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&color);
+            }
+        }
+        self.fb.depth.fill(f32::INFINITY);
+        self.mark_dirty(0, 0, w, h);
     }
 
     /// Register a texture and return its handle.
@@ -3648,4 +3683,20 @@ mod tests {
             .count();
         assert!(lit > 0, "rotated sprite left no pixels");
     }
+}
+
+#[test]
+fn gradient_resets_depth_and_handles_single_rows() {
+    let mut renderer = SoftwareRenderer::new(2, 3);
+    renderer.fb.depth.fill(0.5);
+    let top = [0, 20, 50, 255];
+    let bottom = [100, 40, 10, 255];
+    renderer.clear_gradient(top, bottom);
+    assert_eq!(renderer.fb.pixel(0, 0), top);
+    assert_eq!(renderer.fb.pixel(1, 1), [50, 30, 30, 255]);
+    assert_eq!(renderer.fb.pixel(1, 2), bottom);
+    assert!(renderer.fb.depth.iter().all(|d| d.is_infinite()));
+    let mut single = SoftwareRenderer::new(1, 1);
+    single.clear_gradient(top, bottom);
+    assert_eq!(single.fb.pixel(0, 0), top);
 }
