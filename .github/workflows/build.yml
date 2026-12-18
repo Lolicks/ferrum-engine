@@ -46,8 +46,6 @@ jobs:
         run: cargo build --locked -p ferrum-backend-null
       - name: Test workspace
         run: cargo test --locked --workspace
-      - name: Build scene editor
-        run: cargo build --locked --manifest-path examples/editor-gui/Cargo.toml
       - name: Smoke-build generated game template (path deps, no Vulkan needed)
         run: |
           cargo run --locked -p ferrum-build -- new target/template-smoke/my-game --name "My Game" --template cross-platform --engine-path .
@@ -90,7 +88,6 @@ jobs:
             target/release/ferrum-demo-2d-particles.exe
             target/release/ferrum-example-headless.exe
             target/release/ferrum-demo-gpu.exe
-            examples/editor-gui/target/debug/ferrum-editor-gui.exe
           if-no-files-found: warn
 
   lint:
@@ -279,35 +276,11 @@ jobs:
           files: release-assets/**/*
           generate_release_notes: true
 
-  dx11-editor:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: tools/editor-dx11
-          cache-on-failure: true
-      - run: cargo fmt --manifest-path tools/editor-dx11/Cargo.toml --check
-      - run: ./tools/editor-dx11/build.ps1
-      - name: Present two frames using SM4 and WARP
-        shell: pwsh
-        run: |
-          $process = Start-Process tools/editor-dx11/target/release/ferrum-editor-gui.exe -ArgumentList '--smoke-warp' -PassThru
-          if (!$process.WaitForExit(30000) -or $process.ExitCode -ne 0) { throw 'DX11 smoke failed' }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: editor-sm4
-          path: tools/editor-dx11/target/release/ferrum-editor-gui.exe
-
   sdk:
     runs-on: windows-latest
-    needs: [windows, dx11-editor]
+    needs: [windows]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: editor-sm4
-          path: bin
       - uses: actions/download-artifact@v4
         with:
           name: backends-windows
@@ -324,18 +297,22 @@ jobs:
           cargo build --release -p ferrum-build --target-dir ../out
           if ($LASTEXITCODE) {throw 'build'}
           Copy-Item ../out/release/ferrum-build.exe .
-          Copy-Item ../bin/ferrum-editor-gui.exe,../bin/ferrum_backend_*.dll .
-          foreach ($file in 'ferrum-editor-gui.exe','ferrum_backend_dx11.dll','ferrum_backend_dx12.dll','ferrum_backend_null.dll') {if (!(Test-Path $file)) {throw $file}}
+          Copy-Item ../bin/ferrum_backend_*.dll .
+          foreach ($file in 'ferrum_backend_dx11.dll','ferrum_backend_dx12.dll','ferrum_backend_null.dll') {if (!(Test-Path $file)) {throw $file}}
           Copy-Item docs/SDK.md START.md
           Set-Location ..
           tar -a -cf Ferrum-SDK-Windows-x64.zip -C SDK .
           if ($LASTEXITCODE) {throw 'zip'}
           Expand-Archive Ferrum-SDK-Windows-x64.zip checked
           Set-Location checked
-          ./ferrum-build.exe new ../probe --modules --name Probe --template 3d --engine-path .
-          if ($LASTEXITCODE) {throw 'generator'}
-          cargo check --manifest-path ../probe/Cargo.toml --target-dir ../out
-          if ($LASTEXITCODE) {throw 'SDK smoke'}
+          $env:FERRUM_BACKEND_DIR = $PWD.Path
+          foreach ($kind in '2d','3d') {
+            $dir = "../probe-$kind"
+            ./ferrum-build.exe new $dir --modules --name "Probe-$kind" --template $kind --engine-path .
+            if ($LASTEXITCODE) {throw 'generator'}
+            cargo run --manifest-path "$dir/Cargo.toml" --target-dir ../out -- --headless --frames=4
+            if ($LASTEXITCODE) {throw "SDK smoke $kind"}
+          }
           ./ferrum-build.exe new ../portable --modules --name Portable --template 3d
           if ($LASTEXITCODE) {throw 'portable generator'}
           $manifest = Get-Content ../portable/Cargo.toml -Raw

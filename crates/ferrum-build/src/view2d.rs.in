@@ -1,0 +1,23 @@
+use ferrum_app::Frame;
+use ferrum_render::{Sampler, SoftwareSprite, Texture};
+
+pub struct Game(Texture);
+
+impl Game {
+    pub fn new() -> Self {
+        Self(Texture::solid(2, 2, [255, 255, 255, 255]))
+    }
+
+    pub fn render(&self, frame: &mut Frame<'_>, x: f32, y: f32, angle: f32) -> Result<(), String> {
+        let w = frame.software.width() as f32;
+        let h = frame.software.height() as f32;
+        frame.software.clear([13, 22, 39, 255]);
+        let span = (w.min(h) * 0.45 - 28.).max(0.);
+        let pos = [w * 0.5 + x * span - 20., h * 0.5 + y * span - 20.];
+        let mut player = SoftwareSprite::new(pos, [40., 40.]);
+        player.rotation = angle;
+        player.color = [0.2, 0.85, 0.95, 1.];
+        frame.software.draw_sprite(&self.0, &player, Sampler::default());
+        Ok(())
+    }
+}

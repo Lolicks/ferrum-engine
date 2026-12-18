@@ -2,7 +2,9 @@ mod game;
 
 use ferrum_game::{AppConfig, Extension, ExtensionContext, ExtensionError, ExtensionInfo, Game, KeyCode};
 
-struct Rotation {
+struct Player {
+    position: [f32; 2],
+    axis: [f32; 2],
     angle: f32,
     speed: f32,
 }
@@ -15,10 +17,13 @@ impl Extension for Motion {
     }
 
     fn register(&self, ctx: &mut ExtensionContext) -> Result<(), ExtensionError> {
-        ctx.insert_resource(Rotation { angle: 0.0, speed: 0.8 });
+        ctx.insert_resource(Player { position: [0.; 2], axis: [0.; 2], angle: 0.0, speed: 0.8 });
         ctx.register_system("rotate", |ctx, dt| {
-            let rotation = ctx.resource_mut::<Rotation>().unwrap();
-            rotation.angle += dt * rotation.speed;
+            let player = ctx.resource_mut::<Player>().unwrap();
+            player.angle += dt * player.speed;
+            for i in 0..2 {
+                player.position[i] = (player.position[i] + player.axis[i] * dt).clamp(-1., 1.);
+            }
         });
         Ok(())
     }
@@ -29,14 +34,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_software_renderer()
         .with_fixed_step(1.0 / 60.0)
         .with_frames(ferrum_app::parse_target_frames());
+    let config = if std::env::args().any(|a| a == "--headless") { config.headless() } else { config };
     let view = game::Game::new();
     Game::new(config)
         .with_module(Motion)
         .input(|host, input| {
-            let rotation = host.world_mut().resource_mut::<Rotation>().unwrap();
-            rotation.speed = if input.key_down(KeyCode::Space) { 2.4 } else { 0.8 };
+            let player = host.world_mut().resource_mut::<Player>().unwrap();
+            let key = |k| u8::from(input.key_down(k)) as f32;
+            player.axis = [key(KeyCode::KeyD) - key(KeyCode::KeyA), key(KeyCode::KeyS) - key(KeyCode::KeyW)];
+            player.speed = if input.key_down(KeyCode::Space) { 2.4 } else { 0.8 };
         })
-        .draw(move |world, frame| view.render(frame, world.resource::<Rotation>().unwrap().angle))
+        .draw(move |world, frame| {
+            let p = world.resource::<Player>().unwrap();
+            view.render(frame, p.position[0], p.position[1], p.angle)
+        })
         .run()?;
     Ok(())
 }

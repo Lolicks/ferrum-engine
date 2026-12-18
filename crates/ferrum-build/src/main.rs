@@ -20,8 +20,7 @@ use std::process::ExitCode;
 
 use ferrum_build::{
     BuildProfile, Platform, ProjectConfig, ProjectFile, Template, cook_assets,
-    create_project_configured, init_ci, plan_build, plan_platform_build, run_build, run_local_ci,
-    validate_ci_project,
+    init_ci, plan_build, plan_platform_build, run_build, run_local_ci, validate_ci_project,
 };
 
 fn project_command(command: &str, args: &[String]) -> ExitCode {
@@ -99,7 +98,7 @@ fn project_command(command: &str, args: &[String]) -> ExitCode {
                     .unwrap_or("game")
                     .to_string()
             });
-            create_project_configured(
+            ferrum_build::project::create_project_configured(
                 &dir,
                 &project_name,
                 template,

@@ -385,9 +385,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         main_rs = include_str!("modular.rs.in").to_owned();
     }
     write("src/main.rs", main_rs)?;
-    write(
-        "src/game.rs",
-        r#"use ferrum_app::Frame;
+    let classic = r#"use ferrum_app::Frame;
 use ferrum_core::math::Mat4;
 use ferrum_input::KeyCode;
 use ferrum_render::{
@@ -528,9 +526,13 @@ impl Game {
         Ok(())
     }
 }
-"#
-        .to_string(),
-    )?;
+"#;
+    let source = match (modules, template) {
+        (true, Template::TwoD) => include_str!("view2d.rs.in"),
+        (true, _) => include_str!("view3d.rs.in"),
+        _ => classic,
+    };
+    write("src/game.rs", source.to_owned())?;
     for dir_name in ["assets", "shaders", "fonts", "config"] {
         write(&format!("{dir_name}/.gitkeep"), String::new())?;
     }
