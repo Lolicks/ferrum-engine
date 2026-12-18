@@ -279,37 +279,82 @@ jobs:
           files: release-assets/**/*
           generate_release_notes: true
 
+  dx11-editor:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/editor-dx11
+          cache-on-failure: true
+      - run: ./tools/editor-dx11/build.ps1
+      - name: Present two frames using SM4 and WARP
+        shell: pwsh
+        run: |
+          $process = Start-Process tools/editor-dx11/target/release/ferrum-editor-gui.exe -ArgumentList '--smoke-warp' -PassThru
+          if (!$process.WaitForExit(30000) -or $process.ExitCode -ne 0) { throw 'DX11 smoke failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: editor-sm4
+          path: tools/editor-dx11/target/release/ferrum-editor-gui.exe
+
+  sdk:
+    runs-on: windows-latest
+    needs: [windows, dx11-editor]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: editor-sm4
+          path: bin
+      - uses: actions/download-artifact@v4
+        with:
+          name: backends-windows
+          path: bin
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory SDK
+          git archive --format=tar -o source.tar HEAD Cargo.toml Cargo.lock rust-toolchain.toml crates extensions backends docs scripts platforms README.md CHANGELOG.md
+          if ($LASTEXITCODE) {throw 'archive'}
+          tar -xf source.tar -C SDK
+          Set-Location SDK
+          (Get-Content Cargo.toml) | Where-Object { $_ -notmatch 'examples/headless-demo' } | Set-Content Cargo.toml
+          cargo build --release -p ferrum-build --target-dir ../out
+          if ($LASTEXITCODE) {throw 'build'}
+          Copy-Item ../out/release/ferrum-build.exe .
+          Copy-Item ../bin/ferrum-editor-gui.exe,../bin/ferrum_backend_*.dll .
+          foreach ($file in 'ferrum-editor-gui.exe','ferrum_backend_dx11.dll','ferrum_backend_dx12.dll','ferrum_backend_null.dll') {if (!(Test-Path $file)) {throw $file}}
+          Copy-Item docs/SDK.md START.md
+          Set-Location ..
+          tar -a -cf Ferrum-SDK-Windows-x64.zip -C SDK .
+          if ($LASTEXITCODE) {throw 'zip'}
+          Expand-Archive Ferrum-SDK-Windows-x64.zip checked
+          Set-Location checked
+          ./ferrum-build.exe new ../probe --name Probe --template 3d --engine-path .
+          if ($LASTEXITCODE) {throw 'generator'}
+          cargo check --manifest-path ../probe/Cargo.toml --target-dir ../out
+          if ($LASTEXITCODE) {throw 'SDK smoke'}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-archive
+          path: Ferrum-SDK-Windows-x64.zip
+
   windows-distribution:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, linux, lint]
+    needs: [sdk, linux, lint]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: engine-windows
-          path: engine
-      - uses: actions/download-artifact@v4
-        with:
-          name: backends-windows
-          path: backends
-      - name: Package verified Windows binaries and attach to a draft
-        env:
+          name: sdk-archive
+      - env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir dist
-          find engine backends -type f \( -iname '*.exe' -o -iname '*.dll' \) -exec cp -t dist {} +
-          cd dist
-          test -s ferrum-editor-gui.exe
-          test -s ferrum-demo-gpu.exe
-          test -s ferrum-demo-software-window.exe
-          test -s ferrum_backend_dx11.dll
-          test -s ferrum_backend_dx12.dll
-          file="Ferrum-Engine-${GITHUB_REF_NAME}-Windows-x64.zip"
-          zip -q "../$file" *.exe *.dll
-          cd ..
+          file="Ferrum-Engine-${GITHUB_REF_NAME}-SDK-Windows-x64.zip"
+          mv Ferrum-SDK-Windows-x64.zip "$file"
           unzip -t "$file"
           sha256sum "$file" > "$file.sha256"
           gh release create "$GITHUB_REF_NAME" "$file" "$file.sha256" --verify-tag --draft --repo "$GITHUB_REPOSITORY" --generate-notes
