@@ -138,7 +138,7 @@ cargo test -p ferrum-audio --features device                # опциональ
 python scripts/check_tiers.py                               # правила зависимостей уровней
 ```
 
-Требуется стабильный Rust не ниже MSRV 1.85 (nightly запрещён, см. ADR-0001); тулчейн локально не пинится, MSRV проверяет отдельный CI-job.
+Требуется стабильный Rust не ниже MSRV 1.85 (nightly запрещён, см. ADR-0001); `rust-toolchain.toml` выбирает stable, MSRV проверяет задание `linux`.
 
 ### Правила разработки
 
@@ -168,6 +168,8 @@ python scripts/check_tiers.py                               # правила з�
 
 ## Документация
 
+[Все руководства по задачам](docs/README.md) · [Платформы](docs/PLATFORM_SUPPORT.md) · [Проверки](docs/TESTING.md)
+
 - [Вики для разработчиков](docs/USER_GUIDE.md) — подробное руководство: установка, сборка, главный цикл, ввод, рендер, ECS, ассеты, расширения, отладка, FAQ
 - [Руководство](docs/GUIDE.md) — полная карта подсистем Level 1
 - [Статус разработки](DEVELOPMENT_STATUS.md) — фазы, критерии приёмки, известные ограничения
@@ -177,5 +179,5 @@ python scripts/check_tiers.py                               # правила з�
 ---
 
 <div align="center">
-<sub>Ferrum Engine 2.0.0 · Rust edition 2024 · MSRV 1.85</sub>
+<sub>Ferrum Engine · Rust edition 2024 · MSRV 1.85</sub>
 </div>

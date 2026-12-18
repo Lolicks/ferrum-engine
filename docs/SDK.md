@@ -1,5 +1,11 @@
 # Ferrum SDK для Windows x64
 
+## Получение SDK
+
+В [Actions](https://github.com/Lolicks/ferrum-engine/actions/workflows/build.yml?query=branch%3Amain) выберите успешный запуск main и скачайте sdk-archive. Распакуйте вложенный Ferrum-SDK-Windows-x64.zip. В корне находятся ferrum-build.exe, START.md и DLL DX11, DX12, Null. Редакторы и демо в эту поставку не входят.
+
+Для облачной сборки отправьте созданную папку игры вместе с .github/workflows/build.yml в отдельный репозиторий. В Actions → Modular game скачайте game-windows-x64 и распакуйте целиком. Workflow выполняет cargo test и cargo build --release. Для GPU добавьте нужные DLL в пакет самостоятельно. [Справочник](https://github.com/Lolicks/ferrum-engine/tree/main/docs)
+
 Ferrum — игровой фреймворк на Rust. Вход в игру — функция main. Графический редактор для сборки и запуска не требуется.
 
 ## Проект из SDK

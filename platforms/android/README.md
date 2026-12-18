@@ -1,5 +1,7 @@
 # Android platform skeleton (stage 8)
 
+The android job checks ferrum-backend-vulkan for aarch64-linux-android. The packaging script also targets armeabi-v7a. Check the APK separately on a device. Enable include_platform_jobs in [Actions](../../.github/workflows/build.yml). [Platform matrix](../../docs/PLATFORM_SUPPORT.md)
+
 Status: **skeleton only — not built here** (no Android SDK/NDK on the
 development host; CI's Android job exercises `cargo ndk`).
 

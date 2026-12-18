@@ -36,6 +36,8 @@
 
 ## 1. Быстрый старт
 
+Для игры из архива откройте [SDK](SDK.md). Ниже команды для полного репозитория.
+
 Требования: стабильный Rust **≥ 1.85** (MSRV, nightly запрещён —
 ADR-0001/0002). На Windows для DX11/DX12 дополнительно нужен
 Windows SDK (ставится с Visual Studio / Build Tools), для Vulkan —
@@ -84,42 +86,16 @@ GPU-проверка: `FERRUM_GPU_BACKEND=dx11 cargo run -p ferrum-example-headl
 
 ## 3. Подключение к игре
 
-Крейты на crates.io не опубликованы: зависимость — по path к клону
-движка или по git-тегу. Игра живёт вне репозитория движка как
-собственный workspace; готовый каркас создаёт генератор (в корне
-чекаута движка):
+[Генератор SDK](USER_GUIDE.md#new-game) создаёт отдельный workspace. Для облачной сборки закрепите одну Git-ревизию всех пакетов движка. Локальные пути с компьютера разработчика недоступны на runner.
 
-```sh
-cargo run -p ferrum-build -- new my-game --name "My Game" --engine-path .
-```
+| Часть проекта | Назначение |
+|---|---|
+| ferrum-game | Модули, системы и ручная симуляция |
+| ferrum-app | Окно, часы и вывод кадра. Доступен отдельно без `--modules` |
+| src/main.rs | Настройка Game, Motion, Player и ввод |
+| src/game.rs | Рисование спрайта или меша |
 
-Внутри такой проект выглядит так:
-
-```toml
-[workspace]
-members = ["."]
-
-[package]
-name = "my-game"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-ferrum-core = { path = "../../crates/ferrum-core" }
-ferrum-facade = { path = "../../crates/ferrum-facade" }
-ferrum-runtime = { path = "../../crates/ferrum-runtime" }
-ferrum-window = { path = "../../crates/ferrum-window" }
-winit = "0.30"
-```
-
-Путь меняется на относительный к расположению клона движка
-(`../ferrum-engine/crates/ferrum-core` и т.п.), структура та же;
-в корневой workspace движка чужие проекты не входят никогда.
-
-Главный цикл оконной игры целиком — в `src/main.rs` проекта,
-сгенерированного `ferrum-build new` (и в
-`examples/headless-demo/src/bin/ferrum-demo-software-window.rs`);
-headless-цикл без окна — в `examples/headless-demo/src/main.rs`.
+[Переход с App](ARCHITECTURE.md) · [Тестирование логики](USER_GUIDE.md#game-loop)
 
 ## 4. ECS
 
@@ -410,10 +386,7 @@ surface, viewport, `dt`, `elapsed`, индекс кадра, `dpi` (масшта
 
 ### Выбор Renderer: `Auto` / `Gpu` / `Software`
 
-Смена рендера — это **одно значение** (`AppConfig::renderer` или
-`FERRUM_GAME_BACKEND`), а не переписывание кода игры: игра всегда рисует
-в один и тот же API (`Frame::software`, при желании `Frame::backend`),
-а `ferrum-app` сам решает, как кадр попадёт на экран.
+`FERRUM_GAME_BACKEND` переопределяет выбор в AppConfig. Команды Frame::software остаются программными. Для аппаратного рисования используйте доступные команды backend.
 
 ```rust
 use ferrum_app::{App, AppConfig, RendererChoice};

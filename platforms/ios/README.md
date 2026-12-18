@@ -1,5 +1,7 @@
 # iOS platform skeleton (stage 7)
 
+The ios job packages FerrumVulkan.xcframework for device and simulator. It does not sign an IPA or test Metal on hardware. Enable include_platform_jobs in [Actions](../../.github/workflows/build.yml). [Platform matrix](../../docs/PLATFORM_SUPPORT.md)
+
 Status: **skeleton only — not built** (developed on a Linux host without
 Xcode; the CI macOS job exercises the build script).
 

@@ -1,5 +1,14 @@
 # Архитектура Ferrum Engine
 
+## Переход с App на Game
+
+[Game](../crates/ferrum-game/src/lib.rs) связывает ferrum-app, ferrum-core, ferrum-extension-api и ferrum-input. Конкретные расширения выбирает игра.
+
+1. Передайте существующий AppConfig в Game::new. Подключите расширения через with_module. После разрешения зависимостей startup инициализирует мир один раз.
+2. В input считывайте состояние клавиш один раз за кадр. Разовые действия передавайте через события.
+3. Перенесите симуляцию в system. App уже ведёт часы. За кадр возможны ноль или несколько фиксированных шагов. С with_transforms иерархия обновляется после startup и каждого шага.
+4. В draw читайте World и заполняйте Frame. Для окна вызовите run. Для [теста](USER_GUIDE.md#game-loop) используйте build, затем Session::sample_input и Session::tick.
+
 ## Три уровня
 
 | Уровень | Каталоги | Зависимости |

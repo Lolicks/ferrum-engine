@@ -1,5 +1,7 @@
 # WebAssembly platform (Phase 10)
 
+The wasm job checks selected core crates. The Windows Game template needs a separate browser host and rendering path. Enable include_platform_jobs in [Actions](../../.github/workflows/build.yml). [Platform matrix](../../docs/PLATFORM_SUPPORT.md)
+
 Status: **core crates compile for `wasm32-unknown-unknown`; the web
 shell is game-owned.** CI's `wasm` job (`cargo check` on the
 pure-logic crates: math/alloc/jobs/ecs/assets/serialization/core/

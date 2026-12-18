@@ -1,5 +1,9 @@
 # Сборка
 
+## Сборка через GitHub
+
+Для игры используйте [генератор SDK](SDK.md). Для движка откройте [build.yml](../.github/workflows/build.yml). После успешного windows задание sdk собирает CLI и проверяет распакованный архив. Берите sdk-archive из main для переносимой зависимости по SHA. Команды ниже относятся к исходникам.
+
 ## Требования
 
 - Stable Rust ≥ 1.85 (MSRV; nightly запрещён для движка — ADR-0001).
@@ -27,14 +31,13 @@ cargo run --manifest-path examples/editor-gui/Cargo.toml   # GUI-редакто�
 ```
 
 Готовых игр в репозитории нет: пользовательский проект (Level 3)
-создаётся снаружи — `cargo run -p ferrum-build -- new my-game --engine-path .` —
+создаётся снаружи — `cargo run -p ferrum-build -- new ../my-game --modules --template 3d --engine-path .` —
 и собирается своим `cargo run` в собственном каталоге.
 
 ## Профили
 
 Workspace-профиль release: `lto = "fat"`, `codegen-units = 1` —
-релизные backend-dll получаются заметно меньше debug (например,
-DX11: ~310 KiB debug → ~180 KiB release). Бенчмарки собираются
+оптимизация уровня 3. Бенчмарки собираются
 профилем bench (наследует release).
 
 ## Платформы (скрипты)
